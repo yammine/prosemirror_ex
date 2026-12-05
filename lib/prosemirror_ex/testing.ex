@@ -75,7 +75,7 @@ defmodule ProsemirrorEx.Testing do
   def find_tags(built), do: tags(built)
 
   @doc """
-  Checks structural equality (`Node.eq/2`) of two nodes or `{node, tags}` pairs.
+  Checks structural equality (`ProsemirrorEx.Model.Node.eq/2`) of two nodes or `{node, tags}` pairs.
   """
   @spec eq(built(), built()) :: boolean()
   def eq(a, b), do: Node.eq(node(a), node(b))
@@ -104,8 +104,8 @@ defmodule ProsemirrorEx.Testing do
   end
 
   @doc """
-  Asserts that `doc_or_built` passes `Node.validate/1`, returning the valid
-  `%Node{}` on success.
+  Asserts that `doc_or_built` passes `ProsemirrorEx.Model.Node.validate/1`, returning the valid
+  `%ProsemirrorEx.Model.Node{}` on success.
   """
   @spec assert_valid(built()) :: Node.t()
   def assert_valid(doc_or_built) do

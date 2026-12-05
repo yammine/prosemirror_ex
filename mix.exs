@@ -1,7 +1,7 @@
 defmodule ProsemirrorEx.MixProject do
   use Mix.Project
 
-  @version "0.4.0"
+  @version "0.5.0"
   @source_url "https://github.com/yammine/prosemirror_ex"
 
   def project do
@@ -25,28 +25,43 @@ defmodule ProsemirrorEx.MixProject do
   end
 
   defp description do
-    "ProseMirror document model and transforms for Elixir. " <>
-      "Full port of prosemirror-model and prosemirror-transform with " <>
-      "wire-format JSON compatibility for collaborative editing."
+    "Pure-Elixir port of ProseMirror (model, transform, tables, search, changeset) " <>
+      "with XSS-safe HTML/HEEx, CommonMark Markdown, AI streaming, schema migrations, " <>
+      "optional Ecto/Phoenix integrations, and a collaborative editing Authority."
   end
 
   defp package do
     [
       name: "prosemirror_ex",
       licenses: ["MIT"],
-      links: %{"GitHub" => @source_url},
-      files: ~w(lib mix.exs README.md LICENSE)
+      links: %{
+        "GitHub" => @source_url,
+        "Changelog" => "#{@source_url}/blob/v#{@version}/CHANGELOG.md"
+      },
+      files: ~w(lib guides mix.exs README.md CHANGELOG.md LICENSE)
     ]
   end
 
   defp docs do
     [
       main: "readme",
-      extras: ["README.md"],
+      extras: [
+        "README.md",
+        {"guides/getting_started.md", title: "Getting Started"},
+        {"guides/collaborative_editing.md", title: "Collaborative Editing"},
+        {"guides/content_pipelines_and_ai.md", title: "Content Pipelines & AI"},
+        {"guides/phoenix_and_ecto.md", title: "Phoenix, Ecto, Tables & Search"},
+        {"guides/custom_schemas_and_migrations.md", title: "Custom Schemas & Migrations"},
+        {"CHANGELOG.md", title: "Changelog"}
+      ],
+      groups_for_extras: [
+        Guides: ~r/guides\/.*\.md/
+      ],
       source_ref: "v#{@version}",
       source_url: @source_url,
       groups_for_modules: [
         "Document Model": [
+          ProsemirrorEx,
           ProsemirrorEx.Model,
           ProsemirrorEx.Model.Schema,
           ProsemirrorEx.Model.Node,
@@ -89,15 +104,36 @@ defmodule ProsemirrorEx.MixProject do
           ProsemirrorEx.Transform.StepRegistry,
           ProsemirrorEx.Transform.TransformError
         ],
-        "Convenience Schemas": [
+        Schemas: [
           ProsemirrorEx.Schema,
           ProsemirrorEx.Schema.Basic,
-          ProsemirrorEx.Schema.List
+          ProsemirrorEx.Schema.List,
+          ProsemirrorEx.Schema.Tiptap,
+          ProsemirrorEx.Schema.OrderedMap
+        ],
+        "Builder & Testing": [
+          ProsemirrorEx.Builder,
+          ProsemirrorEx.Testing
+        ],
+        "Content Pipelines": [
+          ProsemirrorEx.HTML,
+          ProsemirrorEx.HTML.Serializer,
+          ProsemirrorEx.HTML.Parser,
+          ProsemirrorEx.HTML.Sanitizer,
+          ProsemirrorEx.Markdown,
+          ProsemirrorEx.Markdown.Parser,
+          ProsemirrorEx.Markdown.BlockParser,
+          ProsemirrorEx.Markdown.InlineParser,
+          ProsemirrorEx.Markdown.Serializer,
+          ProsemirrorEx.Markdown.SchemaMap,
+          ProsemirrorEx.Text,
+          ProsemirrorEx.Extract
         ],
         Tables: [
           ProsemirrorEx.Tables,
           ProsemirrorEx.Tables.Schema,
           ProsemirrorEx.Tables.TableMap,
+          ProsemirrorEx.Tables.TableMap.Rect,
           ProsemirrorEx.Tables.Util,
           ProsemirrorEx.Tables.FixTables,
           ProsemirrorEx.Tables.RowCol,
@@ -114,6 +150,9 @@ defmodule ProsemirrorEx.MixProject do
           ProsemirrorEx.Changeset.Span,
           ProsemirrorEx.Changeset.Diff,
           ProsemirrorEx.Changeset.StreamCursor
+        ],
+        Migration: [
+          ProsemirrorEx.Migration
         ],
         "Collaborative Authority": [
           ProsemirrorEx.Authority,
