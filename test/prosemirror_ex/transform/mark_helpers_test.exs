@@ -3,8 +3,8 @@ defmodule ProsemirrorEx.Transform.MarkHelpersTest do
 
   import ProsemirrorEx.TestHelpers
 
+  alias ProsemirrorEx.Model.{MarkType, Node, Schema}
   alias ProsemirrorEx.Transform.Transform
-  alias ProsemirrorEx.Model.{Node, Schema, MarkType}
 
   # ── Test helper: testTransform equivalent ──────────────────────────
 
@@ -23,7 +23,7 @@ defmodule ProsemirrorEx.Transform.MarkHelpersTest do
     json_tr = Transform.new(Transform.before(tr))
 
     json_tr =
-      Enum.reduce(tr.steps, json_tr, fn step_struct, acc ->
+      Enum.reduce(Transform.steps(tr), json_tr, fn step_struct, acc ->
         step_module = step_struct.__struct__
         json = step_module.to_json(step_struct)
 
@@ -56,10 +56,12 @@ defmodule ProsemirrorEx.Transform.MarkHelpersTest do
   defp invert_transform(tr) do
     out = Transform.new(tr.doc)
 
-    Enum.reduce((length(tr.steps) - 1)..0//-1, out, fn i, acc ->
-      step_struct = Enum.at(tr.steps, i)
+    Transform.steps(tr)
+    |> Enum.zip(Transform.docs(tr))
+    |> Enum.reverse()
+    |> Enum.reduce(out, fn {step_struct, doc_before}, acc ->
       step_module = step_struct.__struct__
-      inverted = step_module.invert(step_struct, Enum.at(tr.docs, i))
+      inverted = step_module.invert(step_struct, doc_before)
       Transform.step(acc, inverted)
     end)
   end
@@ -326,7 +328,7 @@ defmodule ProsemirrorEx.Transform.MarkHelpersTest do
       tr = Transform.remove_mark(tr, 0, 2, schema.marks["comment"])
 
       first_child = Node.first_child(tr.doc)
-      assert length(first_child.marks) == 0
+      assert first_child.marks == []
     end
 
     test "raises ArgumentError on unexpected mark value" do

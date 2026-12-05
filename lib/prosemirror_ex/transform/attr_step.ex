@@ -1,3 +1,21 @@
+defmodule ProsemirrorEx.Transform.AttrStepHelper do
+  @moduledoc false
+
+  alias ProsemirrorEx.Model.{Fragment, Mark, Node, NodeType}
+  alias ProsemirrorEx.Transform.StepResult
+
+  @spec build_validated_node(NodeType.t(), map(), Fragment.t() | nil, [Mark.t()] | nil) ::
+          {:ok, Node.t()} | {:error, StepResult.t()}
+  def build_validated_node(node_type, attrs, content, marks) do
+    NodeType.check_attrs_map(node_type, attrs)
+    updated = NodeType.create(node_type, attrs, content, marks)
+    NodeType.check_attrs(node_type, updated.attrs)
+    {:ok, updated}
+  rescue
+    e -> {:error, StepResult.fail(Exception.message(e))}
+  end
+end
+
 defmodule ProsemirrorEx.Transform.AttrStep do
   @moduledoc """
   Update an attribute in a specific node.
@@ -7,8 +25,8 @@ defmodule ProsemirrorEx.Transform.AttrStep do
 
   @behaviour ProsemirrorEx.Transform.Step
 
-  alias ProsemirrorEx.Model.{Fragment, Node, NodeType, Schema, Slice}
-  alias ProsemirrorEx.Transform.{Mappable, MapResult, Step, StepMap, StepResult}
+  alias ProsemirrorEx.Model.{Fragment, Node, Schema, Slice}
+  alias ProsemirrorEx.Transform.{AttrStepHelper, Mappable, MapResult, Step, StepMap, StepResult}
 
   defstruct [:pos, :attr, :value]
 
@@ -27,7 +45,7 @@ defmodule ProsemirrorEx.Transform.AttrStep do
   @impl true
   @spec apply(t(), Node.t()) :: StepResult.t()
   def apply(%__MODULE__{} = step, doc) do
-    node = Node.node_at(doc, step.pos)
+    node = if is_integer(step.pos), do: Node.node_at(doc, step.pos), else: nil
 
     cond do
       is_nil(node) ->
@@ -36,33 +54,34 @@ defmodule ProsemirrorEx.Transform.AttrStep do
       Node.is_text(node) ->
         StepResult.fail("Cannot apply attribute step to a text node")
 
+      not is_binary(step.attr) ->
+        StepResult.fail("Invalid attribute name for AttrStep")
+
       true ->
         attrs =
           node.attrs
           |> Kernel.||(%{})
           |> Map.put(step.attr, step.value)
 
-        updated =
-          NodeType.create(
-            node.type,
-            attrs,
-            nil,
-            node.marks
-          )
+        case AttrStepHelper.build_validated_node(node.type, attrs, nil, node.marks) do
+          {:ok, updated} ->
+            StepResult.from_replace(
+              doc,
+              step.pos,
+              step.pos + 1,
+              Slice.new(Fragment.from(updated), 0, if(Node.is_leaf(node), do: 0, else: 1))
+            )
 
-        StepResult.from_replace(
-          doc,
-          step.pos,
-          step.pos + 1,
-          Slice.new(Fragment.from(updated), 0, if(Node.is_leaf(node), do: 0, else: 1))
-        )
+          {:error, step_result} ->
+            step_result
+        end
     end
   end
 
   @impl true
   @spec invert(t(), Node.t()) :: t()
   def invert(%__MODULE__{} = step, doc) do
-    node = Node.node_at(doc, step.pos)
+    node = if is_integer(step.pos), do: Node.node_at(doc, step.pos), else: nil
     old_value = if node, do: (node.attrs || %{})[step.attr], else: nil
     new(step.pos, step.attr, old_value)
   end
@@ -122,8 +141,8 @@ defmodule ProsemirrorEx.Transform.DocAttrStep do
 
   @behaviour ProsemirrorEx.Transform.Step
 
-  alias ProsemirrorEx.Model.{Node, NodeType, Schema}
-  alias ProsemirrorEx.Transform.{Mappable, Step, StepMap, StepResult}
+  alias ProsemirrorEx.Model.{Node, Schema}
+  alias ProsemirrorEx.Transform.{AttrStepHelper, Mappable, Step, StepMap, StepResult}
 
   defstruct [:attr, :value]
 
@@ -141,20 +160,19 @@ defmodule ProsemirrorEx.Transform.DocAttrStep do
   @impl true
   @spec apply(t(), Node.t()) :: StepResult.t()
   def apply(%__MODULE__{} = step, doc) do
-    attrs =
-      doc.attrs
-      |> Kernel.||(%{})
-      |> Map.put(step.attr, step.value)
+    if is_binary(step.attr) do
+      attrs =
+        doc.attrs
+        |> Kernel.||(%{})
+        |> Map.put(step.attr, step.value)
 
-    updated =
-      NodeType.create(
-        doc.type,
-        attrs,
-        doc.content,
-        doc.marks
-      )
-
-    StepResult.ok(updated)
+      case AttrStepHelper.build_validated_node(doc.type, attrs, doc.content, doc.marks) do
+        {:ok, updated} -> StepResult.ok(updated)
+        {:error, step_result} -> step_result
+      end
+    else
+      StepResult.fail("Invalid attribute name for DocAttrStep")
+    end
   end
 
   @impl true

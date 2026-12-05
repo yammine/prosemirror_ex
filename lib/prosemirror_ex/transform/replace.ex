@@ -6,17 +6,18 @@ defmodule ProsemirrorEx.Transform.Replace do
   """
 
   alias ProsemirrorEx.Model.{
-    Fragment,
-    Slice,
-    Node,
-    ResolvedPos,
     ContentMatch,
-    NodeType
+    Fragment,
+    Node,
+    NodeType,
+    ResolvedPos,
+    Slice
   }
 
   alias ProsemirrorEx.Transform.{
-    ReplaceStep,
+    Mapping,
     ReplaceAroundStep,
+    ReplaceStep,
     Transform
   }
 
@@ -24,7 +25,7 @@ defmodule ProsemirrorEx.Transform.Replace do
           required(:doc) => Node.t(),
           required(:steps) => [term()],
           required(:docs) => [Node.t()],
-          required(:mapping) => ProsemirrorEx.Transform.Mapping.t(),
+          required(:mapping) => Mapping.t(),
           optional(atom()) => term()
         }
 
@@ -573,7 +574,7 @@ defmodule ProsemirrorEx.Transform.Replace do
     {taken, add, match, to_end} =
       take_fitting_children(fragment, match, type, open_start, open_end_count, add_rev)
 
-    open_end_count = if !to_end, do: -1, else: open_end_count
+    open_end_count = if to_end, do: open_end_count, else: -1
 
     state = %{state | placed: add_to_fragment(state.placed, frontier_depth, Fragment.from(add))}
     state = put_in_frontier_match(state, frontier_depth, match)
@@ -595,13 +596,7 @@ defmodule ProsemirrorEx.Transform.Replace do
       end
 
     new_unplaced =
-      if !to_end do
-        Slice.new(
-          drop_from_fragment(slice.content, slice_depth, taken),
-          slice.open_start,
-          slice.open_end
-        )
-      else
+      if to_end do
         if slice_depth == 0 do
           Slice.empty()
         else
@@ -611,6 +606,12 @@ defmodule ProsemirrorEx.Transform.Replace do
             if(open_end_count < 0, do: slice.open_end, else: slice_depth - 1)
           )
         end
+      else
+        Slice.new(
+          drop_from_fragment(slice.content, slice_depth, taken),
+          slice.open_start,
+          slice.open_end
+        )
       end
 
     %{state | unplaced: new_unplaced}
@@ -696,27 +697,27 @@ defmodule ProsemirrorEx.Transform.Replace do
   defp must_move_inline(state) do
     to = state.to
 
-    if !Node.is_textblock(ResolvedPos.parent(to)) do
-      -1
+    if Node.is_textblock(ResolvedPos.parent(to)) do
+      must_move_inline_in_textblock(state, to)
     else
-      depth = fitter_depth(state)
-      top = elem(state.frontier, depth)
+      -1
+    end
+  end
 
-      if !top.type.is_textblock or !content_after_fits(to, to.depth, top.type, top.match, false) do
+  defp must_move_inline_in_textblock(state, to) do
+    depth = fitter_depth(state)
+    top = elem(state.frontier, depth)
+
+    cond do
+      !top.type.is_textblock or !content_after_fits(to, to.depth, top.type, top.match, false) ->
         -1
-      else
-        if to.depth == depth do
-          level = find_close_level(state, to)
 
-          if level && level.depth == depth do
-            -1
-          else
-            compute_move_inline_pos(to)
-          end
-        else
-          compute_move_inline_pos(to)
-        end
-      end
+      to.depth == depth ->
+        level = find_close_level(state, to)
+        if level && level.depth == depth, do: -1, else: compute_move_inline_pos(to)
+
+      true ->
+        compute_move_inline_pos(to)
     end
   end
 
@@ -1006,17 +1007,18 @@ defmodule ProsemirrorEx.Transform.Replace do
     preferred_depth =
       compute_preferred_depth(left_nodes, from_pos, preferred_target, slice.open_start)
 
-    case try_replace_range_fits(
-           tr,
-           from_pos,
-           to_pos,
-           slice,
-           left_nodes,
-           target_depths,
-           preferred_target_index,
-           preferred_depth,
-           to
-         ) do
+    fit_ctx = %{
+      from_pos: from_pos,
+      to_pos: to_pos,
+      slice: slice,
+      left_nodes: left_nodes,
+      target_depths: target_depths,
+      preferred_target_index: preferred_target_index,
+      preferred_depth: preferred_depth,
+      to: to
+    }
+
+    case try_replace_range_fits(tr, fit_ctx) do
       {:ok, tr} ->
         tr
 
@@ -1076,63 +1078,71 @@ defmodule ProsemirrorEx.Transform.Replace do
     end)
   end
 
-  defp try_replace_range_fits(
-         tr,
-         from_pos,
-         to_pos,
-         slice,
-         left_nodes,
-         target_depths,
-         preferred_target_index,
-         preferred_depth,
-         to
-       ) do
+  defp try_replace_range_fits(tr, %{
+         from_pos: from_pos,
+         to_pos: to_pos,
+         slice: slice,
+         left_nodes: left_nodes,
+         target_depths: target_depths,
+         preferred_target_index: preferred_target_index,
+         preferred_depth: preferred_depth,
+         to: to
+       }) do
     num_depths = length(target_depths)
+
+    depth_ctx =
+      {tr, from_pos, to_pos, slice, target_depths, num_depths, preferred_target_index, to}
 
     Enum.reduce_while(slice.open_start..0//-1, :not_found, fn j, _acc ->
       open_depth = rem(j + preferred_depth + 1, slice.open_start + 1)
-      insert = Enum.at(left_nodes, open_depth)
 
-      if insert == nil do
-        {:cont, :not_found}
-      else
-        result =
-          Enum.reduce_while(0..(num_depths - 1), :not_found, fn i, _inner_acc ->
-            idx = rem(i + preferred_target_index, num_depths)
-            raw_depth = Enum.at(target_depths, idx)
-            expand = raw_depth >= 0
-            target_depth = abs(raw_depth)
-
-            parent = ResolvedPos.node(from_pos, target_depth - 1)
-            index = ResolvedPos.index(from_pos, target_depth - 1)
-
-            if Node.can_replace_with(parent, index, index, insert.type, insert.marks || []) do
-              replace_to = if expand, do: ResolvedPos.after_pos(to_pos, target_depth), else: to
-
-              new_tr =
-                Transform.replace(
-                  tr,
-                  ResolvedPos.before(from_pos, target_depth),
-                  replace_to,
-                  Slice.new(
-                    close_fragment(slice.content, 0, slice.open_start, open_depth),
-                    open_depth,
-                    slice.open_end
-                  )
-                )
-
-              {:halt, {:ok, new_tr}}
-            else
-              {:cont, :not_found}
-            end
-          end)
-
-        case result do
-          {:ok, _} -> {:halt, result}
-          :not_found -> {:cont, :not_found}
-        end
+      case Enum.at(left_nodes, open_depth) do
+        nil -> {:cont, :not_found}
+        insert -> try_open_depth_fit(open_depth, insert, depth_ctx)
       end
     end)
+  end
+
+  defp try_open_depth_fit(
+         open_depth,
+         insert,
+         {tr, from_pos, to_pos, slice, target_depths, num_depths, preferred_target_index, to}
+       ) do
+    result =
+      Enum.reduce_while(0..(num_depths - 1), :not_found, fn i, _inner_acc ->
+        idx = rem(i + preferred_target_index, num_depths)
+        raw_depth = Enum.at(target_depths, idx)
+        expand = raw_depth >= 0
+        target_depth = abs(raw_depth)
+
+        parent = ResolvedPos.node(from_pos, target_depth - 1)
+        index = ResolvedPos.index(from_pos, target_depth - 1)
+
+        if Node.can_replace_with(parent, index, index, insert.type, insert.marks || []) do
+          replace_to = if expand, do: ResolvedPos.after_pos(to_pos, target_depth), else: to
+
+          new_tr =
+            Transform.replace(
+              tr,
+              ResolvedPos.before(from_pos, target_depth),
+              replace_to,
+              Slice.new(
+                close_fragment(slice.content, 0, slice.open_start, open_depth),
+                open_depth,
+                slice.open_end
+              )
+            )
+
+          {:halt, {:ok, new_tr}}
+        else
+          {:cont, :not_found}
+        end
+      end)
+
+    case result do
+      {:ok, _} -> {:halt, result}
+      :not_found -> {:cont, :not_found}
+    end
   end
 
   defp fallback_replace_range(tr, from, to, slice, target_depths, from_pos, to_pos) do
@@ -1245,7 +1255,7 @@ defmodule ProsemirrorEx.Transform.Replace do
 
   defp covered_depths(from_pos, to_pos) do
     min_depth = min(from_pos.depth, to_pos.depth)
-    covered_depths_loop(from_pos, to_pos, min_depth, []) |> Enum.reverse()
+    Enum.reverse(covered_depths_loop(from_pos, to_pos, min_depth, []))
   end
 
   defp covered_depths_loop(_from_pos, _to_pos, d, result) when d < 0, do: result

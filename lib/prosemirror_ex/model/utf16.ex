@@ -38,11 +38,11 @@ defmodule ProsemirrorEx.Model.Utf16 do
     from = max(from, 0)
 
     if from == 0 do
-      str
+      copy_if_pinned(str)
     else
       total = byte_size(str)
       start_byte = find_start_byte(str, total, from, 0)
-      binary_part(str, start_byte, total - start_byte)
+      str |> binary_part(start_byte, total - start_byte) |> copy_if_pinned()
     end
   end
 
@@ -59,8 +59,18 @@ defmodule ProsemirrorEx.Model.Utf16 do
         ""
       else
         end_byte = find_end_byte(rest, total, to, u16_pos)
-        binary_part(str, start_byte, max(0, end_byte - start_byte))
+        str |> binary_part(start_byte, max(0, end_byte - start_byte)) |> copy_if_pinned()
       end
+    end
+  end
+
+  defp copy_if_pinned(sub) do
+    ref_size = :binary.referenced_byte_size(sub)
+
+    if ref_size > 64 and ref_size > byte_size(sub) * 2 do
+      :binary.copy(sub)
+    else
+      sub
     end
   end
 
@@ -194,6 +204,32 @@ defmodule ProsemirrorEx.Model.Utf16 do
 
   defp do_byte_offset_to_utf16(<<_byte, rest::binary>>, rem, acc) do
     do_byte_offset_to_utf16(rest, rem - 1, acc + 1)
+  end
+
+  @doc """
+  Return `true` if UTF-16 code-unit `offset` splits a supplementary-plane
+  surrogate pair (codepoint `> 0xFFFF`) inside `str`.
+  """
+  @spec splits_surrogate?(binary(), integer()) :: boolean()
+  def splits_surrogate?(str, offset) when is_binary(str) and is_integer(offset) do
+    if offset <= 0 do
+      false
+    else
+      do_splits_surrogate?(str, offset, 0)
+    end
+  end
+
+  defp do_splits_surrogate?(_bin, target, acc) when acc == target, do: false
+  defp do_splits_surrogate?(_bin, target, acc) when acc > target, do: true
+  defp do_splits_surrogate?(<<>>, _target, _acc), do: false
+
+  defp do_splits_surrogate?(<<c::utf8, rest::binary>>, target, acc) do
+    units = if c > 0xFFFF, do: 2, else: 1
+    do_splits_surrogate?(rest, target, acc + units)
+  end
+
+  defp do_splits_surrogate?(<<_byte, rest::binary>>, target, acc) do
+    do_splits_surrogate?(rest, target, acc + 1)
   end
 
   defp utf8_byte_size(c) when c < 0x80, do: 1

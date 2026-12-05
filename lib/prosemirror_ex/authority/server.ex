@@ -6,122 +6,256 @@ defmodule ProsemirrorEx.Authority.Server do
   work with plain maps. Suitable for integration with Phoenix channels,
   LiveView, or any Elixir web framework.
 
-  Supports process subscriptions for new-step notifications (the Elixir
-  equivalent of the guide's `onNewSteps` callbacks / the collab demo's
-  waiting clients).
+  Supports process subscriptions for new-step notifications, pluggable
+  broadcasters (`ProsemirrorEx.Authority.Broadcaster`), persistence stores
+  (`ProsemirrorEx.Authority.Store`), atomic catch-up on version mismatch,
+  authorization and DoS guardrails, server-initiated atomic transforms,
+  optional `:telemetry` instrumentation, and idle-timeout / hibernation
+  lifecycle management.
 
   ## Supervision
 
-  `child_spec/1` derives the child `:id` from `:id`, then `:name`, falling back
-  to `ProsemirrorEx.Authority.Server`, so multiple named document servers can
-  be supervised under the same supervisor without manual `Supervisor.child_spec/2`.
-
-  ## Usage
-
-      {:ok, pid} = Authority.Server.start_link(schema: schema, doc: doc_node)
-
-      # Optionally subscribe this process to updates
-      :ok = Authority.Server.subscribe(pid)
-
-      # Receive steps from a client (steps as JSON maps)
-      {:ok, new_version} = Authority.Server.receive_steps(pid, "client1", 0, [step_json])
-
-      # Subscribers receive:
-      # {:authority_update, %{version: v, steps: steps_json, client_ids: ids}}
-
-      # Get the current document as JSON
-      {doc_json, version} = Authority.Server.get_doc(pid)
-
-      # Get step history since a version
-      {:ok, steps_json, client_ids} = Authority.Server.steps_since(pid, 0)
+  `child_spec/1` uses `restart: :transient` by default and derives the child
+  `:id` from `:id`, then `:name`, falling back to `ProsemirrorEx.Authority.Server`,
+  so multiple named document servers can be supervised under the same supervisor.
   """
 
   use GenServer
 
-  alias ProsemirrorEx.Authority
-  alias ProsemirrorEx.Model.Node
-  alias ProsemirrorEx.Transform.Step
+  require Logger
+
+  alias ProsemirrorEx.{Authority, Telemetry}
+  alias ProsemirrorEx.Model.{Node, Schema}
+  alias ProsemirrorEx.Transform.{Step, Transform}
+
+  @default_max_id_bytes 256
 
   @doc """
   Build a child specification for supervising an `Authority.Server`.
 
-  Uses `:id`, then `:name`, then `__MODULE__` as the child `:id`.
+  Uses `:id`, then `:name`, then `__MODULE__` as the child `:id`, and defaults
+  `:restart` to `:transient`.
   """
   @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts) do
     id = Keyword.get(opts, :id) || Keyword.get(opts, :name) || __MODULE__
+    restart = Keyword.get(opts, :restart, :transient)
 
     %{
       id: id,
-      start: {__MODULE__, :start_link, [opts]}
+      start: {__MODULE__, :start_link, [opts]},
+      restart: restart
     }
   end
 
   @doc """
-  Start a linked Authority.Server process.
+  Start a linked `Authority.Server` process.
 
   ## Options
 
-  - `:schema` (required) - the ProseMirror schema
+  - `:schema` (required) - the ProseMirror `%Schema{}`
   - `:doc` (optional) - initial document `%Node{}` or JSON map
   - `:doc_json` (optional) - initial document as a JSON map (mutually exclusive with `:doc`)
   - `:version` (optional) - initial non-negative integer version (default `0`)
   - `:max_history` (optional) - max retained steps (see `Authority.new/3`)
+  - `:max_idempotency_keys` (optional) - max retained idempotency keys in the bounded FIFO
+    deduplication cache (default `1_000`, or `nil` for unlimited; see `Authority.new/3`)
+  - `:steps` (optional) - retained `Step` structs or step JSON maps for warm hydration
+  - `:step_client_ids` (optional) - client IDs matching `:steps` for warm hydration
+  - `:broadcaster` (optional) - `module` or `{module, opts}` implementing `Authority.Broadcaster`
+  - `:store` (optional) - `module` or `{module, opts}` implementing `Authority.Store`
+  - `:hydrate` (optional) - `:sync` (default) or `:async`. When `:async`, `init/1`
+    returns `{:ok, state, {:continue, :hydrate}}` so supervisors (e.g. `DynamicSupervisor`)
+    do not block on `Store.load/1` or document decoding during cold start. If async
+    hydration fails, the server stops gracefully with `{:shutdown, {:hydration_failed, reason}}`
+    so `restart: :transient` does not tight-loop its supervisor.
+  - `:snapshot_every` (optional) - positive integer or `nil` (default `nil`). When set to `n`,
+    calls `Store.save_snapshot/3` every `n` accepted steps and on graceful idle, normal, or
+    supervisor shutdown when unsnapshotted steps exist (enables `:trap_exit` so `terminate/2`
+    runs on supervisor `:shutdown`).
+  - `:crash_on_store_error` (optional) - boolean (default `false`). When `true`, unexpected
+    exceptions, exits, or invalid returns from `Store.append_steps/4` or `Store.append_steps/5`
+    stop the server with `{:store_error, detail}` so the supervisor can rehydrate from durable
+    truth rather than risking memory/DB split-brain. Explicit `{:error, :stale_authority}` always
+    stops the server gracefully with `{:shutdown, {:stale_authority, version}}`.
+  - `:catch_up_on_mismatch` (optional) - boolean (default `false`); when `true`, stale in-window
+    versions return `{:error, {:version_mismatch, %{version, steps, client_ids}}}`
+  - `:before_receive` (optional) - `fun/1`, `fun/2`, or `{mod, fun, args}` hook run after
+    guardrails and before idempotency checks / decoding
+  - `:max_steps_per_batch` (optional) - non-negative integer batch limit
+  - `:max_step_bytes` (optional) - positive integer per-step JSON byte limit
+  - `:max_id_bytes` (optional) - positive integer or `nil` (default `256`) byte limit for binary
+    `client_id` and `:idempotency_key` values
+  - `:idle_timeout` (optional) - positive integer milliseconds before exiting `:normal` on inactivity
+  - `:idle_with_subscribers` (optional) - boolean (default `false`). When `false`, the idle timer
+    is paused while live process subscribers remain attached (allowing `:hibernate_after` to
+    hibernate without periodic wakeups) and re-armed once all subscribers disconnect.
+  - `:hibernate_after` (optional) - non-negative integer milliseconds forwarded to `GenServer.start_link/3`
   - `:name` (optional) - process name for registration
   - `:id` (optional) - child spec ID when supervised
+  - `:restart` (optional) - child spec restart strategy (default `:transient`)
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
-    {name, opts} = Keyword.pop(opts, :name)
-    gen_opts = if name, do: [name: name], else: []
-    GenServer.start_link(__MODULE__, opts, gen_opts)
+    with {:ok, init_opts, gen_opts} <- prepare_start_opts(opts) do
+      GenServer.start_link(__MODULE__, init_opts, gen_opts)
+    end
   end
+
+  @doc """
+  Start an unlinked `Authority.Server` process.
+
+  Accepts the same options as `start_link/1`.
+  """
+  @spec start(keyword()) :: GenServer.on_start()
+  def start(opts) do
+    with {:ok, init_opts, gen_opts} <- prepare_start_opts(opts) do
+      GenServer.start(__MODULE__, init_opts, gen_opts)
+    end
+  end
+
+  defp prepare_start_opts(opts) do
+    {name, opts} = Keyword.pop(opts, :name)
+    {hibernate_after, opts} = Keyword.pop(opts, :hibernate_after)
+
+    with :ok <- validate_non_neg_int_or_nil(hibernate_after, :hibernate_after),
+         {:ok, _schema} <- fetch_schema(opts),
+         {:ok, _cfg} <- parse_server_opts(opts),
+         :ok <- validate_doc_option_exclusivity(opts) do
+      gen_opts =
+        []
+        |> maybe_put_opt(:name, name)
+        |> maybe_put_opt(:hibernate_after, hibernate_after)
+
+      {:ok, opts, gen_opts}
+    end
+  end
+
+  defp validate_doc_option_exclusivity(opts) do
+    if Keyword.get(opts, :doc) != nil and Keyword.get(opts, :doc_json) != nil do
+      {:error, {:invalid_option, "Pass either :doc or :doc_json, not both"}}
+    else
+      :ok
+    end
+  end
+
+  defp maybe_put_opt(opts, _key, nil), do: opts
+  defp maybe_put_opt(opts, key, val), do: Keyword.put(opts, key, val)
 
   @doc """
   Submit steps from a client.
 
   `steps_json` is a list of step JSON maps (as would arrive from a client).
-  Version and batch size are validated before deserializing steps; valid steps
-  are then deserialized and applied.
+  Batch/byte/ID guardrails run first, followed by `:before_receive` hooks,
+  idempotency deduplication, and version checks before deserializing new steps;
+  valid steps are then deserialized, applied, persisted (if `:store` is
+  configured), and broadcast.
 
-  On success, subscribed processes are notified with
-  `{:authority_update, %{version, steps, client_ids}}`.
+  ## Options
 
-  Returns `{:ok, new_version}` on success, or `{:error, reason}` /
-  `{:error, reason, message}`.
+  - `:idempotency_key` — optional deduplication key for safe retries. Retrying
+    an already-accepted batch with the same `client_id`, `version`, and step
+    payload returns `{:ok, original_accepted_version}` without duplicating steps,
+    advancing the version, re-persisting to `:store`, or broadcasting. Reusing a
+    recorded key with a different `client_id`, `version`, or step payload returns
+    `{:error, :idempotency_conflict}`.
+  - `:timeout` — optional `GenServer.call/3` timeout in milliseconds or `:infinity`
+    (default `5_000`).
   """
-  @spec receive_steps(GenServer.server(), term(), integer(), [map()]) ::
+  @spec receive_steps(GenServer.server(), term(), integer(), [map()], keyword()) ::
           {:ok, non_neg_integer()}
-          | {:error, :invalid_version | :version_mismatch | :batch_too_large}
-          | {:error, :invalid_step | :step_failed, String.t()}
-  def receive_steps(server, client_id, version, steps_json) do
-    GenServer.call(server, {:receive_steps, client_id, version, steps_json})
+          | {:error,
+             :invalid_version
+             | :invalid_client_id
+             | :invalid_idempotency_key
+             | :version_mismatch
+             | :history_unavailable
+             | :batch_too_large
+             | :step_too_large
+             | :idempotency_conflict
+             | :stale_authority
+             | {:version_mismatch, map()}
+             | {:store_failed, term()}
+             | term()}
+          | {:error, :invalid_step | :step_failed | atom(), term()}
+  def receive_steps(server, client_id, version, steps_json, opts \\ []) when is_list(opts) do
+    {timeout, call_opts} = Keyword.pop(opts, :timeout, 5_000)
+    GenServer.call(server, {:receive_steps, client_id, version, steps_json, call_opts}, timeout)
+  end
+
+  @doc """
+  Atomically apply a server-side transform against the current canonical document.
+
+  `fun` receives the current `%Node{}` and may return a `%Transform{}` (or
+  transform-like map), `{:ok, tr}`, or `{:error, reason}`. Empty transforms
+  succeed without bumping the version or broadcasting.
+
+  ## Options
+
+  - `:idempotency_key` — optional deduplication key for safe retries. Retrying
+    an already-accepted transform with the same `client_id` and key returns
+    `{:ok, original_accepted_version}` without re-invoking `fun`, persisting,
+    or broadcasting. Reusing a recorded key with a different `client_id` (or a
+    key recorded by `receive_steps/5`) returns `{:error, :idempotency_conflict}`.
+  - `:timeout` — optional `GenServer.call/3` timeout in milliseconds or `:infinity`
+    (default `5_000`).
+  """
+  @spec transform(
+          GenServer.server(),
+          term(),
+          (Node.t() ->
+             Transform.transform_like()
+             | {:ok, Transform.transform_like()}
+             | {:error, term()}),
+          keyword()
+        ) :: {:ok, non_neg_integer()} | {:error, term()}
+  def transform(server, client_id, fun, opts \\ []) when is_list(opts) do
+    {timeout, call_opts} = Keyword.pop(opts, :timeout, 5_000)
+    GenServer.call(server, {:transform, client_id, fun, call_opts}, timeout)
   end
 
   @doc """
   Get the current document as JSON and the current version.
 
   Returns `{doc_json, version}`.
+
+  ## Options
+
+  - `:timeout` — optional `GenServer.call/3` timeout in milliseconds or `:infinity`
+    (default `5_000`).
   """
-  @spec get_doc(GenServer.server()) :: {map(), non_neg_integer()}
-  def get_doc(server) do
-    GenServer.call(server, :get_doc)
+  @spec get_doc(GenServer.server(), keyword()) :: {map(), non_neg_integer()}
+  def get_doc(server, opts \\ []) when is_list(opts) do
+    timeout = Keyword.get(opts, :timeout, 5_000)
+    GenServer.call(server, :get_doc, timeout)
   end
 
   @doc """
   Get the current authority version.
+
+  ## Options
+
+  - `:timeout` — optional `GenServer.call/3` timeout in milliseconds or `:infinity`
+    (default `5_000`).
   """
-  @spec get_version(GenServer.server()) :: non_neg_integer()
-  def get_version(server) do
-    GenServer.call(server, :get_version)
+  @spec get_version(GenServer.server(), keyword()) :: non_neg_integer()
+  def get_version(server, opts \\ []) when is_list(opts) do
+    timeout = Keyword.get(opts, :timeout, 5_000)
+    GenServer.call(server, :get_version, timeout)
   end
 
   @doc """
   Get the oldest version still available in step history.
+
+  ## Options
+
+  - `:timeout` — optional `GenServer.call/3` timeout in milliseconds or `:infinity`
+    (default `5_000`).
   """
-  @spec first_version(GenServer.server()) :: non_neg_integer()
-  def first_version(server) do
-    GenServer.call(server, :first_version)
+  @spec first_version(GenServer.server(), keyword()) :: non_neg_integer()
+  def first_version(server, opts \\ []) when is_list(opts) do
+    timeout = Keyword.get(opts, :timeout, 5_000)
+    GenServer.call(server, :first_version, timeout)
   end
 
   @doc """
@@ -129,11 +263,17 @@ defmodule ProsemirrorEx.Authority.Server do
 
   Returns `{:ok, steps_json, client_ids}` or `{:error, reason}`
   (`:invalid_version` or `:history_unavailable`).
+
+  ## Options
+
+  - `:timeout` — optional `GenServer.call/3` timeout in milliseconds or `:infinity`
+    (default `5_000`).
   """
-  @spec steps_since(GenServer.server(), integer()) ::
+  @spec steps_since(GenServer.server(), integer(), keyword()) ::
           {:ok, [map()], [term()]} | {:error, :invalid_version | :history_unavailable}
-  def steps_since(server, version) do
-    GenServer.call(server, {:steps_since, version})
+  def steps_since(server, version, opts \\ []) when is_list(opts) do
+    timeout = Keyword.get(opts, :timeout, 5_000)
+    GenServer.call(server, {:steps_since, version}, timeout)
   end
 
   @doc """
@@ -161,96 +301,546 @@ defmodule ProsemirrorEx.Authority.Server do
 
   @impl true
   def init(opts) do
-    schema = Keyword.fetch!(opts, :schema)
-    doc = resolve_initial_doc(schema, opts)
-    auth_opts = Keyword.take(opts, [:max_history, :version])
+    case init_server(opts) do
+      {:ok, state} ->
+        maybe_trap_exit(state)
+        {:ok, state}
 
-    {:ok,
-     %{
-       auth: Authority.new(schema, doc, auth_opts),
-       subscribers: %{}
-     }}
-  end
+      {:ok, state, {:continue, :hydrate}} ->
+        maybe_trap_exit(state)
+        {:ok, state, {:continue, :hydrate}}
 
-  @impl true
-  def handle_call({:receive_steps, client_id, version, steps_json}, _from, state) do
-    with :ok <- validate_receive_args(state.auth, version, steps_json),
-         {:ok, steps} <- deserialize_steps(state.auth.schema, steps_json),
-         {:ok, new_auth} <- Authority.receive_steps(state.auth, client_id, version, steps) do
-      if steps != [] and map_size(state.subscribers) > 0 do
-        steps_json_out = Enum.map(steps, &Step.to_json/1)
-        client_ids = List.duplicate(client_id, length(steps))
-
-        notify_subscribers(state.subscribers, %{
-          version: new_auth.version,
-          steps: steps_json_out,
-          client_ids: client_ids
-        })
-      end
-
-      {:reply, {:ok, new_auth.version}, %{state | auth: new_auth}}
-    else
-      {:error, reason} -> {:reply, {:error, reason}, state}
-      {:error, reason, msg} -> {:reply, {:error, reason, msg}, state}
+      {:error, reason} ->
+        {:stop, reason}
     end
   end
 
+  defp maybe_trap_exit(%{store: store, snapshot_every: snapshot_every})
+       when not is_nil(store) and not is_nil(snapshot_every) do
+    Process.flag(:trap_exit, true)
+    :ok
+  end
+
+  defp maybe_trap_exit(_state), do: :ok
+
+  @impl true
+  def handle_continue(:hydrate, %{pending_hydration: {schema, opts, cfg}} = state) do
+    case init_authority(schema, state.store, opts, cfg) do
+      {:ok, auth} ->
+        hydrated_state = %{state | auth: auth, pending_hydration: nil}
+        {:noreply, schedule_idle_timeout(hydrated_state)}
+
+      {:error, reason} ->
+        {:stop, {:shutdown, {:hydration_failed, reason}}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:receive_steps, client_id, version, steps_json}, from, state) do
+    handle_call({:receive_steps, client_id, version, steps_json, []}, from, state)
+  end
+
+  def handle_call({:receive_steps, client_id, version, steps_json, opts}, _from, state) do
+    state = schedule_idle_timeout(state)
+
+    Telemetry.span(
+      [:prosemirror_ex, :authority_server, :receive_steps],
+      %{client_id: client_id, version: version},
+      fn -> handle_receive_steps(state, client_id, version, steps_json, opts) end
+    )
+  end
+
+  def handle_call({:transform, client_id, fun, opts}, _from, state) do
+    state = schedule_idle_timeout(state)
+
+    Telemetry.span(
+      [:prosemirror_ex, :authority_server, :transform],
+      %{client_id: client_id},
+      fn -> handle_transform(state, client_id, fun, opts) end
+    )
+  end
+
   def handle_call(:get_doc, _from, state) do
-    {:reply, {Node.to_json(state.auth.doc), state.auth.version}, state}
+    state = schedule_idle_timeout(state)
+
+    Telemetry.span(
+      [:prosemirror_ex, :authority_server, :get_doc],
+      %{version: state.auth.version},
+      fn ->
+        {doc_json, next_state} = get_or_compute_doc_json(state)
+
+        {{:reply, {doc_json, next_state.auth.version}, next_state},
+         %{status: :ok, version: next_state.auth.version}}
+      end
+    )
   end
 
   def handle_call(:get_version, _from, state) do
+    state = schedule_idle_timeout(state)
     {:reply, state.auth.version, state}
   end
 
   def handle_call(:first_version, _from, state) do
+    state = schedule_idle_timeout(state)
     {:reply, Authority.first_version(state.auth), state}
   end
 
   def handle_call({:steps_since, version}, _from, state) do
-    case Authority.steps_since(state.auth, version) do
-      {:ok, steps, client_ids} ->
-        steps_json = Enum.map(steps, &Step.to_json/1)
-        {:reply, {:ok, steps_json, client_ids}, state}
+    state = schedule_idle_timeout(state)
 
-      error ->
-        {:reply, error, state}
-    end
+    Telemetry.span(
+      [:prosemirror_ex, :authority_server, :steps_since],
+      %{since: version},
+      fn -> handle_steps_since(state, version) end
+    )
   end
 
   def handle_call({:subscribe, pid}, _from, state) when is_pid(pid) do
-    case Map.fetch(state.subscribers, pid) do
-      {:ok, _ref} ->
-        # Idempotent: already subscribed — do not create another monitor.
-        {:reply, :ok, state}
+    state =
+      case Map.fetch(state.subscribers, pid) do
+        {:ok, _ref} ->
+          state
 
-      :error ->
-        ref = Process.monitor(pid)
-        {:reply, :ok, %{state | subscribers: Map.put(state.subscribers, pid, ref)}}
-    end
+        :error ->
+          ref = Process.monitor(pid)
+          %{state | subscribers: Map.put(state.subscribers, pid, ref)}
+      end
+
+    {:reply, :ok, schedule_idle_timeout(state)}
   end
 
   def handle_call({:subscribe, _non_pid}, _from, state) do
+    state = schedule_idle_timeout(state)
     {:reply, {:error, :invalid_subscriber}, state}
   end
 
   def handle_call({:unsubscribe, pid}, _from, state) do
-    case Map.pop(state.subscribers, pid) do
-      {nil, _} ->
-        {:reply, :ok, state}
+    state =
+      case Map.pop(state.subscribers, pid) do
+        {nil, _} ->
+          state
 
-      {ref, subscribers} ->
-        Process.demonitor(ref, [:flush])
-        {:reply, :ok, %{state | subscribers: subscribers}}
-    end
+        {ref, subscribers} ->
+          Process.demonitor(ref, [:flush])
+          %{state | subscribers: subscribers}
+      end
+
+    {:reply, :ok, schedule_idle_timeout(state)}
   end
 
   @impl true
-  def handle_info({:DOWN, _ref, :process, pid, _reason}, state) do
-    {:noreply, %{state | subscribers: Map.delete(state.subscribers, pid)}}
+  def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
+    case Map.fetch(state.subscribers, pid) do
+      {:ok, ^ref} ->
+        next_state = %{state | subscribers: Map.delete(state.subscribers, pid)}
+        {:noreply, schedule_idle_timeout(next_state)}
+
+      _ ->
+        {:noreply, state}
+    end
   end
 
-  # ── Private ──────────────────────────────────────────────────────────
+  def handle_info({:idle_timeout, token}, %{idle_token: token} = state) when not is_nil(token) do
+    has_queued? = Process.info(self(), :message_queue_len) != {:message_queue_len, 0}
+    has_live_subscribers? = not state.idle_with_subscribers and map_size(state.subscribers) > 0
+
+    if has_queued? or has_live_subscribers? do
+      {:noreply, schedule_idle_timeout(state)}
+    else
+      {:stop, :normal, state}
+    end
+  end
+
+  def handle_info({:EXIT, _pid, :normal}, state) do
+    {:noreply, state}
+  end
+
+  def handle_info({:EXIT, _pid, reason}, state) do
+    {:stop, reason, state}
+  end
+
+  def handle_info(_msg, state) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def format_status(%{state: state} = status) when is_map(state) do
+    %{status | state: summarize_state(state)}
+  end
+
+  def format_status(status), do: status
+
+  defp summarize_state(state) do
+    {version, first_version, steps_count, max_history} =
+      case Map.get(state, :auth) do
+        %Authority{} = auth ->
+          {auth.version, Authority.first_version(auth), auth.steps_count, auth.max_history}
+
+        _ ->
+          {nil, nil, 0, nil}
+      end
+
+    %{
+      version: version,
+      first_version: first_version,
+      steps_count: steps_count,
+      max_history: max_history,
+      subscriber_count: state |> Map.get(:subscribers, %{}) |> map_size(),
+      store: extract_module_name(Map.get(state, :store)),
+      broadcaster: extract_module_name(Map.get(state, :broadcaster)),
+      hydrating: Map.get(state, :pending_hydration) != nil,
+      snapshot_every: Map.get(state, :snapshot_every),
+      steps_since_snapshot: Map.get(state, :steps_since_snapshot, 0)
+    }
+  end
+
+  defp extract_module_name({mod, _state}), do: mod
+  defp extract_module_name({mod, _state, _flag}), do: mod
+  defp extract_module_name({mod, _state, _flag, _arity}), do: mod
+  defp extract_module_name(_), do: nil
+
+  @impl true
+  def terminate(reason, state) do
+    if graceful_shutdown_reason?(reason) and
+         state.snapshot_every != nil and
+         state.store != nil and
+         state.auth != nil and
+         state.steps_since_snapshot > 0 do
+      {doc_json, _next_state} = get_or_compute_doc_json(state)
+      safe_save_snapshot(state.store, state.auth.version, doc_json)
+    end
+
+    :ok
+  end
+
+  defp graceful_shutdown_reason?(:normal), do: true
+  defp graceful_shutdown_reason?(:shutdown), do: true
+  defp graceful_shutdown_reason?({:shutdown, {:stale_authority, _}}), do: false
+  defp graceful_shutdown_reason?({:shutdown, {:hydration_failed, _}}), do: false
+  defp graceful_shutdown_reason?({:shutdown, _}), do: true
+  defp graceful_shutdown_reason?(_), do: false
+
+  # ── Init & Hydration ──────────────────────────────────────────────────
+
+  defp init_server(opts) do
+    with {:ok, schema} <- fetch_schema(opts),
+         {:ok, cfg} <- parse_server_opts(opts),
+         {:ok, broadcaster} <- init_broadcaster(Keyword.get(opts, :broadcaster)),
+         {:ok, store} <- init_store(Keyword.get(opts, :store)) do
+      base_state = %{
+        auth: nil,
+        pending_hydration: nil,
+        doc_json_cache: nil,
+        subscribers: %{},
+        broadcaster: broadcaster,
+        store: store,
+        snapshot_every: cfg.snapshot_every,
+        steps_since_snapshot: 0,
+        crash_on_store_error: cfg.crash_on_store_error,
+        catch_up_on_mismatch: cfg.catch_up_on_mismatch,
+        idle_timeout: cfg.idle_timeout,
+        idle_with_subscribers: cfg.idle_with_subscribers,
+        idle_timer: nil,
+        idle_token: nil,
+        before_receive: cfg.before_receive,
+        max_steps_per_batch: cfg.max_steps_per_batch,
+        max_step_bytes: cfg.max_step_bytes,
+        max_id_bytes: cfg.max_id_bytes
+      }
+
+      case cfg.hydrate do
+        :sync ->
+          with {:ok, auth} <- init_authority(schema, store, opts, cfg) do
+            {:ok, schedule_idle_timeout(%{base_state | auth: auth})}
+          end
+
+        :async ->
+          {:ok, %{base_state | pending_hydration: {schema, opts, cfg}}, {:continue, :hydrate}}
+      end
+    end
+  end
+
+  defp fetch_schema(opts) do
+    case Keyword.fetch(opts, :schema) do
+      {:ok, %Schema{} = schema} -> {:ok, schema}
+      {:ok, other} -> {:error, {:invalid_schema, other}}
+      :error -> {:error, {:missing_option, :schema}}
+    end
+  end
+
+  defp parse_server_opts(opts) do
+    cfg = %{
+      catch_up_on_mismatch: Keyword.get(opts, :catch_up_on_mismatch, false),
+      idle_timeout: Keyword.get(opts, :idle_timeout),
+      idle_with_subscribers: Keyword.get(opts, :idle_with_subscribers, false),
+      hydrate: Keyword.get(opts, :hydrate, :sync),
+      snapshot_every: Keyword.get(opts, :snapshot_every),
+      crash_on_store_error: Keyword.get(opts, :crash_on_store_error, false),
+      before_receive: Keyword.get(opts, :before_receive),
+      max_steps_per_batch: Keyword.get(opts, :max_steps_per_batch),
+      max_step_bytes: Keyword.get(opts, :max_step_bytes),
+      max_id_bytes: Keyword.get(opts, :max_id_bytes, @default_max_id_bytes),
+      max_history: Keyword.get(opts, :max_history),
+      max_idempotency_keys:
+        Keyword.get(opts, :max_idempotency_keys, Authority.default_max_idempotency_keys()),
+      version: Keyword.get(opts, :version, 0)
+    }
+
+    validate_server_cfg(cfg)
+  end
+
+  defp validate_server_cfg(cfg) do
+    with :ok <- validate_bool(cfg.catch_up_on_mismatch, :catch_up_on_mismatch),
+         :ok <- validate_pos_int_or_nil(cfg.idle_timeout, :idle_timeout),
+         :ok <- validate_bool(cfg.idle_with_subscribers, :idle_with_subscribers),
+         :ok <- validate_hydrate(cfg.hydrate),
+         :ok <- validate_pos_int_or_nil(cfg.snapshot_every, :snapshot_every),
+         :ok <- validate_bool(cfg.crash_on_store_error, :crash_on_store_error),
+         :ok <- validate_before_receive(cfg.before_receive),
+         :ok <- validate_non_neg_int_or_nil(cfg.max_steps_per_batch, :max_steps_per_batch),
+         :ok <- validate_pos_int_or_nil(cfg.max_step_bytes, :max_step_bytes),
+         :ok <- validate_pos_int_or_nil(cfg.max_id_bytes, :max_id_bytes),
+         :ok <- validate_pos_int_or_nil(cfg.max_history, :max_history),
+         :ok <- validate_pos_int_or_nil(cfg.max_idempotency_keys, :max_idempotency_keys),
+         :ok <- validate_non_neg_int(cfg.version, :version) do
+      {:ok, cfg}
+    end
+  end
+
+  defp validate_hydrate(val) when val in [:sync, :async], do: :ok
+  defp validate_hydrate(_val), do: {:error, {:invalid_option, :hydrate}}
+
+  defp validate_bool(val, _key) when is_boolean(val), do: :ok
+  defp validate_bool(_val, key), do: {:error, {:invalid_option, key}}
+
+  defp validate_pos_int_or_nil(nil, _key), do: :ok
+  defp validate_pos_int_or_nil(val, _key) when is_integer(val) and val > 0, do: :ok
+  defp validate_pos_int_or_nil(_val, key), do: {:error, {:invalid_option, key}}
+
+  defp validate_non_neg_int_or_nil(nil, _key), do: :ok
+  defp validate_non_neg_int_or_nil(val, _key) when is_integer(val) and val >= 0, do: :ok
+  defp validate_non_neg_int_or_nil(_val, key), do: {:error, {:invalid_option, key}}
+
+  defp validate_non_neg_int(val, _key) when is_integer(val) and val >= 0, do: :ok
+  defp validate_non_neg_int(_val, key), do: {:error, {:invalid_option, key}}
+
+  defp validate_before_receive(nil), do: :ok
+  defp validate_before_receive(f) when is_function(f, 1) or is_function(f, 2), do: :ok
+
+  defp validate_before_receive({m, f, a}) when is_atom(m) and is_atom(f) and is_list(a), do: :ok
+  defp validate_before_receive(_), do: {:error, {:invalid_option, :before_receive}}
+
+  defp init_broadcaster(nil), do: {:ok, nil}
+  defp init_broadcaster(mod) when is_atom(mod), do: init_broadcaster({mod, []})
+
+  defp init_broadcaster({mod, b_opts}) when is_atom(mod) do
+    case Code.ensure_loaded(mod) do
+      {:module, loaded} -> call_broadcaster_init(loaded, b_opts)
+      {:error, reason} -> {:error, {:invalid_broadcaster, {mod, reason}}}
+    end
+  end
+
+  defp init_broadcaster(other), do: {:error, {:invalid_broadcaster, other}}
+
+  defp call_broadcaster_init(mod, b_opts) do
+    cond do
+      function_exported?(mod, :init, 1) ->
+        case mod.init(b_opts) do
+          {:ok, b_state} -> {:ok, {mod, b_state}}
+          {:error, _reason} = err -> err
+          other -> {:error, {:invalid_broadcaster_init, other}}
+        end
+
+      function_exported?(mod, :broadcast, 2) ->
+        {:ok, {mod, b_opts}}
+
+      true ->
+        {:error, {:invalid_broadcaster, mod}}
+    end
+  rescue
+    e -> {:error, {:broadcaster_init_failed, Exception.message(e)}}
+  catch
+    kind, reason -> {:error, {:broadcaster_init_failed, {kind, reason}}}
+  end
+
+  defp init_store(nil), do: {:ok, nil}
+  defp init_store(mod) when is_atom(mod), do: init_store({mod, []})
+
+  defp init_store({mod, s_opts}) when is_atom(mod) do
+    case Code.ensure_loaded(mod) do
+      {:module, loaded} -> call_store_init(loaded, s_opts)
+      {:error, reason} -> {:error, {:invalid_store, {mod, reason}}}
+    end
+  end
+
+  defp init_store(other), do: {:error, {:invalid_store, other}}
+
+  defp call_store_init(mod, s_opts) do
+    has_snapshot? = function_exported?(mod, :save_snapshot, 3)
+
+    case detect_store_append_arity(mod) do
+      {:ok, append_arity} ->
+        init_store_state(mod, s_opts, has_snapshot?, append_arity)
+
+      :error ->
+        {:error, {:invalid_store, mod}}
+    end
+  rescue
+    e -> {:error, {:store_init_failed, Exception.message(e)}}
+  catch
+    kind, reason -> {:error, {:store_init_failed, {kind, reason}}}
+  end
+
+  defp detect_store_append_arity(mod) do
+    cond do
+      function_exported?(mod, :append_steps, 4) -> {:ok, 4}
+      function_exported?(mod, :append_steps, 5) -> {:ok, 5}
+      true -> :error
+    end
+  end
+
+  defp init_store_state(mod, s_opts, has_snapshot?, append_arity) do
+    cond do
+      function_exported?(mod, :init, 1) ->
+        case mod.init(s_opts) do
+          {:ok, s_state} -> {:ok, {mod, s_state, has_snapshot?, append_arity}}
+          {:error, _reason} = err -> err
+          other -> {:error, {:invalid_store_init, other}}
+        end
+
+      function_exported?(mod, :load, 1) ->
+        {:ok, {mod, s_opts, has_snapshot?, append_arity}}
+
+      true ->
+        {:error, {:invalid_store, mod}}
+    end
+  end
+
+  defp init_authority(schema, nil, opts, cfg) do
+    hydrate_from_opts(schema, opts, cfg)
+  end
+
+  defp init_authority(schema, {mod, s_state, _has_snapshot?, _append_arity}, opts, cfg) do
+    case call_store_load(mod, s_state) do
+      {:ok, nil} -> hydrate_from_opts(schema, opts, cfg)
+      {:ok, saved} when is_map(saved) -> hydrate_from_store(schema, saved, opts, cfg)
+      {:ok, other} -> {:error, {:invalid_store_load, other}}
+      {:error, _reason} = err -> err
+    end
+  end
+
+  defp call_store_load(mod, s_state) do
+    case mod.load(s_state) do
+      {:ok, _} = ok -> ok
+      {:error, _} = err -> err
+      other -> {:error, {:invalid_store_load, other}}
+    end
+  rescue
+    e -> {:error, {:store_load_failed, Exception.message(e)}}
+  catch
+    kind, reason -> {:error, {:store_load_failed, {kind, reason}}}
+  end
+
+  defp hydrate_from_opts(schema, opts, cfg) do
+    raw_steps = Keyword.get(opts, :steps, [])
+    raw_ids = Keyword.get(opts, :step_client_ids)
+
+    with {:ok, doc} <- resolve_initial_doc(schema, opts),
+         {:ok, steps} <- decode_history_steps(schema, raw_steps) do
+      build_authority_safe(schema, doc,
+        version: cfg.version,
+        max_history: cfg.max_history,
+        max_idempotency_keys: cfg.max_idempotency_keys,
+        steps: steps,
+        step_client_ids: raw_ids
+      )
+    end
+  end
+
+  defp hydrate_from_store(schema, saved, opts, cfg) do
+    raw_doc = fetch_any_key(saved, [:doc, "doc", :doc_json, "doc_json"])
+    saved_version = fetch_any_key(saved, [:version, "version"], cfg.version)
+    raw_steps = fetch_any_key(saved, [:steps, "steps"], [])
+
+    raw_ids =
+      fetch_any_key(saved, [:step_client_ids, "step_client_ids", :client_ids, "client_ids"], nil)
+
+    raw_ids = if raw_steps == [] and raw_ids == nil, do: [], else: raw_ids
+
+    with {:ok, doc} <- resolve_store_doc(schema, raw_doc, opts),
+         {:ok, steps} <- decode_history_steps(schema, raw_steps) do
+      {trimmed_steps, trimmed_ids} = trim_loaded_history(steps, raw_ids, cfg.max_history)
+
+      build_authority_safe(schema, doc,
+        version: saved_version,
+        max_history: cfg.max_history,
+        max_idempotency_keys: cfg.max_idempotency_keys,
+        steps: trimmed_steps,
+        step_client_ids: trimmed_ids
+      )
+    end
+  end
+
+  defp resolve_store_doc(schema, nil, opts), do: resolve_initial_doc(schema, opts)
+  defp resolve_store_doc(_schema, %Node{} = doc, _opts), do: {:ok, doc}
+
+  defp resolve_store_doc(schema, doc_json, _opts)
+       when is_map(doc_json) and not is_struct(doc_json) do
+    Node.decode(schema, doc_json)
+  end
+
+  defp resolve_store_doc(_schema, other, _opts), do: {:error, {:invalid_doc, other}}
+
+  defp trim_loaded_history(steps, ids, max_history)
+       when is_integer(max_history) and is_list(steps) and is_list(ids) do
+    if length(steps) == length(ids) and length(steps) > max_history do
+      {Enum.take(steps, -max_history), Enum.take(ids, -max_history)}
+    else
+      {steps, ids}
+    end
+  end
+
+  defp trim_loaded_history(steps, ids, _max_history), do: {steps, ids}
+
+  defp decode_history_steps(schema, raw_steps) do
+    if proper_list?(raw_steps) do
+      Enum.reduce_while(raw_steps, {:ok, []}, fn item, {:ok, acc} ->
+        decode_history_step(schema, item, acc)
+      end)
+      |> case do
+        {:ok, rev} -> {:ok, Enum.reverse(rev)}
+        err -> err
+      end
+    else
+      {:error, :steps_must_be_a_list}
+    end
+  end
+
+  defp decode_history_step(schema, item, acc) when is_map(item) and not is_struct(item) do
+    case Step.decode(schema, item) do
+      {:ok, step} -> {:cont, {:ok, [step | acc]}}
+      {:error, msg} -> {:halt, {:error, {:invalid_step, msg}}}
+    end
+  end
+
+  defp decode_history_step(_schema, item, acc) do
+    {:cont, {:ok, [item | acc]}}
+  end
+
+  defp build_authority_safe(schema, doc, auth_opts) do
+    {:ok, Authority.new(schema, doc, auth_opts)}
+  rescue
+    e in ArgumentError -> {:error, {:invalid_authority_opts, Exception.message(e)}}
+  end
+
+  defp fetch_any_key(map, keys, default \\ nil) do
+    Enum.find_value(keys, default, fn key ->
+      case Map.fetch(map, key) do
+        {:ok, val} -> val
+        :error -> nil
+      end
+    end)
+  end
 
   defp resolve_initial_doc(schema, opts) do
     doc_opt = Keyword.get(opts, :doc)
@@ -258,36 +848,521 @@ defmodule ProsemirrorEx.Authority.Server do
 
     cond do
       doc_opt != nil and doc_json_opt != nil ->
-        raise ArgumentError, "Pass either :doc or :doc_json, not both"
+        {:error, {:invalid_option, "Pass either :doc or :doc_json, not both"}}
 
       doc_json_opt != nil ->
-        Node.from_json(schema, doc_json_opt)
+        Node.decode(schema, doc_json_opt)
 
       is_map(doc_opt) and not is_struct(doc_opt) ->
-        Node.from_json(schema, doc_opt)
+        Node.decode(schema, doc_opt)
 
       true ->
-        doc_opt
+        {:ok, doc_opt}
     end
   end
 
-  defp validate_receive_args(auth, version, steps_json) do
-    cond do
-      not is_integer(version) ->
-        {:error, :invalid_version}
+  # ── Handle Call Implementations ────────────────────────────────────────
 
-      version != auth.version ->
-        {:error, :version_mismatch}
+  defp handle_receive_steps(state, client_id, version, steps_json, opts) do
+    idempotency_key = Keyword.get(opts, :idempotency_key)
 
-      not is_list(steps_json) ->
-        {:error, :invalid_step, "steps must be a list"}
+    with :ok <-
+           validate_receive_guardrails(state, client_id, version, steps_json, idempotency_key),
+         :ok <-
+           run_before_receive(state.before_receive, client_id, version, steps_json, state.auth) do
+      case check_server_idempotency(state.auth, idempotency_key, client_id, version, steps_json) do
+        {:replay, accepted_version} ->
+          stop_meta = %{
+            status: :ok,
+            version: accepted_version,
+            step_count: 0,
+            idempotent_replay: true
+          }
 
-      is_integer(auth.max_history) and length(steps_json) > auth.max_history ->
-        {:error, :batch_too_large}
+          {{:reply, {:ok, accepted_version}, state}, stop_meta}
 
-      true ->
-        :ok
+        :conflict ->
+          reply_receive_error(state, {:error, :idempotency_conflict})
+
+        :miss ->
+          apply_fresh_receive_steps(state, client_id, version, steps_json, idempotency_key)
+      end
+    else
+      err -> reply_receive_error(state, err)
     end
+  end
+
+  defp apply_fresh_receive_steps(state, client_id, version, steps_json, idempotency_key) do
+    with :ok <- check_version(state.auth, version, state.catch_up_on_mismatch),
+         {:ok, steps} <- deserialize_steps(state.auth.schema, steps_json),
+         {:ok, new_auth} <-
+           Authority.receive_steps(state.auth, client_id, version, steps,
+             idempotency_key: idempotency_key
+           ),
+         {:ok, new_state} <- commit_steps(state, new_auth, steps, client_id) do
+      stop_meta = %{status: :ok, version: new_auth.version, step_count: length(steps)}
+      {{:reply, {:ok, new_auth.version}, new_state}, stop_meta}
+    else
+      {:stop, stop_reason, reply_err} ->
+        stop_receive_error(state, stop_reason, reply_err)
+
+      err ->
+        reply_receive_error(state, err)
+    end
+  end
+
+  defp stop_receive_error(state, stop_reason, {:error, reason} = err) do
+    {{:stop, stop_reason, err, state},
+     %{status: :error, reason: normalize_telemetry_reason(reason)}}
+  end
+
+  defp reply_receive_error(state, {:error, reason} = err) do
+    {{:reply, err, state}, %{status: :error, reason: normalize_telemetry_reason(reason)}}
+  end
+
+  defp reply_receive_error(state, {:error, reason, _msg} = err) do
+    {{:reply, err, state}, %{status: :error, reason: normalize_telemetry_reason(reason)}}
+  end
+
+  defp check_server_idempotency(_auth, nil, _client_id, _version, _steps_json), do: :miss
+
+  defp check_server_idempotency(auth, key, client_id, version, steps_json) do
+    case Authority.fetch_idempotency_entry(auth, key) do
+      :error ->
+        :miss
+
+      {:ok, {accepted_version, ^client_id, ^version, recorded_fp}} ->
+        if server_payload_matches?(auth.schema, steps_json, recorded_fp) do
+          {:replay, accepted_version}
+        else
+          :conflict
+        end
+
+      {:ok, _different_entry} ->
+        :conflict
+    end
+  end
+
+  defp server_payload_matches?(schema, steps_json, recorded_fp) do
+    case Authority.fingerprint_steps(steps_json) do
+      {:ok, ^recorded_fp} ->
+        true
+
+      _ ->
+        case deserialize_steps(schema, steps_json) do
+          {:ok, steps} -> Authority.fingerprint_steps(steps) == {:ok, recorded_fp}
+          _ -> false
+        end
+    end
+  end
+
+  defp handle_transform(state, client_id, fun, opts) when is_function(fun, 1) do
+    idempotency_key = Keyword.get(opts, :idempotency_key)
+
+    with :ok <- validate_id_bytes(client_id, state.max_id_bytes, :invalid_client_id),
+         :ok <- validate_id_bytes(idempotency_key, state.max_id_bytes, :invalid_idempotency_key) do
+      case check_transform_idempotency(state.auth, idempotency_key, client_id) do
+        {:replay, accepted_version} ->
+          stop_meta = %{
+            status: :ok,
+            version: accepted_version,
+            step_count: 0,
+            idempotent_replay: true
+          }
+
+          {{:reply, {:ok, accepted_version}, state}, stop_meta}
+
+        :conflict ->
+          reply_receive_error(state, {:error, :idempotency_conflict})
+
+        :miss ->
+          apply_fresh_transform(state, client_id, fun, idempotency_key)
+      end
+    else
+      err -> reply_receive_error(state, err)
+    end
+  end
+
+  defp handle_transform(state, _client_id, _fun, _opts) do
+    err = {:error, :invalid_transform_fun}
+    {{:reply, err, state}, %{status: :error, reason: :invalid_transform_fun}}
+  end
+
+  defp check_transform_idempotency(_auth, nil, _client_id), do: :miss
+
+  defp check_transform_idempotency(auth, key, client_id) do
+    case Authority.fetch_idempotency_entry(auth, key) do
+      :error ->
+        :miss
+
+      {:ok, {accepted_version, ^client_id, :transform, :transform}} ->
+        {:replay, accepted_version}
+
+      {:ok, _different_entry} ->
+        :conflict
+    end
+  end
+
+  defp apply_fresh_transform(state, client_id, fun, idempotency_key) do
+    with {:ok, steps} <- invoke_transform(fun, state.auth.doc),
+         {:ok, new_auth, new_state} <-
+           apply_transform_steps(state, client_id, steps, idempotency_key) do
+      stop_meta = %{status: :ok, version: new_auth.version, step_count: length(steps)}
+      {{:reply, {:ok, new_auth.version}, new_state}, stop_meta}
+    else
+      {:stop, stop_reason, reply_err} ->
+        stop_receive_error(state, stop_reason, reply_err)
+
+      err ->
+        reply_receive_error(state, err)
+    end
+  end
+
+  defp apply_transform_steps(state, client_id, [], idempotency_key) do
+    new_auth =
+      Authority.record_transform_idempotency_key(
+        state.auth,
+        idempotency_key,
+        client_id,
+        state.auth.version
+      )
+
+    {:ok, new_auth, %{state | auth: new_auth}}
+  end
+
+  defp apply_transform_steps(state, client_id, steps, idempotency_key) do
+    with {:ok, new_auth} <-
+           Authority.receive_steps(state.auth, client_id, state.auth.version, steps),
+         recorded_auth =
+           Authority.record_transform_idempotency_key(
+             new_auth,
+             idempotency_key,
+             client_id,
+             new_auth.version
+           ),
+         {:ok, new_state} <- commit_steps(state, recorded_auth, steps, client_id) do
+      {:ok, recorded_auth, new_state}
+    end
+  end
+
+  defp handle_steps_since(state, version) do
+    case Authority.steps_since(state.auth, version) do
+      {:ok, steps, client_ids} ->
+        steps_json = Enum.map(steps, &Step.to_json/1)
+        stop_meta = %{status: :ok, step_count: length(steps_json)}
+        {{:reply, {:ok, steps_json, client_ids}, state}, stop_meta}
+
+      {:error, reason} = err ->
+        {{:reply, err, state}, %{status: :error, reason: reason}}
+    end
+  end
+
+  defp normalize_telemetry_reason({:version_mismatch, _}), do: :version_mismatch
+  defp normalize_telemetry_reason({reason, _}) when is_atom(reason), do: reason
+  defp normalize_telemetry_reason(reason), do: reason
+
+  # ── Guardrails & Hooks ─────────────────────────────────────────────────
+
+  defp run_before_receive(nil, _client_id, _version, _steps_json, _auth), do: :ok
+
+  defp run_before_receive(hook, client_id, version, steps_json, auth) do
+    ctx = %{
+      client_id: client_id,
+      version: version,
+      steps: steps_json,
+      doc: auth.doc,
+      authority_version: auth.version
+    }
+
+    result = invoke_before_receive(hook, client_id, ctx)
+    normalize_hook_result(result)
+  rescue
+    e -> {:error, {:before_receive_failed, Exception.message(e)}}
+  catch
+    kind, reason -> {:error, {:before_receive_failed, {kind, reason}}}
+  end
+
+  defp invoke_before_receive(hook, _client_id, ctx) when is_function(hook, 1), do: hook.(ctx)
+
+  defp invoke_before_receive(hook, client_id, ctx) when is_function(hook, 2),
+    do: hook.(client_id, ctx)
+
+  defp invoke_before_receive({mod, fun, args}, _client_id, ctx) do
+    apply(mod, fun, [ctx | args])
+  end
+
+  defp normalize_hook_result(:ok), do: :ok
+  defp normalize_hook_result({:error, _reason} = err), do: err
+  defp normalize_hook_result({:error, _reason, _msg} = err), do: err
+  defp normalize_hook_result(other), do: {:error, {:invalid_before_receive_return, other}}
+
+  defp validate_receive_guardrails(state, client_id, version, steps_json, idempotency_key) do
+    with :ok <- validate_id_bytes(client_id, state.max_id_bytes, :invalid_client_id),
+         :ok <- validate_id_bytes(idempotency_key, state.max_id_bytes, :invalid_idempotency_key),
+         :ok <- validate_version_type(version),
+         :ok <- validate_steps_list(steps_json),
+         :ok <- validate_batch_limits(steps_json, state) do
+      check_step_bytes(steps_json, state.max_step_bytes)
+    end
+  end
+
+  defp validate_id_bytes(_val, nil, _err_reason), do: :ok
+
+  defp validate_id_bytes(val, max_bytes, err_reason) when is_binary(val) do
+    if byte_size(val) > max_bytes, do: {:error, err_reason}, else: :ok
+  end
+
+  defp validate_id_bytes(_val, _max_bytes, _err_reason), do: :ok
+
+  defp validate_version_type(version) when is_integer(version), do: :ok
+  defp validate_version_type(_version), do: {:error, :invalid_version}
+
+  defp validate_steps_list(steps_json) do
+    if proper_list?(steps_json), do: :ok, else: {:error, :invalid_step, "steps must be a list"}
+  end
+
+  defp validate_batch_limits(steps_json, state) do
+    batch_len = length(steps_json)
+    over_batch? = is_integer(state.max_steps_per_batch) and batch_len > state.max_steps_per_batch
+    over_history? = is_integer(state.auth.max_history) and batch_len > state.auth.max_history
+
+    if over_batch? or over_history? do
+      {:error, :batch_too_large}
+    else
+      :ok
+    end
+  end
+
+  defp check_step_bytes(_steps_json, nil), do: :ok
+
+  defp check_step_bytes(steps_json, max_bytes) do
+    Enum.reduce_while(steps_json, :ok, fn step_json, :ok ->
+      case check_single_step_bytes(step_json, max_bytes) do
+        :ok -> {:cont, :ok}
+        err -> {:halt, err}
+      end
+    end)
+  end
+
+  defp check_single_step_bytes(step_json, max_bytes) do
+    case ProsemirrorEx.JSON.encode_to_iodata(step_json) do
+      {:ok, iodata} ->
+        if IO.iodata_length(iodata) > max_bytes, do: {:error, :step_too_large}, else: :ok
+
+      {:error, _} ->
+        if byte_size(:erlang.term_to_binary(step_json)) > max_bytes do
+          {:error, :step_too_large}
+        else
+          {:error, :invalid_step, "Invalid step JSON"}
+        end
+    end
+  end
+
+  defp check_version(%{version: version}, version, _catch_up), do: :ok
+  defp check_version(_auth, _version, false), do: {:error, :version_mismatch}
+
+  defp check_version(%{version: current_version}, version, true)
+       when version < 0 or version > current_version do
+    {:error, :invalid_version}
+  end
+
+  defp check_version(auth, version, true) do
+    case Authority.steps_since(auth, version) do
+      {:ok, missed_steps, missed_ids} ->
+        missed_json = Enum.map(missed_steps, &Step.to_json/1)
+
+        {:error,
+         {:version_mismatch, %{version: auth.version, steps: missed_json, client_ids: missed_ids}}}
+
+      {:error, _reason} = err ->
+        err
+    end
+  end
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | rest]), do: proper_list?(rest)
+  defp proper_list?(_), do: false
+
+  # ── Commit, Store, Broadcast & Subscribers ────────────────────────────
+
+  defp get_or_compute_doc_json(
+         %{doc_json_cache: {version, doc_json}, auth: %{version: version}} = state
+       ) do
+    {doc_json, state}
+  end
+
+  defp get_or_compute_doc_json(%{auth: auth} = state) do
+    doc_json = Node.to_json(auth.doc)
+    {doc_json, %{state | doc_json_cache: {auth.version, doc_json}}}
+  end
+
+  defp commit_steps(state, new_auth, [], _client_id), do: {:ok, %{state | auth: new_auth}}
+
+  defp commit_steps(state, new_auth, steps, client_id) do
+    steps_json_out = Enum.map(steps, &Step.to_json/1)
+    batch_len = length(steps)
+    client_ids = List.duplicate(client_id, batch_len)
+    doc_json = if match?({_, _, _, 5}, state.store), do: Node.to_json(new_auth.doc), else: nil
+
+    with :ok <- persist_steps(state, new_auth, steps_json_out, client_ids, doc_json) do
+      {next_since_snapshot, final_doc_json} =
+        maybe_save_periodic_snapshot(
+          state.store,
+          state.snapshot_every,
+          state.steps_since_snapshot + batch_len,
+          new_auth,
+          doc_json
+        )
+
+      payload = %{
+        version: new_auth.version,
+        steps: steps_json_out,
+        client_ids: client_ids
+      }
+
+      if map_size(state.subscribers) > 0 do
+        notify_subscribers(state.subscribers, payload)
+      end
+
+      if state.broadcaster != nil do
+        safe_broadcast(state.broadcaster, payload)
+      end
+
+      next_cache = if final_doc_json != nil, do: {new_auth.version, final_doc_json}, else: nil
+
+      {:ok,
+       %{
+         state
+         | auth: new_auth,
+           doc_json_cache: next_cache,
+           steps_since_snapshot: next_since_snapshot
+       }}
+    end
+  end
+
+  defp persist_steps(%{store: nil}, _new_auth, _steps_json, _client_ids, _doc_json), do: :ok
+
+  defp persist_steps(
+         %{
+           store: {mod, s_state, _has_snapshot?, append_arity},
+           auth: old_auth,
+           crash_on_store_error: crash?
+         },
+         new_auth,
+         steps_json,
+         client_ids,
+         doc_json
+       ) do
+    result =
+      case append_arity do
+        4 -> mod.append_steps(s_state, new_auth.version, steps_json, client_ids)
+        5 -> mod.append_steps(s_state, new_auth.version, steps_json, client_ids, doc_json)
+      end
+
+    case result do
+      :ok ->
+        :ok
+
+      {:error, :stale_authority} ->
+        Logger.warning(
+          "Authority store #{inspect(mod)} fenced stale authority at version #{old_auth.version}"
+        )
+
+        {:stop, {:shutdown, {:stale_authority, old_auth.version}}, {:error, :stale_authority}}
+
+      {:error, reason} ->
+        {:error, {:store_failed, reason}}
+
+      other ->
+        handle_ambiguous_store_error(mod, {:invalid_store_return, other}, crash?)
+    end
+  rescue
+    e ->
+      handle_ambiguous_store_error(mod, Exception.message(e), crash?)
+  catch
+    kind, reason ->
+      handle_ambiguous_store_error(mod, {kind, reason}, crash?)
+  end
+
+  defp handle_ambiguous_store_error(mod, detail, true) do
+    Logger.error(
+      "Authority store #{inspect(mod)} encountered ambiguous persistence error: #{inspect(detail)}; stopping server to prevent split-brain"
+    )
+
+    {:stop, {:store_error, detail}, {:error, {:store_failed, detail}}}
+  end
+
+  defp handle_ambiguous_store_error(_mod, detail, false) do
+    {:error, {:store_failed, detail}}
+  end
+
+  defp maybe_save_periodic_snapshot(nil, _snapshot_every, _count, _new_auth, doc_json),
+    do: {0, doc_json}
+
+  defp maybe_save_periodic_snapshot(_store, nil, _count, _new_auth, doc_json),
+    do: {0, doc_json}
+
+  defp maybe_save_periodic_snapshot(
+         {_mod, _s_state, false, _append_arity},
+         _snapshot_every,
+         _count,
+         _new_auth,
+         doc_json
+       ),
+       do: {0, doc_json}
+
+  defp maybe_save_periodic_snapshot(store, snapshot_every, count, new_auth, doc_json)
+       when count >= snapshot_every do
+    snapshot_doc_json = doc_json || Node.to_json(new_auth.doc)
+
+    next_count =
+      case safe_save_snapshot(store, new_auth.version, snapshot_doc_json) do
+        :ok -> 0
+        :error -> count
+      end
+
+    {next_count, snapshot_doc_json}
+  end
+
+  defp maybe_save_periodic_snapshot(_store, _snapshot_every, count, _new_auth, doc_json),
+    do: {count, doc_json}
+
+  defp safe_save_snapshot({_mod, _s_state, false, _append_arity}, _version, _doc_json),
+    do: :skipped
+
+  defp safe_save_snapshot({mod, s_state, true, _append_arity}, version, doc_json) do
+    case mod.save_snapshot(s_state, version, doc_json) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "Authority store #{inspect(mod)} save_snapshot/3 failed at version #{version}: #{inspect(reason)}"
+        )
+
+        :error
+
+      other ->
+        Logger.warning(
+          "Authority store #{inspect(mod)} save_snapshot/3 returned unexpected value: #{inspect(other)}"
+        )
+
+        :error
+    end
+  rescue
+    e ->
+      Logger.warning(
+        "Authority store #{inspect(mod)} save_snapshot/3 raised at version #{version}: #{Exception.message(e)}"
+      )
+
+      :error
+  catch
+    kind, reason ->
+      Logger.warning(
+        "Authority store #{inspect(mod)} save_snapshot/3 crashed (#{inspect(kind)}): #{inspect(reason)}"
+      )
+
+      :error
   end
 
   defp notify_subscribers(subscribers, payload) do
@@ -296,12 +1371,109 @@ defmodule ProsemirrorEx.Authority.Server do
     end)
   end
 
-  defp deserialize_steps(schema, steps_json) do
-    try do
-      steps = Enum.map(steps_json, &Step.from_json(schema, &1))
-      {:ok, steps}
-    rescue
-      e -> {:error, :invalid_step, Exception.message(e)}
+  defp safe_broadcast({mod, b_state}, payload) do
+    case mod.broadcast(b_state, payload) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("Authority broadcaster #{inspect(mod)} failed: #{inspect(reason)}")
+        :ok
+
+      other ->
+        Logger.warning(
+          "Authority broadcaster #{inspect(mod)} returned unexpected value: #{inspect(other)}"
+        )
+
+        :ok
     end
+  rescue
+    e ->
+      Logger.warning("Authority broadcaster #{inspect(mod)} raised: #{Exception.message(e)}")
+
+      :ok
+  catch
+    kind, reason ->
+      Logger.warning(
+        "Authority broadcaster #{inspect(mod)} crashed (#{inspect(kind)}): #{inspect(reason)}"
+      )
+
+      :ok
+  end
+
+  # ── Transform Invocation & Step Decoding ──────────────────────────────
+
+  defp invoke_transform(fun, doc) do
+    case fun.(doc) do
+      {:ok, tr} -> extract_transform_steps(tr)
+      {:error, _reason} = err -> err
+      tr when is_map(tr) -> extract_transform_steps(tr)
+      _other -> {:error, :invalid_transform}
+    end
+  rescue
+    e -> {:error, {:transform_failed, Exception.message(e)}}
+  catch
+    kind, reason -> {:error, {:transform_failed, {kind, reason}}}
+  end
+
+  defp extract_transform_steps(tr) do
+    raw_steps = if is_map(tr), do: Map.get(tr, :steps), else: nil
+
+    if is_map(tr) and proper_list?(raw_steps) and match?(%Node{}, Map.get(tr, :doc)) do
+      steps = Transform.steps(tr)
+
+      if Enum.all?(steps, &valid_step_struct?/1) do
+        {:ok, steps}
+      else
+        {:error, :invalid_transform}
+      end
+    else
+      {:error, :invalid_transform}
+    end
+  end
+
+  defp valid_step_struct?(%mod{}) do
+    Code.ensure_loaded?(mod) and
+      function_exported?(mod, :apply, 2) and
+      function_exported?(mod, :step_map, 1)
+  end
+
+  defp valid_step_struct?(_), do: false
+
+  defp deserialize_steps(schema, steps_json) do
+    steps_json
+    |> Enum.reduce_while([], fn step_json, acc ->
+      case Step.decode(schema, step_json) do
+        {:ok, step} -> {:cont, [step | acc]}
+        {:error, msg} -> {:halt, {:error, :invalid_step, msg}}
+      end
+    end)
+    |> case do
+      {:error, _, _} = err -> err
+      rev_steps -> {:ok, Enum.reverse(rev_steps)}
+    end
+  end
+
+  # ── Idle Timeout ──────────────────────────────────────────────────────
+
+  defp schedule_idle_timeout(%{idle_timeout: nil} = state), do: state
+
+  defp schedule_idle_timeout(%{idle_with_subscribers: false, subscribers: subscribers} = state)
+       when map_size(subscribers) > 0 do
+    cancel_idle_timeout(state)
+  end
+
+  defp schedule_idle_timeout(%{idle_timeout: timeout} = state) do
+    state = cancel_idle_timeout(state)
+    token = make_ref()
+    timer = Process.send_after(self(), {:idle_timeout, token}, timeout)
+    %{state | idle_timer: timer, idle_token: token}
+  end
+
+  defp cancel_idle_timeout(%{idle_timer: nil, idle_token: nil} = state), do: state
+
+  defp cancel_idle_timeout(%{idle_timer: old_timer} = state) do
+    if old_timer != nil, do: Process.cancel_timer(old_timer)
+    %{state | idle_timer: nil, idle_token: nil}
   end
 end

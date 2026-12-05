@@ -59,7 +59,7 @@ defmodule ProsemirrorEx.Model.JsonRoundTripTest do
 
     test "round-trips #{fixture_name}" do
       json_str = File.read!(unquote(file))
-      json = Jason.decode!(json_str)
+      json = JSON.decode!(json_str)
       schema = test_schema()
       node = Node.from_json(schema, json)
       result = Node.to_json(node)

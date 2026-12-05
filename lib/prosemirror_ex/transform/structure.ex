@@ -7,22 +7,25 @@ defmodule ProsemirrorEx.Transform.Structure do
   """
 
   alias ProsemirrorEx.Model.{
-    Node,
-    NodeType,
-    NodeRange,
-    Fragment,
-    Slice,
     ContentMatch,
+    Fragment,
+    Mark,
+    Node,
+    NodeRange,
+    NodeType,
     ResolvedPos,
+    Schema,
+    Slice,
     Utf16
   }
 
   alias ProsemirrorEx.Transform.{
-    Transform,
-    TransformError,
-    ReplaceStep,
+    Mapping,
+    Replace,
     ReplaceAroundStep,
-    Mapping
+    ReplaceStep,
+    Transform,
+    TransformError
   }
 
   @type transform_map :: %{
@@ -49,6 +52,16 @@ defmodule ProsemirrorEx.Transform.Structure do
     (start_idx == 0 or Node.can_replace(node, start_idx, Node.child_count(node))) and
       (end_idx == Node.child_count(node) or Node.can_replace(node, 0, end_idx))
   end
+
+  defp hydrate_type(%NodeType{schema: nil} = type, fallback_schema) when fallback_schema != nil do
+    %{
+      type
+      | schema: fallback_schema,
+        content_match: ContentMatch.with_schema(type.content_match, fallback_schema)
+    }
+  end
+
+  defp hydrate_type(type, _fallback_schema), do: type
 
   # ── liftTarget ───────────────────────────────────────────────────────
 
@@ -200,14 +213,17 @@ defmodule ProsemirrorEx.Transform.Structure do
         inner_range \\ nil
       ) do
     inner_range = inner_range || range
-    around = find_wrapping_outside(range, node_type)
-    inner = around && find_wrapping_inside(inner_range, node_type)
+    parent = NodeRange.parent(range)
+    fallback_schema = ResolvedPos.node(range.from, 0).type.schema || parent.type.schema
+    hydrated_type = hydrate_type(node_type, fallback_schema)
+    around = find_wrapping_outside(range, hydrated_type)
+    inner = around && find_wrapping_inside(inner_range, hydrated_type)
 
     if inner do
       outer = Enum.map(around, fn type -> %{type: type, attrs: nil} end)
 
       outer ++
-        [%{type: node_type, attrs: attrs}] ++
+        [%{type: hydrated_type, attrs: attrs}] ++
         Enum.map(inner, fn type -> %{type: type, attrs: nil} end)
     else
       nil
@@ -233,7 +249,8 @@ defmodule ProsemirrorEx.Transform.Structure do
     start_index = NodeRange.start_index(range)
     end_index = NodeRange.end_index(range)
     inner = Node.child(parent, start_index)
-    inside = ContentMatch.find_wrapping(type.content_match, inner.type)
+    cm = ContentMatch.with_schema(type.content_match, type.schema || parent.type.schema)
+    inside = ContentMatch.find_wrapping(cm, inner.type)
 
     if inside do
       last_type = if inside != [], do: List.last(inside), else: type
@@ -274,8 +291,10 @@ defmodule ProsemirrorEx.Transform.Structure do
       wrappers
       |> Enum.reverse()
       |> Enum.reduce(Fragment.empty(), fn wrapper, content_acc ->
+        wrapper_type = hydrate_type(wrapper.type, tr.doc.type.schema)
+
         if content_acc.size > 0 do
-          match = ContentMatch.match_fragment(wrapper.type.content_match, content_acc)
+          match = ContentMatch.match_fragment(wrapper_type.content_match, content_acc)
 
           if !match || !match.valid_end do
             raise ArgumentError,
@@ -285,7 +304,7 @@ defmodule ProsemirrorEx.Transform.Structure do
 
         Fragment.from(
           NodeType.create(
-            wrapper.type,
+            wrapper_type,
             Map.get(wrapper, :attrs, nil),
             content_acc
           )
@@ -343,7 +362,8 @@ defmodule ProsemirrorEx.Transform.Structure do
                Mapping.map(mapping_from(current_tr.mapping, map_from), pos),
                type
              ) do
-          convert_newlines = check_linebreak_conversion(type)
+          hydrated_type = hydrate_type(type, current_tr.doc.type.schema)
+          convert_newlines = check_linebreak_conversion(hydrated_type, current_tr.doc.type.schema)
 
           # Replace linebreaks -> newlines when converting TO a pre block without linebreak_replacement
           current_tr =
@@ -358,7 +378,7 @@ defmodule ProsemirrorEx.Transform.Structure do
             ProsemirrorEx.Transform.Mark.clear_incompatible(
               current_tr,
               Mapping.map(mapping_from(current_tr.mapping, map_from), pos, 1),
-              type,
+              hydrated_type,
               nil,
               convert_newlines == nil
             )
@@ -376,7 +396,7 @@ defmodule ProsemirrorEx.Transform.Structure do
                 start_m + 1,
                 end_m - 1,
                 Slice.new(
-                  Fragment.from(NodeType.create(type, attrs_here, nil, node.marks)),
+                  Fragment.from(NodeType.create(hydrated_type, attrs_here, nil, node.marks)),
                   0,
                   0
                 ),
@@ -402,10 +422,10 @@ defmodule ProsemirrorEx.Transform.Structure do
     )
   end
 
-  defp check_linebreak_conversion(type) do
-    schema = type.schema
+  defp check_linebreak_conversion(type, fallback_schema) do
+    schema = type.schema || fallback_schema
 
-    if schema.linebreak_replacement do
+    if schema != nil and schema.linebreak_replacement != nil do
       pre = NodeType.whitespace(type) == "pre"
 
       support_linebreak =
@@ -429,50 +449,54 @@ defmodule ProsemirrorEx.Transform.Structure do
 
   defp replace_newlines(tr, node, pos, map_from) do
     children = if node.content, do: node.content.content, else: []
-    schema = node.type.schema
+    schema = node.type.schema || tr.doc.type.schema
 
-    {result_tr, _offset} =
-      Enum.reduce(children, {tr, 0}, fn child, {tr_acc, offset} ->
-        next_tr =
-          if Node.is_text(child) do
-            case Regex.scan(~r/\r?\n|\r/, child.text, return: :index) do
-              [] ->
-                tr_acc
+    if schema == nil or schema.linebreak_replacement == nil do
+      tr
+    else
+      {result_tr, _offset} =
+        Enum.reduce(children, {tr, 0}, fn child, {tr_acc, offset} ->
+          next_tr =
+            if Node.is_text(child) do
+              case Regex.scan(~r/\r?\n|\r/, child.text, return: :index) do
+                [] ->
+                  tr_acc
 
-              matches ->
-                {updated_tr, _pb, _pu} =
-                  Enum.reduce(matches, {tr_acc, 0, 0}, fn [{byte_idx, len}],
-                                                          {acc, prev_byte, prev_u16} ->
-                    chunk = binary_part(child.text, prev_byte, byte_idx - prev_byte)
-                    u16_idx = prev_u16 + Utf16.byte_offset_to_utf16(chunk, byte_size(chunk))
+                matches ->
+                  {updated_tr, _pb, _pu} =
+                    Enum.reduce(matches, {tr_acc, 0, 0}, fn [{byte_idx, len}],
+                                                            {acc, prev_byte, prev_u16} ->
+                      chunk = binary_part(child.text, prev_byte, byte_idx - prev_byte)
+                      u16_idx = prev_u16 + Utf16.byte_offset_to_utf16(chunk, byte_size(chunk))
 
-                    start =
-                      Mapping.map(
-                        mapping_from(acc.mapping, map_from),
-                        pos + 1 + offset + u16_idx
-                      )
+                      start =
+                        Mapping.map(
+                          mapping_from(acc.mapping, map_from),
+                          pos + 1 + offset + u16_idx
+                        )
 
-                    new_acc =
-                      Transform.replace_with(
-                        acc,
-                        start,
-                        start + len,
-                        NodeType.create(schema.linebreak_replacement)
-                      )
+                      new_acc =
+                        Transform.replace_with(
+                          acc,
+                          start,
+                          start + len,
+                          NodeType.create(schema.linebreak_replacement)
+                        )
 
-                    {new_acc, byte_idx + len, u16_idx + len}
-                  end)
+                      {new_acc, byte_idx + len, u16_idx + len}
+                    end)
 
-                updated_tr
+                  updated_tr
+              end
+            else
+              tr_acc
             end
-          else
-            tr_acc
-          end
 
-        {next_tr, offset + Node.node_size(child)}
-      end)
+          {next_tr, offset + Node.node_size(child)}
+        end)
 
-    result_tr
+      result_tr
+    end
   end
 
   defp replace_linebreaks(tr, node, pos, map_from) do
@@ -480,18 +504,21 @@ defmodule ProsemirrorEx.Transform.Structure do
 
     {result_tr, _offset} =
       Enum.reduce(children, {tr, 0}, fn child, {tr_acc, offset} ->
-        schema = child.type.schema
+        schema =
+          Enum.find([child.type.schema, node.type.schema, tr.doc.type.schema], fn s ->
+            s != nil and s.linebreak_replacement != nil and is_map(s.nodes) and
+              Map.has_key?(s.nodes, "text")
+          end)
 
         next_tr =
-          if schema.linebreak_replacement != nil and
-               child.type.name == schema.linebreak_replacement.name do
+          if schema != nil and child.type.name == schema.linebreak_replacement.name do
             start = Mapping.map(mapping_from(tr_acc.mapping, map_from), pos + 1 + offset)
 
             Transform.replace_with(
               tr_acc,
               start,
               start + 1,
-              ProsemirrorEx.Model.Schema.text(schema, "\n")
+              Schema.text(schema, "\n")
             )
           else
             tr_acc
@@ -514,7 +541,7 @@ defmodule ProsemirrorEx.Transform.Structure do
           integer(),
           NodeType.t() | nil,
           map() | nil,
-          [ProsemirrorEx.Model.Mark.t()] | nil
+          [Mark.t()] | nil
         ) :: transform_map()
   def set_node_markup(tr, pos, type \\ nil, attrs \\ nil, marks \\ nil) do
     node = Node.node_at(tr.doc, pos)
@@ -523,7 +550,7 @@ defmodule ProsemirrorEx.Transform.Structure do
       raise ArgumentError, "No node at given position"
     end
 
-    type = type || node.type
+    type = hydrate_type(type || node.type, tr.doc.type.schema)
     new_node = NodeType.create(type, attrs, nil, marks || node.marks)
 
     if Node.is_leaf(node) do
@@ -587,10 +614,10 @@ defmodule ProsemirrorEx.Transform.Structure do
             Node.child_count(parent_node)
           )
 
-        if not NodeType.valid_content(inner_node_type, rest_content) do
-          false
-        else
+        if NodeType.valid_content(inner_node_type, rest_content) do
           check_split_levels(rpos, base, depth, types_after)
+        else
+          false
         end
     end
   end
@@ -671,8 +698,10 @@ defmodule ProsemirrorEx.Transform.Structure do
 
           after_acc =
             if type_after do
+              after_type = hydrate_type(type_after.type, tr.doc.type.schema)
+
               Fragment.from(
-                NodeType.create(type_after.type, Map.get(type_after, :attrs, nil), after_acc)
+                NodeType.create(after_type, Map.get(type_after, :attrs, nil), after_acc)
               )
             else
               Fragment.from(Node.copy(node_at_d, after_acc))
@@ -703,21 +732,22 @@ defmodule ProsemirrorEx.Transform.Structure do
     rpos = Node.resolve(doc, pos)
     index = ResolvedPos.index(rpos)
 
-    joinable?(ResolvedPos.node_before(rpos), ResolvedPos.node_after(rpos)) and
+    joinable?(ResolvedPos.node_before(rpos), ResolvedPos.node_after(rpos), doc.type.schema) and
       Node.can_replace(ResolvedPos.parent(rpos), index, index + 1)
   end
 
-  defp can_append_with_substituted_linebreaks(a, b) do
+  defp can_append_with_substituted_linebreaks(a, b, fallback_schema) do
     if b.content.size == 0 do
       NodeType.compatible_content(a.type, b.type)
     else
       match = Node.content_match_at(a, Node.child_count(a))
-      schema = a.type.schema
+      schema = a.type.schema || b.type.schema || fallback_schema
 
       result =
         Enum.reduce_while(b.content.content, match, fn child, match_acc ->
           type =
-            if schema.linebreak_replacement != nil and
+            if schema != nil and schema.linebreak_replacement != nil and
+                 is_map(schema.nodes) and Map.has_key?(schema.nodes, "text") and
                  child.type.name == schema.linebreak_replacement.name do
               schema.nodes["text"]
             else
@@ -737,8 +767,9 @@ defmodule ProsemirrorEx.Transform.Structure do
     end
   end
 
-  defp joinable?(a, b) do
-    a != nil and b != nil and not Node.is_leaf(a) and can_append_with_substituted_linebreaks(a, b)
+  defp joinable?(a, b, fallback_schema) do
+    a != nil and b != nil and not Node.is_leaf(a) and
+      can_append_with_substituted_linebreaks(a, b, fallback_schema)
   end
 
   # ── joinPoint ────────────────────────────────────────────────────────
@@ -751,10 +782,10 @@ defmodule ProsemirrorEx.Transform.Structure do
   @spec join_point(Node.t(), integer(), integer()) :: non_neg_integer() | nil
   def join_point(doc, pos, dir \\ -1) do
     rpos = Node.resolve(doc, pos)
-    do_join_point(rpos, rpos.depth, pos, dir)
+    do_join_point(rpos, rpos.depth, pos, dir, doc.type.schema)
   end
 
-  defp do_join_point(rpos, d, pos, dir) do
+  defp do_join_point(rpos, d, pos, dir, fallback_schema) do
     index = ResolvedPos.index(rpos, d)
 
     {before, after_node, index} =
@@ -773,7 +804,8 @@ defmodule ProsemirrorEx.Transform.Structure do
         end
       end
 
-    if before != nil and not Node.is_textblock(before) and joinable?(before, after_node) and
+    if before != nil and not Node.is_textblock(before) and
+         joinable?(before, after_node, fallback_schema) and
          Node.can_replace(ResolvedPos.node(rpos, d), index, index + 1) do
       pos
     else
@@ -783,7 +815,7 @@ defmodule ProsemirrorEx.Transform.Structure do
         new_pos =
           if dir < 0, do: ResolvedPos.before(rpos, d), else: ResolvedPos.after_pos(rpos, d)
 
-        do_join_point(rpos, d - 1, new_pos, dir)
+        do_join_point(rpos, d - 1, new_pos, dir, fallback_schema)
       end
     end
   end
@@ -799,7 +831,9 @@ defmodule ProsemirrorEx.Transform.Structure do
     before_type = ResolvedPos.node(before_rpos).type
 
     convert_newlines =
-      if before_type.inline_content, do: check_linebreak_conversion(before_type), else: nil
+      if before_type.inline_content,
+        do: check_linebreak_conversion(before_type, tr.doc.type.schema),
+        else: nil
 
     map_from = length(tr.steps)
 
@@ -866,7 +900,7 @@ defmodule ProsemirrorEx.Transform.Structure do
   """
   @spec insert_point(Node.t(), integer(), NodeType.t()) :: non_neg_integer() | nil
   def insert_point(doc, pos, node_type) do
-    ProsemirrorEx.Transform.Replace.insert_point(doc, pos, node_type)
+    Replace.insert_point(doc, pos, node_type)
   end
 
   # ── dropPoint ────────────────────────────────────────────────────────

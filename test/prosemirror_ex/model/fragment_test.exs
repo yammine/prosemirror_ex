@@ -2,8 +2,8 @@ defmodule ProsemirrorEx.Model.FragmentTest do
   use ExUnit.Case, async: true
 
   alias ProsemirrorEx.Model.Fragment
-  alias ProsemirrorEx.Model.Node, as: PmNode
   alias ProsemirrorEx.Model.Mark
+  alias ProsemirrorEx.Model.Node, as: PmNode
 
   # -- Helper functions to build test nodes without a schema --
 
@@ -759,6 +759,14 @@ defmodule ProsemirrorEx.Model.FragmentTest do
       frag = Fragment.from_array([para_node([text_node("hello")])])
       assert Fragment.text_between(frag, 4, 2, "\n") == ""
       assert Fragment.text_between(frag, 2, 2, "\n") == ""
+    end
+  end
+
+  describe "R3.4 Fragment.size/1" do
+    test "returns 0 for empty fragment and total node size for nested fragments" do
+      assert Fragment.size(Fragment.empty()) == 0
+      frag = Fragment.from_array([para_node([text_node("hello")]), hr_node()])
+      assert Fragment.size(frag) == 8
     end
   end
 end

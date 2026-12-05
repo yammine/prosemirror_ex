@@ -10,6 +10,7 @@ defmodule ProsemirrorEx.Model.Fragment do
   alias ProsemirrorEx.Model.Diff
   alias ProsemirrorEx.Model.Node, as: PmNode
   alias ProsemirrorEx.Model.RangeError, as: PmRangeError
+  alias ProsemirrorEx.Model.Schema
   alias ProsemirrorEx.Model.Utf16
 
   defstruct content: [], size: 0
@@ -34,6 +35,10 @@ defmodule ProsemirrorEx.Model.Fragment do
   @doc "The number of child nodes in this fragment."
   @spec child_count(t()) :: non_neg_integer()
   def child_count(%__MODULE__{content: content}), do: length(content)
+
+  @doc "The size of the fragment, which is the total of the size of its content nodes."
+  @spec size(t()) :: non_neg_integer()
+  def size(%__MODULE__{size: size}), do: size
 
   @doc """
   Get the child node at the given index. Raise an error when the index is
@@ -434,77 +439,53 @@ defmodule ProsemirrorEx.Model.Fragment do
         node_start \\ 0,
         parent \\ nil
       ) do
-    {_status, final_acc} =
-      do_fold_nodes_between(content, from, to, f, acc, node_start, parent, 0, 0)
+    ctx = %{from: from, to: to, f: f, node_start: node_start, parent: parent}
+    {_status, final_acc} = do_fold_nodes_between(content, ctx, acc, 0, 0)
 
     final_acc
   end
 
-  defp do_fold_nodes_between([], _from, _to, _f, acc, _node_start, _parent, _i, _pos),
+  defp do_fold_nodes_between([], _ctx, acc, _i, _pos), do: {:cont, acc}
+
+  defp do_fold_nodes_between(_children, %{to: to}, acc, _i, pos) when pos >= to,
     do: {:cont, acc}
 
-  defp do_fold_nodes_between(_children, _from, to, _f, acc, _node_start, _parent, _i, pos)
-       when pos >= to,
-       do: {:cont, acc}
-
-  defp do_fold_nodes_between([child | rest], from, to, f, acc, node_start, parent, i, pos) do
+  defp do_fold_nodes_between([child | rest], ctx, acc, i, pos) do
     child_end = pos + PmNode.node_size(child)
 
-    if child_end > from do
-      case f.(child, node_start + pos, parent, i, acc) do
-        {:halt, halted_acc} ->
-          {:halt, halted_acc}
-
-        {:skip, next_acc} ->
-          do_fold_nodes_between(rest, from, to, f, next_acc, node_start, parent, i + 1, child_end)
-
-        next_acc ->
-          if child.content != nil and child.content.size > 0 do
-            start = pos + 1
-
-            case do_fold_nodes_between(
-                   child.content.content,
-                   max(0, from - start),
-                   min(child.content.size, to - start),
-                   f,
-                   next_acc,
-                   node_start + start,
-                   child,
-                   0,
-                   0
-                 ) do
-              {:halt, halted_acc} ->
-                {:halt, halted_acc}
-
-              {:cont, child_acc} ->
-                do_fold_nodes_between(
-                  rest,
-                  from,
-                  to,
-                  f,
-                  child_acc,
-                  node_start,
-                  parent,
-                  i + 1,
-                  child_end
-                )
-            end
-          else
-            do_fold_nodes_between(
-              rest,
-              from,
-              to,
-              f,
-              next_acc,
-              node_start,
-              parent,
-              i + 1,
-              child_end
-            )
-          end
+    if child_end > ctx.from do
+      case fold_matching_child(child, ctx, acc, i, pos) do
+        {:halt, halted_acc} -> {:halt, halted_acc}
+        {:cont, next_acc} -> do_fold_nodes_between(rest, ctx, next_acc, i + 1, child_end)
       end
     else
-      do_fold_nodes_between(rest, from, to, f, acc, node_start, parent, i + 1, child_end)
+      do_fold_nodes_between(rest, ctx, acc, i + 1, child_end)
+    end
+  end
+
+  defp fold_matching_child(child, ctx, acc, i, pos) do
+    case ctx.f.(child, ctx.node_start + pos, ctx.parent, i, acc) do
+      {:halt, halted_acc} ->
+        {:halt, halted_acc}
+
+      {:skip, next_acc} ->
+        {:cont, next_acc}
+
+      next_acc when child.content != nil and child.content.size > 0 ->
+        start = pos + 1
+
+        child_ctx = %{
+          from: max(0, ctx.from - start),
+          to: min(child.content.size, ctx.to - start),
+          f: ctx.f,
+          node_start: ctx.node_start + start,
+          parent: child
+        }
+
+        do_fold_nodes_between(child.content.content, child_ctx, next_acc, 0, 0)
+
+      next_acc ->
+        {:cont, next_acc}
     end
   end
 
@@ -608,15 +589,29 @@ defmodule ProsemirrorEx.Model.Fragment do
 
   def from_json(_schema, _), do: raise("Invalid input for Fragment.fromJSON")
 
-  @doc false
-  @spec from_json_for_slice(term(), [map()] | nil) :: t()
-  def from_json_for_slice(_schema, nil), do: empty()
+  @doc """
+  Safely deserialize a fragment from its JSON representation.
 
-  def from_json_for_slice(schema, value) when is_list(value) do
-    from_array(Enum.map(value, &PmNode.from_json_for_slice(schema, &1)))
+  Returns `{:ok, fragment}` on success or `{:error, reason}` on invalid input.
+  """
+  @spec decode(Schema.t(), term()) :: {:ok, t()} | {:error, String.t()}
+  def decode(%Schema{} = schema, json) do
+    {:ok, from_json(schema, json)}
+  rescue
+    e -> {:error, Exception.message(e)}
   end
 
-  def from_json_for_slice(_schema, _),
+  def decode(_schema, _json), do: {:error, "Invalid schema"}
+
+  @doc false
+  @spec from_json_in_slice(term(), [map()] | nil) :: t()
+  def from_json_in_slice(_schema, nil), do: empty()
+
+  def from_json_in_slice(schema, value) when is_list(value) do
+    from_array(Enum.map(value, &PmNode.from_json_in_slice(schema, &1)))
+  end
+
+  def from_json_in_slice(_schema, _),
     do: raise(ArgumentError, "Invalid input for Slice.fromJSON")
 
   @doc "Find the first position at which the content of two fragments diverges."

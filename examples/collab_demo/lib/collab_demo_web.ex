@@ -25,7 +25,8 @@ defmodule CollabDemoWeb do
     quote do
       use Phoenix.VerifiedRoutes,
         endpoint: CollabDemoWeb.Endpoint,
-        router: CollabDemoWeb.Router
+        router: CollabDemoWeb.Router,
+        statics: CollabDemoWeb.static_paths()
     end
   end
 end

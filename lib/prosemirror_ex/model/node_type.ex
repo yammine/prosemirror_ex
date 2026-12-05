@@ -82,7 +82,8 @@ defmodule ProsemirrorEx.Model.NodeType do
   @spec allows_mark_type(t(), MarkType.t()) :: boolean()
   def allows_mark_type(%__MODULE__{mark_set: nil}, _mark_type), do: true
 
-  def allows_mark_type(%__MODULE__{mark_set_names: %MapSet{} = names}, %MarkType{name: name}) do
+  def allows_mark_type(%__MODULE__{mark_set_names: names}, %MarkType{name: name})
+      when not is_nil(names) do
     MapSet.member?(names, name)
   end
 
@@ -217,13 +218,30 @@ defmodule ProsemirrorEx.Model.NodeType do
           Fragment.t() | PmNode.t() | [PmNode.t()] | nil,
           [Mark.t()] | Mark.t() | nil
         ) :: PmNode.t() | nil
-  def create_and_fill(type, attrs \\ nil, content \\ nil, marks \\ nil)
+  def create_and_fill(type, attrs \\ nil, content \\ nil, marks \\ nil) do
+    create_and_fill_with_lookup(type, attrs, content, marks, nil)
+  end
 
-  def create_and_fill(%__MODULE__{is_text: true}, _attrs, _content, _marks) do
+  @doc false
+  @spec create_and_fill_with_lookup(
+          t(),
+          map() | nil,
+          Fragment.t() | PmNode.t() | [PmNode.t()] | nil,
+          [Mark.t()] | Mark.t() | nil,
+          Schema.t() | ContentMatch.t() | nil
+        ) :: PmNode.t() | nil
+  def create_and_fill_with_lookup(%__MODULE__{is_text: true}, _attrs, _content, _marks, _lookup) do
     raise "NodeType.create_and_fill can't construct text nodes"
   end
 
-  def create_and_fill(%__MODULE__{content_match: nil} = type, attrs, _content, marks) do
+  def create_and_fill_with_lookup(
+        %__MODULE__{content_match: nil} = type,
+        attrs,
+        _content,
+        marks,
+        lookup
+      ) do
+    type = resolve_canonical_type(type, lookup)
     computed_attrs = compute_attrs(type, attrs)
     mark_list = Mark.set_from(marks)
 
@@ -236,14 +254,16 @@ defmodule ProsemirrorEx.Model.NodeType do
     }
   end
 
-  def create_and_fill(%__MODULE__{} = type, attrs, content, marks) do
+  def create_and_fill_with_lookup(%__MODULE__{} = type, attrs, content, marks, lookup) do
+    type = resolve_canonical_type(type, lookup)
     computed_attrs = compute_attrs(type, attrs)
     frag = Fragment.from(content)
     mark_list = Mark.set_from(marks)
+    {type, cm} = prepare_fill_context(type, lookup)
 
     frag =
       if frag.size > 0 do
-        case ContentMatch.fill_before(type.content_match, frag) do
+        case ContentMatch.fill_before(cm, frag) do
           nil -> nil
           before -> Fragment.append(before, frag)
         end
@@ -254,7 +274,7 @@ defmodule ProsemirrorEx.Model.NodeType do
     if frag == nil do
       nil
     else
-      matched = ContentMatch.match_fragment(type.content_match, frag)
+      matched = ContentMatch.match_fragment(cm, frag)
       after_frag = matched && ContentMatch.fill_before(matched, Fragment.empty(), true)
 
       if after_frag == nil do
@@ -268,6 +288,64 @@ defmodule ProsemirrorEx.Model.NodeType do
           text: nil
         }
       end
+    end
+  end
+
+  defp resolve_canonical_type(%__MODULE__{name: name} = type, %Schema{nodes: nodes})
+       when is_map(nodes) do
+    case Map.get(nodes, name) do
+      %__MODULE__{schema: s} = canonical
+      when not is_nil(s) and canonical.attrs == type.attrs and canonical.spec == type.spec ->
+        canonical
+
+      _ ->
+        type
+    end
+  end
+
+  defp resolve_canonical_type(type, _lookup), do: type
+
+  defp prepare_fill_context(type, %Schema{} = schema) do
+    cm = ContentMatch.with_schema(type.content_match, schema)
+
+    if type.schema == nil do
+      hydrated_type = ContentMatch.hydrate_self(cm, type)
+      hydrated_cm = ContentMatch.with_schema(hydrated_type.content_match, schema)
+      {hydrated_type, hydrated_cm}
+    else
+      {type, cm}
+    end
+  end
+
+  defp prepare_fill_context(type, %ContentMatch{} = parent_cm) do
+    cm =
+      type.content_match
+      |> ContentMatch.share_lookup(parent_cm)
+      |> ContentMatch.with_schema(type.schema)
+
+    if type.schema == nil do
+      hydrated_type = ContentMatch.hydrate_self(cm, type)
+
+      hydrated_cm =
+        hydrated_type.content_match
+        |> ContentMatch.share_lookup(parent_cm)
+        |> ContentMatch.with_schema(hydrated_type.schema)
+
+      {hydrated_type, hydrated_cm}
+    else
+      {type, cm}
+    end
+  end
+
+  defp prepare_fill_context(type, nil) do
+    cm = ContentMatch.with_schema(type.content_match, type.schema)
+
+    if type.schema == nil do
+      hydrated_type = ContentMatch.hydrate_self(cm, type)
+      hydrated_cm = ContentMatch.with_schema(hydrated_type.content_match, hydrated_type.schema)
+      {hydrated_type, hydrated_cm}
+    else
+      {type, cm}
     end
   end
 

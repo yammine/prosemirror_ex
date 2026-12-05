@@ -62,13 +62,55 @@ defmodule ProsemirrorEx.Transform.StepTest.FakeStep do
   def from_json(_schema, _json), do: %{}
 end
 
+defmodule ProsemirrorEx.Transform.StepTest.MinimalUsingStep do
+  use ProsemirrorEx.Transform.Step
+  alias ProsemirrorEx.Transform.StepResult
+
+  defstruct [:label]
+
+  def apply(_step, doc), do: StepResult.ok(doc)
+  def invert(step, _doc), do: step
+  def to_json(step), do: %{"stepType" => "minimal_using", "label" => step.label}
+  def map(step, _mapping), do: step
+  def from_json(_schema, json), do: %__MODULE__{label: json["label"]}
+end
+
+defmodule ProsemirrorEx.Transform.StepTest.OverridingUsingStep do
+  use ProsemirrorEx.Transform.Step
+  alias ProsemirrorEx.Transform.{StepMap, StepResult}
+
+  defstruct [:val]
+
+  @impl true
+  def apply(_step, doc), do: StepResult.ok(doc)
+  @impl true
+  def invert(step, _doc), do: step
+  @impl true
+  def step_map(_step), do: StepMap.new([0, 0, 1])
+  @impl true
+  def to_json(step), do: %{"stepType" => "overriding_using", "val" => step.val}
+  @impl true
+  def merge(%__MODULE__{val: a}, %__MODULE__{val: b}), do: %__MODULE__{val: a + b}
+  @impl true
+  def map(step, _mapping), do: step
+  @impl true
+  def from_json(_schema, json), do: %__MODULE__{val: json["val"]}
+end
+
 defmodule ProsemirrorEx.Transform.StepTest do
   use ExUnit.Case, async: true
 
   import ProsemirrorEx.TestHelpers
 
-  alias ProsemirrorEx.Transform.{Step, StepResult, TransformError}
-  alias ProsemirrorEx.Transform.StepTest.{ConcurrentStep, FakeStep, OverrideStep}
+  alias ProsemirrorEx.Transform.{Step, StepMap, StepResult, TransformError}
+
+  alias ProsemirrorEx.Transform.StepTest.{
+    ConcurrentStep,
+    FakeStep,
+    MinimalUsingStep,
+    OverrideStep,
+    OverridingUsingStep
+  }
 
   describe "TransformError" do
     test "is an exception with a message" do
@@ -232,6 +274,139 @@ defmodule ProsemirrorEx.Transform.StepTest do
       assert_raise ArgumentError, ~r/Duplicate use of step JSON ID/, fn ->
         Step.json_id("duplicate_test_id", FakeStep)
       end
+    end
+
+    test "concurrent duplicate json_id/2 registrations allow exactly one winner" do
+      dup_id = "race_dup_step_#{System.unique_integer([:positive])}"
+
+      results =
+        1..10
+        |> Task.async_stream(
+          fn _ ->
+            try do
+              {:ok, Step.json_id(dup_id, ConcurrentStep)}
+            rescue
+              ArgumentError -> :duplicate
+            end
+          end,
+          max_concurrency: 10
+        )
+        |> Enum.map(fn {:ok, res} -> res end)
+
+      assert Enum.count(results, &(&1 == {:ok, ConcurrentStep})) == 1
+      assert Enum.count(results, &(&1 == :duplicate)) == 9
+    end
+
+    test "from_json/3 and decode/3 support stateless :custom_steps without global registration" do
+      schema = test_schema()
+      unregistered_id = "stateless_custom_#{System.unique_integer([:positive])}"
+      json = %{"stepType" => unregistered_id, "label" => "hi"}
+
+      # Not globally registered
+      assert {:error, _} = Step.decode(schema, json)
+
+      assert_raise ArgumentError, ~r/No step type/, fn ->
+        Step.from_json(schema, json)
+      end
+
+      # Stateless decoding via :custom_steps option
+      opts = [custom_steps: %{unregistered_id => MinimalUsingStep}]
+      assert %MinimalUsingStep{label: "hi"} = Step.from_json(schema, json, opts)
+      assert {:ok, %MinimalUsingStep{label: "hi"}} = Step.decode(schema, json, opts)
+
+      # Also supports :step_types alias
+      assert {:ok, %MinimalUsingStep{label: "hi"}} =
+               Step.decode(schema, json, step_types: %{unregistered_id => MinimalUsingStep})
+
+      # Built-in step types cannot be shadowed by :custom_steps
+      builtin_json = %{"stepType" => "replace", "from" => 1, "to" => 2}
+
+      assert {:ok, %ProsemirrorEx.Transform.ReplaceStep{}} =
+               Step.decode(schema, builtin_json, custom_steps: %{"replace" => OverrideStep})
+
+      # Still remains unregistered globally
+      assert {:error, _} = Step.decode(schema, json)
+
+      # Invalid :custom_steps option returns clean error from decode/3
+      assert {:error, _} = Step.decode(schema, json, custom_steps: :not_a_map)
+      assert {:error, _} = Step.decode(schema, json, custom_steps: %{unregistered_id => "bad"})
+      assert {:error, _} = Step.decode(schema, json, custom_steps: %{unregistered_id => nil})
+      assert {:error, _} = Step.decode(schema, json, custom_steps: %{unregistered_id => true})
+
+      # Unknown option keys raise ArgumentError in from_json/3 and return error in decode/3
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Step.from_json(schema, builtin_json, custom_step: %{})
+      end
+
+      assert {:error, msg} = Step.decode(schema, builtin_json, custom_step: %{})
+      assert msg =~ "unknown keys"
+    end
+
+    test "ETS registry owner lives in OTP stdlib (:timer) and survives short-lived caller exit" do
+      id = "stdlib_owner_step_#{System.unique_integer([:positive])}"
+
+      task =
+        Task.async(fn ->
+          Step.json_id(id, ConcurrentStep)
+        end)
+
+      assert ConcurrentStep == Task.await(task)
+
+      # Wait briefly for task exit to complete
+      ref = Process.monitor(task.pid)
+
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      after
+        200 -> :ok
+      end
+
+      assert %ConcurrentStep{id: ^id} = Step.from_json(nil, %{"stepType" => id})
+
+      table = :ets.whereis(:prosemirror_ex_step_registry)
+      assert table != :undefined
+      owner = :ets.info(table, :owner)
+      assert is_pid(owner)
+      assert Process.alive?(owner)
+      assert Process.whereis(:prosemirror_ex_step_registry_owner) == owner
+
+      assert {:registered_name, :prosemirror_ex_step_registry_owner} =
+               Process.info(owner, :registered_name)
+
+      # Owner must be parked in OTP stdlib (:timer), never running Step code
+      assert {:current_function, {:timer, :sleep, 1}} = Process.info(owner, :current_function)
+      assert {:initial_call, {:timer, :sleep, 1}} = Process.info(owner, :initial_call)
+    end
+
+    test "json_id/2 rejects nil and boolean modules without poisoning the ID" do
+      id = "unpoisoned_step_#{System.unique_integer([:positive])}"
+
+      for bad_module <- [nil, true, false, "NotAModule", 123] do
+        assert_raise ArgumentError, ~r/Invalid step module/, fn ->
+          Step.json_id(id, bad_module)
+        end
+      end
+
+      # ID must not be poisoned; valid registration afterwards succeeds
+      assert FakeStep == Step.json_id(id, FakeStep)
+      assert Step.from_json(nil, %{"stepType" => id}) == %{}
+    end
+  end
+
+  describe "use ProsemirrorEx.Transform.Step (R3.4)" do
+    test "provides default step_map/1 and merge/2 and supports overriding" do
+      {doc_node, _} = doc([p(["hello"])])
+      s1 = %MinimalUsingStep{label: "a"}
+      s2 = %MinimalUsingStep{label: "b"}
+
+      assert Step.step_map(s1) == StepMap.empty()
+      assert Step.merge(s1, s2) == nil
+      assert Step.apply(s1, doc_node).doc == doc_node
+
+      o1 = %OverridingUsingStep{val: 2}
+      o2 = %OverridingUsingStep{val: 3}
+      assert Step.step_map(o1) == StepMap.new([0, 0, 1])
+      assert Step.merge(o1, o2) == %OverridingUsingStep{val: 5}
     end
   end
 end

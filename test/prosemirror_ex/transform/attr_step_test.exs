@@ -3,13 +3,17 @@ defmodule ProsemirrorEx.Transform.AttrStepTest do
 
   import ProsemirrorEx.TestHelpers
 
+  alias ProsemirrorEx.Authority.Server
   alias ProsemirrorEx.Model.{Fragment, Node, Schema}
+  alias ProsemirrorEx.Schema.{Basic, List}
 
   alias ProsemirrorEx.Transform.{
+    AttrStep,
+    DocAttrStep,
     Step,
     StepMap,
-    AttrStep,
-    DocAttrStep
+    Transform,
+    TransformError
   }
 
   # Helper to test step JSON round-trip
@@ -268,6 +272,152 @@ defmodule ProsemirrorEx.Transform.AttrStepTest do
       step1 = DocAttrStep.new("meta", "a")
       step2 = DocAttrStep.new("meta", "b")
       assert DocAttrStep.merge(step1, step2) == nil
+    end
+  end
+
+  describe "R2.7 attribute validation via NodeType.check_attrs/2" do
+    test "AttrStep rejects invalid attr types and unknown attrs on Basic + List schema" do
+      schema =
+        Schema.new(%{
+          "nodes" => Basic.nodes() |> List.add_list_nodes("paragraph block*", "block"),
+          "marks" => Basic.marks()
+        })
+
+      heading_doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "heading", %{"level" => 1}, [Schema.text(schema, "hi")]),
+          Schema.node(schema, "ordered_list", %{"order" => 1}, [
+            Schema.node(schema, "list_item", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "item")])
+            ])
+          ]),
+          Schema.node(schema, "paragraph", nil, [
+            Schema.node(schema, "image", %{"src" => "a.png", "alt" => nil})
+          ])
+        ])
+
+      # Valid AttrSteps succeed (including string|null union for alt)
+      assert %{failed: nil, doc: d1} = AttrStep.apply(AttrStep.new(0, "level", 3), heading_doc)
+      assert Node.node_at(d1, 0).attrs["level"] == 3
+
+      # Positions: heading ("hi" = 2, total 4), ordered_list at 4, list_item at 5,
+      # para at 6, text "item" 7..11, close para 12, li 13, ol 14 -> second para at 14, image at 15
+      assert %{failed: nil, doc: d2} = AttrStep.apply(AttrStep.new(15, "alt", "pic"), heading_doc)
+      assert Node.node_at(d2, 15).attrs["alt"] == "pic"
+      assert %{failed: nil} = AttrStep.apply(AttrStep.new(15, "alt", nil), d2)
+
+      # Invalid types fail cleanly with StepResult.fail
+      for bad_step <- [
+            AttrStep.new(0, "level", "2"),
+            AttrStep.new(0, "level", nil),
+            AttrStep.new(4, "order", "1"),
+            AttrStep.new(15, "src", 123),
+            AttrStep.new(15, "src", nil),
+            AttrStep.new(0, "bogus_attr", "anything"),
+            AttrStep.new(0, :not_a_binary, 2),
+            AttrStep.new("0", "level", 2)
+          ] do
+        res = AttrStep.apply(bad_step, heading_doc)
+        assert res.doc == nil
+        assert is_binary(res.failed)
+      end
+
+      assert_raise TransformError, fn ->
+        Transform.new(heading_doc) |> Transform.step(AttrStep.new(0, "level", "2"))
+      end
+
+      assert_raise TransformError, fn ->
+        Transform.new(heading_doc) |> Transform.step(AttrStep.new(0, "bogus", 1))
+      end
+
+      {:ok, server} = Server.start_link(schema: schema, doc: heading_doc)
+
+      assert {:error, :step_failed, _} =
+               Server.receive_steps(server, "c1", 0, [
+                 AttrStep.to_json(AttrStep.new(0, "level", "2"))
+               ])
+
+      assert {:error, :step_failed, _} =
+               Server.receive_steps(server, "c1", 0, [
+                 AttrStep.to_json(AttrStep.new(0, "unknown", 1))
+               ])
+
+      assert Server.get_version(server) == 0
+      assert Server.get_doc(server) == {Node.to_json(heading_doc), 0}
+    end
+
+    test "AttrStep and DocAttrStep catch exceptions from custom validate functions" do
+      schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc",
+             %{
+               "content" => "block+",
+               "attrs" => %{
+                 "title" => %{
+                   "default" => "init",
+                   "validate" => fn v ->
+                     unless is_binary(v) and String.length(v) <= 5 do
+                       raise ArgumentError, "title too long or not string"
+                     end
+                   end
+                 },
+                 "rev" => %{"default" => 1, "validate" => "number"}
+               }
+             }},
+            {"paragraph",
+             %{
+               "content" => "inline*",
+               "group" => "block",
+               "attrs" => %{
+                 "align" => %{
+                   "default" => "left",
+                   "validate" => fn v ->
+                     unless v in ["left", "center", "right"] do
+                       raise "invalid align"
+                     end
+                   end
+                 }
+               }
+             }},
+            {"text", %{"group" => "inline"}}
+          ],
+          "marks" => []
+        })
+
+      doc_node =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "hi")])
+        ])
+
+      assert %{failed: nil} = AttrStep.apply(AttrStep.new(0, "align", "center"), doc_node)
+
+      assert %{doc: nil, failed: "invalid align"} =
+               AttrStep.apply(AttrStep.new(0, "align", "justify"), doc_node)
+
+      assert %{failed: nil} = DocAttrStep.apply(DocAttrStep.new("title", "ok"), doc_node)
+
+      assert %{doc: nil, failed: "title too long or not string"} =
+               DocAttrStep.apply(DocAttrStep.new("title", "way too long"), doc_node)
+
+      assert %{doc: nil, failed: msg} = DocAttrStep.apply(DocAttrStep.new("rev", "bad"), doc_node)
+      assert is_binary(msg)
+
+      assert %{doc: nil, failed: msg2} =
+               DocAttrStep.apply(DocAttrStep.new("unknown", 1), doc_node)
+
+      assert msg2 =~ "Unsupported attribute unknown"
+
+      assert %{doc: nil, failed: _} = DocAttrStep.apply(DocAttrStep.new(123, "x"), doc_node)
+
+      {:ok, server} = Server.start_link(schema: schema, doc: doc_node)
+
+      assert {:error, :step_failed, "title too long or not string"} =
+               Server.receive_steps(server, "c1", 0, [
+                 DocAttrStep.to_json(DocAttrStep.new("title", "way too long"))
+               ])
+
+      assert Server.get_version(server) == 0
     end
   end
 end

@@ -3,15 +3,15 @@ defmodule ProsemirrorEx.Transform.IntegrationTest do
 
   import ProsemirrorEx.TestHelpers
 
-  alias ProsemirrorEx.Model.{Node, Schema, MarkType, Fragment, Slice, ResolvedPos}
+  alias ProsemirrorEx.Model.{Fragment, MarkType, Node, ResolvedPos, Schema, Slice}
 
   alias ProsemirrorEx.Transform.{
-    Transform,
+    AddMarkStep,
     Mapping,
-    StepMap,
-    Step,
     ReplaceStep,
-    AddMarkStep
+    Step,
+    StepMap,
+    Transform
   }
 
   # ── Helper: invert a transform ────────────────────────────────────────
@@ -19,10 +19,12 @@ defmodule ProsemirrorEx.Transform.IntegrationTest do
   defp invert_transform(tr) do
     out = Transform.new(tr.doc)
 
-    Enum.reduce((length(tr.steps) - 1)..0//-1, out, fn i, acc ->
-      step_struct = Enum.at(tr.steps, i)
+    Transform.steps(tr)
+    |> Enum.zip(Transform.docs(tr))
+    |> Enum.reverse()
+    |> Enum.reduce(out, fn {step_struct, doc_before}, acc ->
       step_module = step_struct.__struct__
-      inverted = step_module.invert(step_struct, Enum.at(tr.docs, i))
+      inverted = step_module.invert(step_struct, doc_before)
       Transform.step(acc, inverted)
     end)
   end
@@ -261,7 +263,20 @@ defmodule ProsemirrorEx.Transform.IntegrationTest do
     end
 
     test "doc attr step is invertible in transform" do
-      {doc_node, _tags} = doc([p(["hello"])])
+      schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+", "attrs" => %{"title" => %{"default" => nil}}}},
+            {"paragraph", %{"content" => "inline*", "group" => "block"}},
+            {"text", %{"group" => "inline"}}
+          ],
+          "marks" => []
+        })
+
+      doc_node =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "hello")])
+        ])
 
       tr =
         Transform.new(doc_node)
@@ -416,7 +431,7 @@ defmodule ProsemirrorEx.Transform.IntegrationTest do
         docs: [],
         mapping: Mapping.new(),
         # extra field for extensibility
-        metadata: %{user: "test_user", timestamp: 12345}
+        metadata: %{user: "test_user", timestamp: 12_345}
       }
 
       # Transform.step should work with any map that has the right keys
@@ -427,7 +442,7 @@ defmodule ProsemirrorEx.Transform.IntegrationTest do
       result = Transform.step(custom_tr, step)
 
       # Verify the result has all original fields plus updates
-      assert result.metadata == %{user: "test_user", timestamp: 12345}
+      assert result.metadata == %{user: "test_user", timestamp: 12_345}
       assert length(result.steps) == 1
       assert length(result.docs) == 1
       assert result.doc != doc_node
@@ -548,7 +563,7 @@ defmodule ProsemirrorEx.Transform.IntegrationTest do
         |> Transform.add_mark(1, 8, MarkType.create(schema.marks["em"]))
 
       # Serialize all steps
-      jsons = Enum.map(tr.steps, fn step -> step.__struct__.to_json(step) end)
+      jsons = Enum.map(Transform.steps(tr), fn step -> step.__struct__.to_json(step) end)
 
       # Replay from JSON
       replay_tr = Transform.new(doc_node)
@@ -576,7 +591,7 @@ defmodule ProsemirrorEx.Transform.IntegrationTest do
       inverted = invert_transform(tr)
 
       # Serialize the inverted steps
-      jsons = Enum.map(inverted.steps, fn step -> step.__struct__.to_json(step) end)
+      jsons = Enum.map(Transform.steps(inverted), fn step -> step.__struct__.to_json(step) end)
 
       # Replay from JSON starting from the modified doc
       replay_tr = Transform.new(tr.doc)
@@ -627,7 +642,7 @@ defmodule ProsemirrorEx.Transform.IntegrationTest do
         |> Transform.replace(1, 1)
 
       # No steps should have been added for a no-op replacement
-      assert length(tr.steps) == 0
+      assert tr.steps == []
       assert Node.eq(tr.doc, doc_node)
     end
 

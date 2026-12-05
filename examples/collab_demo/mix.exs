@@ -5,7 +5,7 @@ defmodule CollabDemo.MixProject do
     [
       app: :collab_demo,
       version: "0.1.0",
-      elixir: "~> 1.17",
+      elixir: "~> 1.18",
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
       deps: deps()
@@ -24,7 +24,6 @@ defmodule CollabDemo.MixProject do
       {:phoenix, "~> 1.8"},
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_view, "~> 1.0"},
-      {:jason, "~> 1.4"},
       {:bandit, "~> 1.5"},
       {:esbuild, "~> 0.10", runtime: Mix.env() == :dev},
       {:prosemirror_ex, path: "../.."}

@@ -58,6 +58,20 @@ defmodule ProsemirrorEx.Schema.BasicTest do
       names = Basic.marks() |> Enum.map(&elem(&1, 0))
       assert names == ~w(link em strong code)
     end
+
+    test "nodes/1, marks/1, and schema/1 raise ArgumentError on unknown option keys" do
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Basic.nodes(include_dom: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Basic.marks(include_dom: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Basic.schema(include_dom: true)
+      end
+    end
   end
 
   describe "document construction" do
@@ -154,6 +168,51 @@ defmodule ProsemirrorEx.Schema.BasicTest do
       restored = Node.from_json(schema, json)
 
       assert Node.to_json(restored) == json
+    end
+  end
+
+  describe "R3.4 attribute validation rules" do
+    setup do
+      %{schema: Basic.schema()}
+    end
+
+    test "validates heading level, image src/alt/title, and link href/title", %{schema: schema} do
+      assert_raise RuntimeError, ~r/Expected value of type number for attribute level/, fn ->
+        Node.from_json(schema, %{"type" => "heading", "attrs" => %{"level" => "2"}})
+      end
+
+      assert_raise RuntimeError, ~r/Expected value of type string for attribute src/, fn ->
+        Node.from_json(schema, %{"type" => "image", "attrs" => %{"src" => 123}})
+      end
+
+      assert_raise RuntimeError, ~r/Expected value of type string\|null for attribute alt/, fn ->
+        Node.from_json(schema, %{"type" => "image", "attrs" => %{"src" => "a.png", "alt" => 42}})
+      end
+
+      assert_raise RuntimeError,
+                   ~r/Expected value of type string\|null for attribute title/,
+                   fn ->
+                     Node.from_json(schema, %{
+                       "type" => "image",
+                       "attrs" => %{"src" => "a.png", "title" => false}
+                     })
+                   end
+
+      assert_raise RuntimeError, ~r/Expected value of type string for attribute href/, fn ->
+        ProsemirrorEx.Model.Mark.from_json(schema, %{
+          "type" => "link",
+          "attrs" => %{"href" => 99}
+        })
+      end
+
+      assert_raise RuntimeError,
+                   ~r/Expected value of type string\|null for attribute title/,
+                   fn ->
+                     ProsemirrorEx.Model.Mark.from_json(schema, %{
+                       "type" => "link",
+                       "attrs" => %{"href" => "https://example.com", "title" => 99}
+                     })
+                   end
     end
   end
 end

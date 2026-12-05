@@ -137,4 +137,41 @@ defmodule ProsemirrorEx.Model.Utf16Test do
       assert Fragment.find_diff_end(d.content, d2.content) == %{a: 5, b: 5}
     end
   end
+
+  describe "Utf16.splits_surrogate?/2" do
+    test "detects UTF-16 surrogate pair splits accurately" do
+      # "a" (0..1), "😀" (1..3), "b" (3..4), "🚀" (4..6)
+      str = "a😀b🚀"
+
+      refute Utf16.splits_surrogate?(str, -1)
+      refute Utf16.splits_surrogate?(str, 0)
+      refute Utf16.splits_surrogate?(str, 1)
+      assert Utf16.splits_surrogate?(str, 2)
+      refute Utf16.splits_surrogate?(str, 3)
+      refute Utf16.splits_surrogate?(str, 4)
+      assert Utf16.splits_surrogate?(str, 5)
+      refute Utf16.splits_surrogate?(str, 6)
+      refute Utf16.splits_surrogate?(str, 100)
+      refute Utf16.splits_surrogate?("", 1)
+      refute Utf16.splits_surrogate?("café", 3)
+    end
+  end
+
+  describe "refc binary leak prevention" do
+    test "Utf16.slice/3 detaches small slices from large refc binaries" do
+      large = String.duplicate("a", 100_000) <> "hello_tail"
+      assert :binary.referenced_byte_size(large) >= 100_000
+
+      # OTP 27.3.x reports bit_size (byte_size * 8) for heap binaries via
+      # :binary.referenced_byte_size/1; a detached small binary stays < 1_000
+      # whereas retaining `large` would report >= 100_000.
+      head_slice = Utf16.slice(large, 0, 10)
+      assert head_slice == "aaaaaaaaaa"
+      assert :binary.referenced_byte_size(head_slice) < 1_000
+
+      tail_slice = Utf16.slice(large, 100_000)
+      assert tail_slice == "hello_tail"
+      assert :binary.referenced_byte_size(tail_slice) < 1_000
+    end
+  end
 end

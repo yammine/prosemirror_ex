@@ -3,19 +3,19 @@ defmodule ProsemirrorEx.Transform.StepJsonTest do
 
   import ProsemirrorEx.TestHelpers
 
-  alias ProsemirrorEx.Model.{Node, Slice, Fragment, MarkType, Schema}
+  alias ProsemirrorEx.Model.{Fragment, MarkType, Node, Schema, Slice}
 
   alias ProsemirrorEx.Transform.{
-    Step,
-    StepMap,
-    ReplaceStep,
-    ReplaceAroundStep,
     AddMarkStep,
-    RemoveMarkStep,
     AddNodeMarkStep,
-    RemoveNodeMarkStep,
     AttrStep,
-    DocAttrStep
+    DocAttrStep,
+    RemoveMarkStep,
+    RemoveNodeMarkStep,
+    ReplaceAroundStep,
+    ReplaceStep,
+    Step,
+    StepMap
   }
 
   # ── Generic JSON round-trip test helper ──────────────────────────────
@@ -544,7 +544,8 @@ defmodule ProsemirrorEx.Transform.StepJsonTest do
     end
 
     test "DocAttrStep: setting doc attribute is invertible" do
-      {doc_node, _tags} = doc([p(["hello"])])
+      schema = doc_attr_schema()
+      doc_node = doc_with_attrs(schema)
       step = DocAttrStep.new("title", "My Document")
 
       test_invertibility(doc_node, step)
@@ -982,6 +983,280 @@ defmodule ProsemirrorEx.Transform.StepJsonTest do
       inv_result = recovered.__struct__.apply(recovered, result.doc)
       assert inv_result.failed == nil
       assert Node.eq(inv_result.doc, doc_node)
+    end
+  end
+
+  # ── R3.2: JSON.Encoder for all 8 Step structs ───────────────────────
+
+  describe "JSON.Encoder for all 8 Step structs" do
+    test "JSON.encode! round-trips all 8 built-in Step structs and step lists" do
+      schema = test_schema()
+      em_mark = MarkType.create(schema.marks["em"])
+      link_mark = MarkType.create(schema.marks["link"], %{"href" => "https://example.com"})
+
+      bq_node =
+        ProsemirrorEx.Model.NodeType.create(
+          Schema.node_type(schema, "blockquote"),
+          nil,
+          Fragment.empty(),
+          nil
+        )
+
+      {para_doc, _} = doc([p(["hello world"])])
+      {heading_doc, _} = doc([h1(["heading"])])
+      {img_doc, _} = doc([p([img()])])
+      {marked_para_doc, _} = doc([p([em(["hello"]), " world"])])
+
+      marked_img_node = Node.mark(elem(img(), 0), [em_mark])
+
+      marked_img_doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [marked_img_node])
+        ])
+
+      doc_schema = doc_attr_schema()
+      doc_attr_doc = doc_with_attrs(doc_schema)
+
+      cases = [
+        {ReplaceStep.new(1, 6, Slice.new(Fragment.from(Schema.text(schema, "hi")), 0, 0)), schema,
+         para_doc},
+        {ReplaceStep.new(1, 6, Slice.empty(), true), schema, para_doc},
+        {ReplaceAroundStep.new(0, 13, 0, 13, Slice.new(Fragment.from(bq_node), 0, 0), 1, true),
+         schema, para_doc},
+        {AddMarkStep.new(1, 6, link_mark), schema, para_doc},
+        {RemoveMarkStep.new(1, 6, em_mark), schema, marked_para_doc},
+        {AddNodeMarkStep.new(1, em_mark), schema, img_doc},
+        {RemoveNodeMarkStep.new(1, em_mark), schema, marked_img_doc},
+        {AttrStep.new(0, "level", 2), schema, heading_doc},
+        {AttrStep.new(0, "level", nil), schema, heading_doc},
+        {DocAttrStep.new("title", "Encoded Title"), doc_schema, doc_attr_doc},
+        {DocAttrStep.new("metadata", nil), doc_schema, doc_attr_doc}
+      ]
+
+      for {step, step_schema, target_doc} <- cases do
+        encoded = JSON.encode!(step)
+        decoded_map = JSON.decode!(encoded)
+        assert decoded_map == Step.to_json(step)
+
+        recovered = Step.from_json(step_schema, decoded_map)
+        assert recovered == step
+
+        res1 = Step.apply(step, target_doc)
+        res2 = Step.apply(recovered, target_doc)
+        assert res1.failed == res2.failed
+
+        if res1.doc do
+          assert Node.eq(res1.doc, res2.doc)
+        end
+      end
+
+      # Also verify encoding a list of steps (e.g., Transform.steps(tr))
+      tr =
+        ProsemirrorEx.Transform.Transform.new(para_doc)
+        |> ProsemirrorEx.Transform.Transform.insert(6, Schema.text(schema, "!"))
+        |> ProsemirrorEx.Transform.Transform.add_mark(1, 6, em_mark)
+
+      steps_list = ProsemirrorEx.Transform.Transform.steps(tr)
+      decoded_list = steps_list |> JSON.encode!() |> JSON.decode!()
+      assert length(decoded_list) == 2
+      assert Enum.map(decoded_list, &Step.from_json(schema, &1)) == steps_list
+    end
+  end
+
+  # ── R3.3: Safe Step.decode/2 ─────────────────────────────────────────
+
+  describe "Step.decode/2" do
+    defmodule RaisingCustomStep do
+      use ProsemirrorEx.Transform.Step
+
+      defstruct []
+
+      @impl true
+      def apply(_step, _doc), do: ProsemirrorEx.Transform.StepResult.fail("noop")
+      @impl true
+      def invert(step, _doc), do: step
+      @impl true
+      def to_json(_step), do: %{"stepType" => "raising_custom_decode_test"}
+      @impl true
+      def map(_step, _mapping), do: nil
+
+      @impl true
+      def from_json(_schema, %{"ok" => true}), do: %__MODULE__{}
+
+      def from_json(_schema, _json), do: raise(ArgumentError, "custom step decode failed")
+    end
+
+    test "decodes all 8 built-in step types and registered custom steps" do
+      schema = test_schema()
+      em_mark = MarkType.create(schema.marks["em"])
+      bq_node = ProsemirrorEx.Model.NodeType.create(schema.nodes["blockquote"], nil, nil, nil)
+
+      steps = [
+        ReplaceStep.new(1, 3, Slice.new(Fragment.from(Schema.text(schema, "x")), 0, 0)),
+        ReplaceAroundStep.new(0, 7, 0, 7, Slice.new(Fragment.from(bq_node), 0, 0), 1, true),
+        AddMarkStep.new(1, 4, em_mark),
+        RemoveMarkStep.new(1, 4, em_mark),
+        AddNodeMarkStep.new(1, em_mark),
+        RemoveNodeMarkStep.new(1, em_mark),
+        AttrStep.new(0, "level", 2),
+        DocAttrStep.new("title", "Hello")
+      ]
+
+      for step <- steps do
+        assert {:ok, ^step} = Step.decode(schema, Step.to_json(step))
+      end
+
+      custom_id = "raising_custom_decode_test_#{System.unique_integer([:positive])}"
+      Step.json_id(custom_id, RaisingCustomStep)
+
+      assert {:ok, %RaisingCustomStep{}} =
+               Step.decode(schema, %{"stepType" => custom_id, "ok" => true})
+
+      assert {:error, "custom step decode failed"} =
+               Step.decode(schema, %{"stepType" => custom_id})
+    end
+
+    test "returns {:error, reason} without raising on invalid inputs" do
+      schema = test_schema()
+
+      conflict_schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"paragraph", %{"content" => "inline*", "group" => "block"}},
+            {"text", %{"group" => "inline"}}
+          ],
+          "marks" => [
+            {"em", %{}},
+            {"code", %{"excludes" => "_"}}
+          ]
+        })
+
+      assert {:error, "Invalid schema"} =
+               Step.decode(nil, %{"stepType" => "replace", "from" => 0, "to" => 0})
+
+      assert {:error, "Invalid schema"} =
+               Step.decode(:not_a_schema, %{"stepType" => "replace", "from" => 0, "to" => 0})
+
+      invalid_payloads = [
+        nil,
+        [],
+        "replace",
+        ReplaceStep.new(0, 0, Slice.empty()),
+        %{},
+        %{"stepType" => 123},
+        %{"stepType" => "unknown_step_type"},
+        %{"stepType" => "replace", "from" => -1, "to" => 2},
+        %{"stepType" => "replace", "from" => 1.5, "to" => 2},
+        %{"stepType" => "replace", "from" => "1", "to" => 2},
+        %{"stepType" => "replace", "from" => 5, "to" => 2},
+        %{"stepType" => "replace", "from" => 0, "to" => 0, "structure" => "yes"},
+        %{
+          "stepType" => "replace",
+          "from" => 0,
+          "to" => 0,
+          "slice" => %{"content" => [%{"type" => "unknown_node"}]}
+        },
+        %{
+          "stepType" => "replace",
+          "from" => 0,
+          "to" => 0,
+          "slice" => %{"content" => [%{"type" => "blockquote"}]}
+        },
+        %{
+          "stepType" => "replace",
+          "from" => 0,
+          "to" => 0,
+          "slice" => %{
+            "content" => [
+              %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "a"}]}
+            ],
+            "openStart" => 2
+          }
+        },
+        %{
+          "stepType" => "replace",
+          "from" => 0,
+          "to" => 0,
+          "slice" => %{
+            "content" => [
+              %{
+                "type" => "text",
+                "text" => "a",
+                "marks" => [%{"type" => "em"}, %{"type" => "em"}]
+              }
+            ]
+          }
+        },
+        %{
+          "stepType" => "replaceAround",
+          "from" => 0,
+          "to" => 5,
+          "gapFrom" => 4,
+          "gapTo" => 2,
+          "insert" => 0
+        },
+        %{
+          "stepType" => "replaceAround",
+          "from" => 0,
+          "to" => 5,
+          "gapFrom" => 1,
+          "gapTo" => 4,
+          "insert" => 99,
+          "slice" => %{"content" => [%{"type" => "paragraph"}]}
+        },
+        %{"stepType" => "addMark", "from" => 1, "to" => 2, "mark" => nil},
+        %{"stepType" => "addMark", "from" => 1, "to" => 2, "mark" => %{"type" => "nope"}},
+        %{
+          "stepType" => "addMark",
+          "from" => 1,
+          "to" => 2,
+          "mark" => %{"type" => "link", "attrs" => %{"bogus" => 1}}
+        },
+        %{"stepType" => "removeMark", "from" => 3, "to" => 1, "mark" => %{"type" => "em"}},
+        %{"stepType" => "addNodeMark", "pos" => -1, "mark" => %{"type" => "em"}},
+        %{"stepType" => "removeNodeMark", "pos" => "0", "mark" => %{"type" => "em"}},
+        %{"stepType" => "attr", "pos" => 0, "attr" => 123, "value" => 2},
+        %{"stepType" => "docAttr", "attr" => nil, "value" => "x"}
+      ]
+
+      for payload <- invalid_payloads do
+        assert {:error, msg} = Step.decode(schema, payload)
+        assert is_binary(msg)
+      end
+
+      assert {:error, msg} =
+               Step.decode(conflict_schema, %{
+                 "stepType" => "replace",
+                 "from" => 0,
+                 "to" => 0,
+                 "slice" => %{
+                   "content" => [
+                     %{
+                       "type" => "text",
+                       "text" => "a",
+                       "marks" => [%{"type" => "code"}, %{"type" => "em"}]
+                     }
+                   ]
+                 }
+               })
+
+      assert is_binary(msg)
+    end
+
+    test "Step.from_json raises ArgumentError (not BadMapError) when schema is nil with slice or mark" do
+      assert_raise ArgumentError, ~r/Invalid schema/, fn ->
+        Step.from_json(nil, %{"stepType" => "replace", "from" => 0, "to" => 0})
+      end
+
+      assert_raise ArgumentError, ~r/Invalid schema/, fn ->
+        Step.from_json(nil, %{
+          "stepType" => "addMark",
+          "from" => 0,
+          "to" => 1,
+          "mark" => %{"type" => "em"}
+        })
+      end
     end
   end
 end

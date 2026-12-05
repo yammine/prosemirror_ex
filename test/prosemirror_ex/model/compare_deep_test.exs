@@ -57,7 +57,7 @@ defmodule ProsemirrorEx.Model.CompareDeepTest do
       refute CompareDeep.compare(%{"a" => nil}, %{})
     end
 
-    test "handles structs and strict numeric equality" do
+    test "handles structs and numeric equality" do
       s1 = %URI{path: "/a"}
       s2 = %URI{path: "/a"}
       s3 = %URI{path: "/b"}
@@ -65,7 +65,10 @@ defmodule ProsemirrorEx.Model.CompareDeepTest do
       assert CompareDeep.compare(s1, s2)
       refute CompareDeep.compare(s1, s3)
       refute CompareDeep.compare(s1, %{path: "/a"})
-      refute CompareDeep.compare(1, 1.0)
+      assert CompareDeep.compare(1, 1.0)
+      assert CompareDeep.compare(0, 0.0)
+      refute CompareDeep.compare(1, 1.5)
+      assert CompareDeep.compare(%{"a" => [1, %{"b" => 2}]}, %{"a" => [1.0, %{"b" => 2.0}]})
     end
   end
 end

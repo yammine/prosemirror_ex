@@ -7,7 +7,7 @@ defmodule ProsemirrorEx.Transform.ReplaceStep do
 
   @behaviour ProsemirrorEx.Transform.Step
 
-  alias ProsemirrorEx.Model.{Fragment, Node, ResolvedPos, Slice}
+  alias ProsemirrorEx.Model.{Fragment, Node, ResolvedPos, Schema, Slice}
   alias ProsemirrorEx.Transform.{Mappable, MapResult, Step, StepMap, StepResult}
 
   defstruct [:from, :to, :slice, structure: false]
@@ -135,7 +135,7 @@ defmodule ProsemirrorEx.Transform.ReplaceStep do
   end
 
   @impl true
-  @spec from_json(ProsemirrorEx.Model.Schema.t() | nil, map()) :: t()
+  @spec from_json(Schema.t() | nil, map()) :: t()
   def from_json(schema, json) do
     Step.validate_json_map!(json, "ReplaceStep")
     from = Step.parse_non_neg_int!(json, "from", "ReplaceStep")
@@ -207,7 +207,7 @@ defmodule ProsemirrorEx.Transform.ReplaceAroundStep do
 
   @behaviour ProsemirrorEx.Transform.Step
 
-  alias ProsemirrorEx.Model.{Fragment, Node, RangeError, Slice}
+  alias ProsemirrorEx.Model.{Fragment, Node, RangeError, Schema, Slice}
   alias ProsemirrorEx.Transform.{Mappable, MapResult, ReplaceStep, Step, StepMap, StepResult}
 
   defstruct [:from, :to, :gap_from, :gap_to, :slice, :insert, structure: false]
@@ -268,10 +268,10 @@ defmodule ProsemirrorEx.Transform.ReplaceAroundStep do
           else
             inserted = Slice.insert_at(step.slice, step.insert, gap.content)
 
-            if !inserted do
-              StepResult.fail("Content does not fit in gap")
-            else
+            if inserted do
               StepResult.from_replace(doc, step.from, step.to, inserted)
+            else
+              StepResult.fail("Content does not fit in gap")
             end
           end
         rescue
@@ -308,8 +308,11 @@ defmodule ProsemirrorEx.Transform.ReplaceAroundStep do
       step.from + slice_size + gap,
       step.from + step.insert,
       step.from + step.insert + gap,
-      Node.slice(doc, step.from, step.to)
-      |> Slice.remove_between(step.gap_from - step.from, step.gap_to - step.from),
+      Slice.remove_between(
+        Node.slice(doc, step.from, step.to),
+        step.gap_from - step.from,
+        step.gap_to - step.from
+      ),
       step.gap_from - step.from,
       step.structure
     )
@@ -374,7 +377,7 @@ defmodule ProsemirrorEx.Transform.ReplaceAroundStep do
   end
 
   @impl true
-  @spec from_json(ProsemirrorEx.Model.Schema.t() | nil, map()) :: t()
+  @spec from_json(Schema.t() | nil, map()) :: t()
   def from_json(schema, json) do
     Step.validate_json_map!(json, "ReplaceAroundStep")
     from = Step.parse_non_neg_int!(json, "from", "ReplaceAroundStep")
@@ -387,7 +390,7 @@ defmodule ProsemirrorEx.Transform.ReplaceAroundStep do
       raise ArgumentError, "Invalid input for ReplaceAroundStep.fromJSON"
     end
 
-    slice = Step.parse_slice!(schema, Map.get(json, "slice"), "ReplaceAroundStep")
+    slice = Step.parse_slice!(schema, Map.get(json, "slice"), "ReplaceAroundStep", insert: insert)
 
     if insert > Slice.size(slice) do
       raise ArgumentError, "Invalid input for ReplaceAroundStep.fromJSON"

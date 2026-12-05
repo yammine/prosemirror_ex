@@ -3,7 +3,7 @@ defmodule ProsemirrorEx.Model.FromJsonTest do
 
   import ProsemirrorEx.TestHelpers
 
-  alias ProsemirrorEx.Model.{Schema, Node, Fragment, Mark, NodeType}
+  alias ProsemirrorEx.Model.{Fragment, Mark, Node, NodeType, Schema}
   alias ProsemirrorEx.Model.Node, as: PmNode
 
   # ── Mark.from_json ─────────────────────────────────────────────────────
@@ -595,6 +595,98 @@ defmodule ProsemirrorEx.Model.FromJsonTest do
       {p2, _} = p(["world"])
 
       assert PmNode.can_append(p1, p2)
+    end
+  end
+
+  describe "R2.6 Node.from_json/2 content and Node.parse_marks/2 validation" do
+    test "Node.from_json/2 enforces full content check" do
+      schema = test_schema()
+
+      assert_raise RuntimeError, ~r/Invalid content/, fn ->
+        PmNode.from_json(schema, %{"type" => "blockquote"})
+      end
+
+      assert_raise RuntimeError, ~r/Invalid content/, fn ->
+        PmNode.from_json(schema, %{
+          "type" => "paragraph",
+          "content" => [%{"type" => "paragraph"}]
+        })
+      end
+    end
+
+    test "Node.from_json/2 rejects duplicate and excluded marks" do
+      schema = test_schema()
+
+      assert_raise RuntimeError, ~r/Invalid collection of marks/, fn ->
+        PmNode.from_json(schema, %{
+          "type" => "paragraph",
+          "content" => [
+            %{"type" => "text", "text" => "x", "marks" => [%{"type" => "em"}, %{"type" => "em"}]}
+          ]
+        })
+      end
+
+      assert_raise RuntimeError, ~r/Invalid collection of marks/, fn ->
+        PmNode.from_json(schema, %{
+          "type" => "paragraph",
+          "content" => [
+            %{
+              "type" => "text",
+              "text" => "x",
+              "marks" => [
+                %{"type" => "link", "attrs" => %{"href" => "https://a.example"}},
+                %{"type" => "link", "attrs" => %{"href" => "https://b.example"}}
+              ]
+            }
+          ]
+        })
+      end
+
+      # Custom schema where code excludes all marks
+      excl_schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "paragraph+"}},
+            {"paragraph", %{"content" => "text*"}},
+            {"text", %{"group" => "inline"}}
+          ],
+          "marks" => [
+            {"em", %{}},
+            {"code", %{"excludes" => "_"}},
+            {"comment", %{"excludes" => "", "attrs" => %{"id" => %{}}}}
+          ]
+        })
+
+      assert_raise RuntimeError, ~r/Invalid collection of marks/, fn ->
+        PmNode.from_json(excl_schema, %{
+          "type" => "paragraph",
+          "content" => [
+            %{
+              "type" => "text",
+              "text" => "x",
+              "marks" => [%{"type" => "code"}, %{"type" => "em"}]
+            }
+          ]
+        })
+      end
+
+      # Non-exclusive marks with distinct attrs are accepted
+      ok_node =
+        PmNode.from_json(excl_schema, %{
+          "type" => "paragraph",
+          "content" => [
+            %{
+              "type" => "text",
+              "text" => "x",
+              "marks" => [
+                %{"type" => "comment", "attrs" => %{"id" => "c1"}},
+                %{"type" => "comment", "attrs" => %{"id" => "c2"}}
+              ]
+            }
+          ]
+        })
+
+      assert length(PmNode.first_child(ok_node).marks) == 2
     end
   end
 end

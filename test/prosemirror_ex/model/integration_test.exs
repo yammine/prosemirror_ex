@@ -2,15 +2,15 @@ defmodule ProsemirrorEx.Model.IntegrationTest do
   use ExUnit.Case, async: true
 
   alias ProsemirrorEx.Model.{
-    Node,
+    ContentMatch,
     Fragment,
     Mark,
     MarkType,
+    Node,
     NodeType,
-    Schema,
     ResolvedPos,
-    Slice,
-    ContentMatch
+    Schema,
+    Slice
   }
 
   import ProsemirrorEx.TestHelpers

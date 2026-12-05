@@ -24,28 +24,30 @@ defmodule ProsemirrorEx.Model.Diff do
   defp do_find_diff_start(_a, [], pos), do: pos
 
   defp do_find_diff_start([child_a | rest_a], [child_b | rest_b], pos) do
-    if PmNode.eq(child_a, child_b) do
-      do_find_diff_start(rest_a, rest_b, pos + PmNode.node_size(child_a))
-    else
-      if not PmNode.same_markup(child_a, child_b) do
-        pos
-      else
-        if PmNode.is_text(child_a) and child_a.text != child_b.text do
-          pos + Utf16.common_prefix(child_a.text, child_b.text)
-        else
-          frag_a = child_a.content || Fragment.empty()
-          frag_b = child_b.content || Fragment.empty()
+    cond do
+      PmNode.eq(child_a, child_b) ->
+        do_find_diff_start(rest_a, rest_b, pos + PmNode.node_size(child_a))
 
-          if frag_a.size > 0 or frag_b.size > 0 do
-            case do_find_diff_start(frag_a.content, frag_b.content, pos + 1) do
-              nil -> do_find_diff_start(rest_a, rest_b, pos + PmNode.node_size(child_a))
-              inner -> inner
-            end
-          else
-            do_find_diff_start(rest_a, rest_b, pos + PmNode.node_size(child_a))
-          end
-        end
-      end
+      not PmNode.same_markup(child_a, child_b) ->
+        pos
+
+      PmNode.is_text(child_a) and child_a.text != child_b.text ->
+        pos + Utf16.common_prefix(child_a.text, child_b.text)
+
+      true ->
+        descend_diff_start(child_a, child_b, rest_a, rest_b, pos)
+    end
+  end
+
+  defp descend_diff_start(child_a, child_b, rest_a, rest_b, pos) do
+    frag_a = child_a.content || Fragment.empty()
+    frag_b = child_b.content || Fragment.empty()
+
+    with true <- frag_a.size > 0 or frag_b.size > 0,
+         inner when inner != nil <- do_find_diff_start(frag_a.content, frag_b.content, pos + 1) do
+      inner
+    else
+      _ -> do_find_diff_start(rest_a, rest_b, pos + PmNode.node_size(child_a))
     end
   end
 
@@ -71,42 +73,38 @@ defmodule ProsemirrorEx.Model.Diff do
   defp do_find_diff_end([child_a | rest_a], [child_b | rest_b], pos_a, pos_b) do
     size_a = PmNode.node_size(child_a)
 
-    if PmNode.eq(child_a, child_b) do
-      do_find_diff_end(rest_a, rest_b, pos_a - size_a, pos_b - PmNode.node_size(child_b))
-    else
-      if not PmNode.same_markup(child_a, child_b) do
+    cond do
+      PmNode.eq(child_a, child_b) ->
+        do_find_diff_end(rest_a, rest_b, pos_a - size_a, pos_b - PmNode.node_size(child_b))
+
+      not PmNode.same_markup(child_a, child_b) ->
         %{a: pos_a, b: pos_b}
-      else
-        if PmNode.is_text(child_a) and child_a.text != child_b.text do
-          same = Utf16.common_suffix(child_a.text, child_b.text)
-          %{a: pos_a - same, b: pos_b - same}
-        else
-          frag_a = child_a.content || Fragment.empty()
-          frag_b = child_b.content || Fragment.empty()
 
-          if frag_a.size > 0 or frag_b.size > 0 do
-            case do_find_diff_end(
-                   Enum.reverse(frag_a.content),
-                   Enum.reverse(frag_b.content),
-                   pos_a - 1,
-                   pos_b - 1
-                 ) do
-              nil ->
-                do_find_diff_end(
-                  rest_a,
-                  rest_b,
-                  pos_a - size_a,
-                  pos_b - PmNode.node_size(child_b)
-                )
+      PmNode.is_text(child_a) and child_a.text != child_b.text ->
+        same = Utf16.common_suffix(child_a.text, child_b.text)
+        %{a: pos_a - same, b: pos_b - same}
 
-              inner ->
-                inner
-            end
-          else
-            do_find_diff_end(rest_a, rest_b, pos_a - size_a, pos_b - PmNode.node_size(child_b))
-          end
-        end
-      end
+      true ->
+        descend_diff_end(child_a, child_b, rest_a, rest_b, pos_a, pos_b, size_a)
+    end
+  end
+
+  defp descend_diff_end(child_a, child_b, rest_a, rest_b, pos_a, pos_b, size_a) do
+    frag_a = child_a.content || Fragment.empty()
+    frag_b = child_b.content || Fragment.empty()
+
+    with true <- frag_a.size > 0 or frag_b.size > 0,
+         inner when inner != nil <-
+           do_find_diff_end(
+             Enum.reverse(frag_a.content),
+             Enum.reverse(frag_b.content),
+             pos_a - 1,
+             pos_b - 1
+           ) do
+      inner
+    else
+      _ ->
+        do_find_diff_end(rest_a, rest_b, pos_a - size_a, pos_b - PmNode.node_size(child_b))
     end
   end
 end

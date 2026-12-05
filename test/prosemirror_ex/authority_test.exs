@@ -1,11 +1,12 @@
 defmodule ProsemirrorEx.AuthorityTest do
   use ExUnit.Case, async: true
+  use ExUnitProperties
 
   import ProsemirrorEx.TestHelpers
 
   alias ProsemirrorEx.Authority
-  alias ProsemirrorEx.Model.{Schema, Node, Fragment, Slice}
-  alias ProsemirrorEx.Transform.ReplaceStep
+  alias ProsemirrorEx.Model.{Fragment, Node, Schema, Slice}
+  alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step}
 
   defp make_schema, do: test_schema()
 
@@ -23,8 +24,8 @@ defmodule ProsemirrorEx.AuthorityTest do
 
       assert Authority.version(auth) == 0
       assert Node.eq(Authority.doc(auth), doc_node)
-      assert auth.steps == []
-      assert auth.step_client_ids == []
+      assert Authority.steps(auth) == []
+      assert Authority.step_client_ids(auth) == []
     end
 
     test "creates authority with default doc when doc is nil" do
@@ -85,6 +86,10 @@ defmodule ProsemirrorEx.AuthorityTest do
 
       assert_raise ArgumentError, fn ->
         Authority.new(unfillable_schema)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Authority.new(schema, nil, max_hist: 10)
       end
     end
   end
@@ -171,7 +176,7 @@ defmodule ProsemirrorEx.AuthorityTest do
       step2 = make_insert_step(schema, "!", 12)
       {:ok, auth} = Authority.receive_steps(auth, "client_b", 1, [step2])
 
-      assert auth.step_client_ids == ["client_a", "client_b"]
+      assert Authority.step_client_ids(auth) == ["client_a", "client_b"]
     end
 
     test "duplicates client_id for multi-step batches" do
@@ -183,7 +188,7 @@ defmodule ProsemirrorEx.AuthorityTest do
       step2 = make_insert_step(schema, "!", 12)
 
       {:ok, auth} = Authority.receive_steps(auth, "client_a", 0, [step1, step2])
-      assert auth.step_client_ids == ["client_a", "client_a"]
+      assert Authority.step_client_ids(auth) == ["client_a", "client_a"]
     end
   end
 
@@ -264,9 +269,9 @@ defmodule ProsemirrorEx.AuthorityTest do
       {:ok, auth} = Authority.receive_steps(auth, "c3", 2, [make_insert_step(schema, " c", 10)])
 
       assert Authority.version(auth) == 3
-      assert length(auth.steps) == 2
+      assert length(Authority.steps(auth)) == 2
       assert Authority.first_version(auth) == 1
-      assert auth.step_client_ids == ["c2", "c3"]
+      assert Authority.step_client_ids(auth) == ["c2", "c3"]
     end
 
     test "steps_since returns :history_unavailable for trimmed versions" do
@@ -360,6 +365,488 @@ defmodule ProsemirrorEx.AuthorityTest do
       auth = Authority.new(schema, doc_node)
 
       assert {:error, :step_failed, _msg} = Authority.receive_steps(auth, "c1", 0, :not_a_list)
+    end
+
+    test "rejects unknown options in receive_steps/5 via Keyword.validate!/2" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      auth = Authority.new(schema, doc_node)
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Authority.receive_steps(auth, "c1", 0, [], idemp_key: "k1")
+      end
+    end
+  end
+
+  describe "O(1) amortized scaling (R2.11)" do
+    defp run_authority_steps(schema, doc_node, max_history, n) do
+      slice_a = Slice.new(Fragment.from(Schema.text(schema, "a")), 0, 0)
+      step = ReplaceStep.new(1, 2, slice_a)
+      init_auth = Authority.new(schema, doc_node, max_history: max_history)
+
+      start_reds = elem(Process.info(self(), :reductions), 1)
+
+      {us, final_auth} =
+        :timer.tc(fn ->
+          Enum.reduce(0..(n - 1), init_auth, fn v, acc ->
+            {:ok, next_auth} = Authority.receive_steps(acc, "c1", v, [step])
+            next_auth
+          end)
+        end)
+
+      end_reds = elem(Process.info(self(), :reductions), 1)
+      {us, end_reds - start_reds, final_auth}
+    end
+
+    test "receive_steps scales in O(1) amortized time with max_history: nil across 10,000 steps" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+
+      # Warmup
+      _ = run_authority_steps(schema, doc_node, nil, 200)
+
+      {small_us, small_reds, _} = run_authority_steps(schema, doc_node, nil, 1_000)
+      {large_us, large_reds, large_auth} = run_authority_steps(schema, doc_node, nil, 10_000)
+
+      assert large_us / max(small_us, 5_000) < 25.0
+      assert large_reds / max(small_reds, 1) < 25.0
+
+      assert Authority.version(large_auth) == 10_000
+      assert Authority.first_version(large_auth) == 0
+
+      assert {:ok, recent_steps, ["c1", "c1"]} = Authority.steps_since(large_auth, 9_998)
+      assert length(recent_steps) == 2
+
+      assert {:ok, all_steps, all_ids} = Authority.steps_since(large_auth, 0)
+      assert length(all_steps) == 10_000
+      assert length(all_ids) == 10_000
+    end
+
+    test "receive_steps scales in O(1) amortized time with max_history: 2_500 across 10,000 steps" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+
+      # Warmup
+      _ = run_authority_steps(schema, doc_node, 2_500, 200)
+
+      {small_us, small_reds, _} = run_authority_steps(schema, doc_node, 2_500, 1_000)
+      {large_us, large_reds, large_auth} = run_authority_steps(schema, doc_node, 2_500, 10_000)
+
+      assert large_us / max(small_us, 5_000) < 25.0
+      assert large_reds / max(small_reds, 1) < 25.0
+
+      assert Authority.version(large_auth) == 10_000
+      assert Authority.first_version(large_auth) == 7_500
+
+      assert {:error, :history_unavailable} = Authority.steps_since(large_auth, 7_499)
+      assert {:ok, recent_steps, ["c1", "c1"]} = Authority.steps_since(large_auth, 9_998)
+      assert length(recent_steps) == 2
+
+      assert {:ok, retained_steps, retained_ids} = Authority.steps_since(large_auth, 7_500)
+      assert length(retained_steps) == 2_500
+      assert length(retained_ids) == 2_500
+    end
+  end
+
+  describe "warm history hydration (:steps and :step_client_ids)" do
+    test "hydrates retained steps and client IDs cleanly" do
+      schema = make_schema()
+      {doc0, _} = doc([p(["init"])])
+      s1 = make_insert_step(schema, " 1", 5)
+      doc1 = Step.apply(s1, doc0).doc
+      s2 = make_insert_step(schema, " 2", 7)
+      doc2 = Step.apply(s2, doc1).doc
+
+      auth =
+        Authority.new(schema, doc2,
+          version: 10,
+          steps: [s1, s2],
+          step_client_ids: ["c1", "c2"]
+        )
+
+      assert Authority.version(auth) == 10
+      assert Authority.first_version(auth) == 8
+      assert Authority.steps(auth) == [s1, s2]
+      assert Authority.step_client_ids(auth) == ["c1", "c2"]
+      assert {:ok, [^s1, ^s2], ["c1", "c2"]} = Authority.steps_since(auth, 8)
+    end
+
+    test "validates :steps and :step_client_ids invariants" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["init"])])
+      s1 = make_insert_step(schema, "!", 5)
+      s2 = make_insert_step(schema, "?", 6)
+
+      assert_raise ArgumentError, fn ->
+        Authority.new(schema, doc_node, version: 5, steps: :bad, step_client_ids: [])
+      end
+
+      assert_raise ArgumentError, fn ->
+        Authority.new(schema, doc_node, version: 5, steps: [s1], step_client_ids: :bad)
+      end
+
+      assert_raise ArgumentError, fn ->
+        Authority.new(schema, doc_node, version: 5, steps: [s1, s2], step_client_ids: ["c1"])
+      end
+
+      assert_raise ArgumentError, fn ->
+        Authority.new(schema, doc_node,
+          version: 1,
+          steps: [s1, s2],
+          step_client_ids: ["c1", "c2"]
+        )
+      end
+
+      assert_raise ArgumentError, fn ->
+        Authority.new(schema, doc_node,
+          version: 5,
+          max_history: 1,
+          steps: [s1, s2],
+          step_client_ids: ["c1", "c2"]
+        )
+      end
+
+      assert_raise ArgumentError, fn ->
+        Authority.new(schema, doc_node,
+          version: 2,
+          steps: [:not_a_step],
+          step_client_ids: ["c1"]
+        )
+      end
+    end
+  end
+
+  describe "mapping_since/2 and rebase_steps/3 (R3.10)" do
+    test "mapping_since/2 builds mapping and enforces bounds" do
+      schema = make_schema()
+      {doc0, _} = doc([p(["hello"])])
+      auth0 = Authority.new(schema, doc0, max_history: 2)
+
+      s1 = make_insert_step(schema, "XX", 1)
+      s2 = make_insert_step(schema, "!", 8)
+      s3 = make_insert_step(schema, "?", 9)
+
+      {:ok, auth1} = Authority.receive_steps(auth0, "c1", 0, [s1])
+      {:ok, mapping1} = Authority.mapping_since(auth1, 0)
+      assert %Mapping{} = mapping1
+      assert Mapping.map(mapping1, 6) == 8
+
+      {:ok, mapping_empty} = Authority.mapping_since(auth1, 1)
+      assert Mapping.map(mapping_empty, 6) == 6
+
+      assert {:error, :invalid_version} = Authority.mapping_since(auth1, -1)
+      assert {:error, :invalid_version} = Authority.mapping_since(auth1, 2)
+      assert {:error, :invalid_version} = Authority.mapping_since(auth1, 0.5)
+
+      {:ok, auth3} = Authority.receive_steps(auth1, "c2", 1, [s2, s3])
+      assert {:error, :history_unavailable} = Authority.mapping_since(auth3, 0)
+    end
+
+    test "rebase_steps/3 composes OT mirror mapping across surviving and dropped steps" do
+      schema = make_schema()
+      {doc0, _} = doc([p(["abcdef"])])
+      auth0 = Authority.new(schema, doc0)
+
+      # Server deletes "bcd" (2..5)
+      s_del = ReplaceStep.new(2, 5, Slice.empty())
+      {:ok, auth1} = Authority.receive_steps(auth0, "srv", 0, [s_del])
+
+      # Client batch: step 1 replaces strictly inside deleted range (3..4) -> dropped;
+      # step 2 inserts "!" at original end (7, adjusted for step 1's +2 shift -> 9)
+      client_dropped =
+        ReplaceStep.new(3, 4, Slice.new(Fragment.from(Schema.text(schema, "XYZ")), 0, 0))
+
+      client_surviving = make_insert_step(schema, "!", 9)
+
+      {:ok, rebased} = Authority.rebase_steps(auth1, 0, [client_dropped, client_surviving])
+      assert length(rebased) == 1
+
+      {:ok, auth2} = Authority.receive_steps(auth1, "cli", 1, rebased)
+      assert Node.text_content(Authority.doc(auth2)) == "aef!"
+
+      # Multi-step surviving client batch uses mirror-mapping so step 2 accounts for step 1
+      {doc_b0, _} = doc([p(["hello"])])
+      auth_b0 = Authority.new(schema, doc_b0)
+
+      {:ok, auth_b1} =
+        Authority.receive_steps(auth_b0, "srv", 0, [make_insert_step(schema, "XX", 1)])
+
+      c_step1 = make_insert_step(schema, "!", 6)
+      c_step2 = make_insert_step(schema, "?", 7)
+
+      {:ok, [r1, r2]} = Authority.rebase_steps(auth_b1, 0, [c_step1, c_step2])
+      {:ok, auth_b2} = Authority.receive_steps(auth_b1, "cli", 1, [r1, r2])
+      assert Node.text_content(Authority.doc(auth_b2)) == "XXhello!?"
+    end
+  end
+
+  describe "retry idempotency (R5.5)" do
+    test "deduplicates identical single- and multi-step retries after version advancement" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      auth0 = Authority.new(schema, doc_node)
+
+      s1 = make_insert_step(schema, " world", 6)
+      s2 = make_insert_step(schema, "!", 12)
+      s3 = make_insert_step(schema, "?", 13)
+
+      assert {:ok, auth1} =
+               Authority.receive_steps(auth0, "c1", 0, [s1, s2], idempotency_key: "req-1")
+
+      assert Authority.version(auth1) == 2
+
+      assert {:ok, auth2} =
+               Authority.receive_steps(auth1, "c2", 2, [s3], idempotency_key: "req-2")
+
+      assert Authority.version(auth2) == 3
+
+      # Retrying req-1 at stale version 0 returns auth2 unchanged
+      assert {:ok, ^auth2} =
+               Authority.receive_steps(auth2, "c1", 0, [s1, s2], idempotency_key: "req-1")
+
+      assert Authority.version(auth2) == 3
+      assert {:ok, [^s1, ^s2, ^s3], ["c1", "c1", "c2"]} = Authority.steps_since(auth2, 0)
+      assert Node.text_content(Authority.doc(auth2)) == "hello world!?"
+    end
+
+    test "returns :idempotency_conflict on different client_id, base_version, or payload" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      auth0 = Authority.new(schema, doc_node)
+
+      s1 = make_insert_step(schema, "!", 6)
+      s_diff = make_insert_step(schema, "?", 6)
+
+      {:ok, auth1} = Authority.receive_steps(auth0, "c1", 0, [s1], idempotency_key: "k1")
+
+      # Different client_id
+      assert {:error, :idempotency_conflict} =
+               Authority.receive_steps(auth1, "c2", 0, [s1], idempotency_key: "k1")
+
+      # Different base_version (even matching current authority version)
+      assert {:error, :idempotency_conflict} =
+               Authority.receive_steps(auth1, "c1", 1, [s1], idempotency_key: "k1")
+
+      # Different step payload
+      assert {:error, :idempotency_conflict} =
+               Authority.receive_steps(auth1, "c1", 0, [s_diff], idempotency_key: "k1")
+
+      # Non-list payload under existing key
+      assert {:error, :idempotency_conflict} =
+               Authority.receive_steps(auth1, "c1", 0, :not_a_list, idempotency_key: "k1")
+
+      assert Authority.version(auth1) == 1
+    end
+
+    test "supports empty batches, nil key, and large (>512B) digest fingerprints" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["base"])])
+      auth0 = Authority.new(schema, doc_node)
+
+      # Empty batch with idempotency_key is recorded and replays cleanly
+      assert {:ok, auth_empty} =
+               Authority.receive_steps(auth0, "c1", 0, [], idempotency_key: "empty-1")
+
+      assert Authority.version(auth_empty) == 0
+
+      # Explicit idempotency_key: nil is ignored (not recorded)
+      s_nil = make_insert_step(schema, "!", 5)
+
+      assert {:ok, auth1} =
+               Authority.receive_steps(auth_empty, "c1", 0, [s_nil], idempotency_key: nil)
+
+      assert {:error, :version_mismatch} =
+               Authority.receive_steps(auth1, "c1", 0, [s_nil], idempotency_key: nil)
+
+      # Replay empty batch after version advanced
+      assert {:ok, ^auth1} =
+               Authority.receive_steps(auth1, "c1", 0, [], idempotency_key: "empty-1")
+
+      assert {:error, :idempotency_conflict} =
+               Authority.receive_steps(auth1, "c1", 0, [s_nil], idempotency_key: "empty-1")
+
+      # Large step (> 512 bytes) exercises digest fingerprinting
+      big_a = make_insert_step(schema, String.duplicate("a", 700), 6)
+      big_b = make_insert_step(schema, String.duplicate("a", 699) <> "b", 6)
+
+      assert {:ok, auth2} =
+               Authority.receive_steps(auth1, "c2", 1, [big_a], idempotency_key: "big-key")
+
+      assert {:ok, ^auth2} =
+               Authority.receive_steps(auth2, "c2", 1, [big_a], idempotency_key: "big-key")
+
+      assert {:error, :idempotency_conflict} =
+               Authority.receive_steps(auth2, "c2", 1, [big_b], idempotency_key: "big-key")
+    end
+
+    test "does not record keys from rejected requests (mismatch, step_failed, batch_too_large)" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      auth0 = Authority.new(schema, doc_node, max_history: 1)
+
+      s1 = make_insert_step(schema, "!", 6)
+      s2 = make_insert_step(schema, "?", 7)
+      bad_step = ReplaceStep.new(100, 200, Slice.empty())
+
+      assert {:error, :version_mismatch} =
+               Authority.receive_steps(auth0, "c1", 5, [s1], idempotency_key: "k-reuse")
+
+      assert {:error, :batch_too_large} =
+               Authority.receive_steps(auth0, "c1", 0, [s1, s2], idempotency_key: "k-reuse")
+
+      assert {:error, :step_failed, _} =
+               Authority.receive_steps(auth0, "c1", 0, [bad_step], idempotency_key: "k-reuse")
+
+      # Key was never recorded, so valid attempt with same key succeeds
+      assert {:ok, auth1} =
+               Authority.receive_steps(auth0, "c1", 0, [s1], idempotency_key: "k-reuse")
+
+      assert Authority.version(auth1) == 1
+    end
+
+    test "enforces bounded FIFO eviction via :max_idempotency_keys and validates option" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["a"])])
+
+      for bad <- [0, -1, 1.5, "10"] do
+        assert_raise ArgumentError, fn ->
+          Authority.new(schema, doc_node, max_idempotency_keys: bad)
+        end
+      end
+
+      auth0 = Authority.new(schema, doc_node, max_idempotency_keys: 2)
+      s1 = make_insert_step(schema, "1", 2)
+      s2 = make_insert_step(schema, "2", 3)
+      s3 = make_insert_step(schema, "3", 4)
+
+      {:ok, auth1} = Authority.receive_steps(auth0, "c1", 0, [s1], idempotency_key: "k1")
+      {:ok, auth2} = Authority.receive_steps(auth1, "c2", 1, [s2], idempotency_key: "k2")
+
+      # Repeatedly replaying k1 must not grow the cache or evict k2
+      {:ok, auth2} = Authority.receive_steps(auth2, "c1", 0, [s1], idempotency_key: "k1")
+      {:ok, auth2} = Authority.receive_steps(auth2, "c1", 0, [s1], idempotency_key: "k1")
+      assert map_size(auth2.idempotency_keys) == 2
+
+      # Accepting k3 evicts oldest key k1 (FIFO), retaining k2 and k3
+      {:ok, auth3} = Authority.receive_steps(auth2, "c3", 2, [s3], idempotency_key: "k3")
+      assert map_size(auth3.idempotency_keys) == 2
+
+      assert {:error, :version_mismatch} =
+               Authority.receive_steps(auth3, "c1", 0, [s1], idempotency_key: "k1")
+
+      assert {:ok, ^auth3} =
+               Authority.receive_steps(auth3, "c2", 1, [s2], idempotency_key: "k2")
+
+      assert {:ok, ^auth3} =
+               Authority.receive_steps(auth3, "c3", 2, [s3], idempotency_key: "k3")
+
+      # Unlimited cache when max_idempotency_keys: nil
+      auth_unlim = Authority.new(schema, doc_node, max_idempotency_keys: nil)
+      {:ok, auth_u1} = Authority.receive_steps(auth_unlim, "c1", 0, [s1], idempotency_key: "u1")
+      {:ok, auth_u2} = Authority.receive_steps(auth_u1, "c2", 1, [s2], idempotency_key: "u2")
+      {:ok, auth_u3} = Authority.receive_steps(auth_u2, "c3", 2, [s3], idempotency_key: "u3")
+      assert map_size(auth_u3.idempotency_keys) == 3
+
+      assert {:ok, ^auth_u3} =
+               Authority.receive_steps(auth_u3, "c1", 0, [s1], idempotency_key: "u1")
+    end
+
+    property "deduplicates replays, rejects conflicts, and enforces FIFO eviction invariants" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["p"])])
+
+      max_keys_gen = StreamData.one_of([StreamData.constant(nil), StreamData.integer(1..5)])
+
+      op_gen =
+        StreamData.tuple({
+          StreamData.member_of(["c1", "c2", "c3"]),
+          StreamData.string(:alphanumeric, min_length: 1, max_length: 4)
+        })
+
+      check all(
+              max_keys <- max_keys_gen,
+              ops <- StreamData.list_of(op_gen, min_length: 1, max_length: 12)
+            ) do
+        auth0 = Authority.new(schema, doc_node, max_idempotency_keys: max_keys)
+
+        {final_auth, recorded} =
+          ops
+          |> Enum.with_index(1)
+          |> Enum.reduce({auth0, []}, fn {{cid, chunk}, idx}, {auth, acc} ->
+            v = Authority.version(auth)
+            pos = 1 + Node.first_child(Authority.doc(auth)).content.size
+            step = make_insert_step(schema, chunk, pos)
+            key = {:req, idx}
+
+            {:ok, next_auth} =
+              Authority.receive_steps(auth, cid, v, [step], idempotency_key: key)
+
+            assert Authority.version(next_auth) == v + 1
+
+            if max_keys != nil do
+              assert map_size(next_auth.idempotency_keys) <= max_keys
+            end
+
+            {next_auth, acc ++ [{key, cid, v, [step]}]}
+          end)
+
+        {evicted, retained} =
+          case max_keys do
+            nil ->
+              {[], recorded}
+
+            limit ->
+              split_at = max(0, length(recorded) - limit)
+              Enum.split(recorded, split_at)
+          end
+
+        for {key, cid, base_v, steps} <- retained do
+          assert {:ok, ^final_auth} =
+                   Authority.receive_steps(final_auth, cid, base_v, steps, idempotency_key: key)
+
+          other_cid = if cid == "c1", do: "c2", else: "c1"
+
+          assert {:error, :idempotency_conflict} =
+                   Authority.receive_steps(final_auth, other_cid, base_v, steps,
+                     idempotency_key: key
+                   )
+
+          assert {:error, :idempotency_conflict} =
+                   Authority.receive_steps(final_auth, cid, base_v + 1, steps,
+                     idempotency_key: key
+                   )
+
+          alt_step = make_insert_step(schema, "Z!", 1)
+
+          assert {:error, :idempotency_conflict} =
+                   Authority.receive_steps(final_auth, cid, base_v, [alt_step],
+                     idempotency_key: key
+                   )
+        end
+
+        for {key, cid, base_v, steps} <- evicted do
+          assert {:error, :version_mismatch} =
+                   Authority.receive_steps(final_auth, cid, base_v, steps, idempotency_key: key)
+        end
+      end
+    end
+  end
+
+  describe "Inspect implementation" do
+    test "renders a concise summary without dumping schema or document internals" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["secret body text"])])
+      auth0 = Authority.new(schema, doc_node, max_history: 10)
+
+      assert inspect(auth0) == "#ProsemirrorEx.Authority<version: 0, steps: 0, max_history: 10>"
+
+      step = make_insert_step(schema, "!", 17)
+      {:ok, auth1} = Authority.receive_steps(auth0, "c1", 0, [step])
+
+      inspected = inspect(auth1, limit: :infinity)
+      assert inspected == "#ProsemirrorEx.Authority<version: 1, steps: 1, max_history: 10>"
+      refute inspected =~ "secret body text"
+      refute inspected =~ "schema_data"
     end
   end
 end

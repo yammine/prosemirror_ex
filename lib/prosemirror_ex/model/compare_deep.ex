@@ -3,6 +3,7 @@ defmodule ProsemirrorEx.Model.CompareDeep do
 
   @spec compare(term(), term()) :: boolean()
   def compare(a, a), do: true
+  def compare(a, b) when is_number(a) and is_number(b), do: a == b
 
   def compare(a, b) when is_map(a) and is_map(b) do
     not is_struct(a) and

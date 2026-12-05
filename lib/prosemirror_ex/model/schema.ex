@@ -37,8 +37,8 @@ defmodule ProsemirrorEx.Model.Schema do
   """
   @spec new(map()) :: t()
   def new(spec) when is_map(spec) do
-    nodes_list = (Map.get(spec, "nodes") || []) |> dedup_specs()
-    marks_list = (Map.get(spec, "marks") || []) |> dedup_specs()
+    nodes_list = dedup_specs(Map.get(spec, "nodes") || [])
+    marks_list = dedup_specs(Map.get(spec, "marks") || [])
     top_node_name = Map.get(spec, "topNode") || "doc"
 
     schema = %__MODULE__{
@@ -101,21 +101,7 @@ defmodule ProsemirrorEx.Model.Schema do
         is_textblock = type.is_block && inline_content
         is_atom_val = is_leaf || Map.get(node_spec, "atom", false) == true
 
-        mark_set =
-          case Map.get(node_spec, "marks") do
-            "_" ->
-              nil
-
-            nil ->
-              if !inline_content, do: [], else: nil
-
-            "" ->
-              []
-
-            mark_expr when is_binary(mark_expr) ->
-              mark_names = String.split(mark_expr, " ", trim: true)
-              if mark_names == [], do: [], else: do_gather_marks(marks, mark_names)
-          end
+        mark_set = resolve_mark_set(node_spec, inline_content, marks)
 
         lbr =
           if Map.get(node_spec, "linebreakReplacement", false) do
@@ -129,6 +115,11 @@ defmodule ProsemirrorEx.Model.Schema do
             lbr
           end
 
+        mark_set_names =
+          if is_list(mark_set) and mark_set != [],
+            do: MapSet.new(mark_set, & &1.name),
+            else: nil
+
         updated_type = %{
           type
           | content_match: content_match,
@@ -137,206 +128,282 @@ defmodule ProsemirrorEx.Model.Schema do
             is_textblock: is_textblock,
             is_atom: is_atom_val,
             mark_set: mark_set,
-            mark_set_names: mark_set && MapSet.new(mark_set, & &1.name)
+            mark_set_names: mark_set_names
         }
 
         {Map.put(ns, name, updated_type), lbr, expr_acc}
       end)
 
     # Step 5: Resolve mark exclusions
-    marks =
-      Enum.reduce(marks_list, marks, fn {name, mark_spec}, ms ->
-        type = ms[name]
-
-        {excluded, excluded_names} =
-          case Map.get(mark_spec, "excludes") do
-            nil ->
-              {[type], MapSet.new([type.name])}
-
-            "" ->
-              {[], MapSet.new()}
-
-            "_" ->
-              all_marks = Map.values(ms)
-              {all_marks, MapSet.new(all_marks, & &1.name)}
-
-            excl when is_binary(excl) ->
-              names = String.split(excl, " ", trim: true)
-
-              if names == [] do
-                {[], MapSet.new()}
-              else
-                gathered = do_gather_marks(ms, names)
-                {gathered, MapSet.new(gathered, & &1.name)}
-              end
-          end
-
-        Map.put(ms, name, %{type | excluded: excluded, excluded_names: excluded_names})
-      end)
+    marks = resolve_mark_exclusions(marks_list, marks)
 
     # Step 6: Finalize MarkTypes, NodeTypes, ContentMatches, and back-references
-    # with bounded depth so cross-process message passing stays small (~100 KB vs GBs).
+    # using name-keyed ContentMatch DFAs backed by a plain-Elixir compiled schema
+    # table (`:schema_data`) so nesting depth is unbounded, ETF size stays
+    # compact, and zero binary packing / binary_to_term is needed.
     #
-    # Hierarchy:
-    # - `leaf_nodes` / `bare_schema`: terminal NodeTypes (schema: nil, content_match: nil, mark_set: nil)
-    #   and `bare_schema` containing those terminal nodes (so `type.schema.nodes["text"]` and
-    #   `type.schema.linebreak_replacement` work without recursive cycles).
-    # - `edge_nodes`: NodeTypes stored inside ContentMatch edges & wrap_cache; they carry
-    #   `schema: bare_schema` and `leaf_cms` (whose edges point to `leaf_nodes` with `wrap_cache: nil`).
-    # - `snapshot_schema`: attached as `.schema` on top-level `schema.nodes` and `schema.marks`;
-    #   its nodes carry `schema: bare_schema` and `cms_with_edges` (edges -> `edge_nodes`).
-    # - Top-level `schema`: its nodes carry `schema: snapshot_schema` and `cms_with_edges`
-    #   (with precomputed `wrap_cache` pointing to `edge_nodes`).
-    leaf_nodes =
-      Map.new(nodes, fn {name, type} ->
-        {name, %{type | schema: nil, content_match: nil, mark_set: nil}}
+    # Subschema structure attached to top-level `schema.nodes`:
+    # - `top_node_name` (and `schema.top_node_type`): carries `core_schema` (all
+    #   nodes with resolvable ContentMatch DFAs, marks, top_node_type, and lbr)
+    #   so `doc.type.schema` is a full valid Schema.
+    # - all other nodes: share a single minimal `node_schema` (`"text"` +
+    #   `linebreak_replacement`), avoiding O(N^2) duplication in ETF serialization.
+    bare_marks =
+      Map.new(marks, fn {name, type} ->
+        {name, %{type | schema: nil, excluded: [], instance: nil}}
       end)
 
-    bare_schema = %__MODULE__{
+    raw_cms =
+      Map.new(content_expr_by_node, fn {expr, cm} ->
+        {expr, ContentMatch.to_schema_match(cm, nil, nil)}
+      end)
+
+    compiled_nodes =
+      Enum.reduce(nodes_list, nodes, fn {name, node_spec}, ns ->
+        type = ns[name]
+        expr = Map.get(node_spec, "content") || ""
+        cm = Map.fetch!(raw_cms, expr)
+
+        updated_mark_set =
+          case type.mark_set do
+            nil ->
+              nil
+
+            list when is_list(list) ->
+              Enum.map(list, fn mt -> Map.get(bare_marks, mt.name, mt) end)
+          end
+
+        Map.put(ns, name, %{
+          type
+          | content_match: cm,
+            mark_set: updated_mark_set,
+            schema: nil
+        })
+      end)
+
+    full_schema_data =
+      ContentMatch.build_schema_data(compiled_nodes, bare_marks, top_node_name, lbr_name)
+
+    core_nodes =
+      Map.new(compiled_nodes, fn {name, type} ->
+        cm =
+          case type.content_match do
+            %ContentMatch{states: nil} = leaf_cm ->
+              leaf_cm
+
+            %ContentMatch{} = dfa_cm ->
+              meta =
+                if name == top_node_name do
+                  full_schema_data
+                else
+                  ContentMatch.schema_data_for_match(
+                    dfa_cm,
+                    compiled_nodes,
+                    bare_marks,
+                    top_node_name,
+                    lbr_name,
+                    full_schema_data
+                  )
+                end
+
+              %{dfa_cm | schema_meta: meta}
+          end
+
+        {name, %{type | content_match: cm}}
+      end)
+
+    bare_text = %{core_nodes["text"] | schema: nil, content_match: ContentMatch.empty()}
+
+    min_text_schema = %__MODULE__{
       spec: %{},
-      nodes: %{"text" => leaf_nodes["text"]},
+      nodes: %{"text" => bare_text},
       marks: %{},
       top_node_type: nil,
-      linebreak_replacement: lbr_name && leaf_nodes[lbr_name],
+      linebreak_replacement: nil,
       cached: %{}
     }
 
-    # Terminal ContentMatches (no wrap_cache, edges point directly to terminal leaf_nodes)
-    leaf_cms =
-      Map.new(content_expr_by_node, fn {expr, cm} ->
-        {expr, ContentMatch.update_node_types(cm, leaf_nodes)}
-      end)
+    lbr_node =
+      lbr_name &&
+        %{core_nodes[lbr_name] | schema: min_text_schema, content_match: ContentMatch.empty()}
 
-    # Edge-level NodeTypes: carry bare_schema, mark_set (linked to bare_marks), and leaf_cms
-    bare_marks =
-      Map.new(marks, fn {name, type} ->
-        {name, %{type | schema: bare_schema, excluded: [], instance: nil}}
-      end)
-
-    edge_nodes =
-      Enum.reduce(nodes_list, nodes, fn {name, node_spec}, ns ->
-        type = ns[name]
-        expr = Map.get(node_spec, "content") || ""
-        cm = Map.fetch!(leaf_cms, expr)
-
-        updated_mark_set =
-          case type.mark_set do
-            nil ->
-              nil
-
-            list when is_list(list) ->
-              Enum.map(list, fn mt -> Map.get(bare_marks, mt.name, mt) end)
-          end
-
-        Map.put(ns, name, %{
-          type
-          | content_match: cm,
-            mark_set: updated_mark_set,
-            schema: bare_schema
-        })
-      end)
-
-    # Edge-updated ContentMatches (wrap_cache: nil) and wrapped ContentMatches (wrap_cache populated)
-    edge_cms =
-      Map.new(content_expr_by_node, fn {expr, cm} ->
-        {expr, ContentMatch.update_node_types(cm, edge_nodes)}
-      end)
-
-    wrapped_cms =
-      Map.new(edge_cms, fn {expr, cm} ->
-        {expr, ContentMatch.precompute_wrappings(cm)}
-      end)
-
-    # Snapshot level (1 hop inside top-level schema.nodes[x].schema)
-    marks_l1 = link_marks(marks, bare_schema, bare_marks)
-
-    nodes_l1 =
-      Enum.reduce(nodes_list, nodes, fn {name, node_spec}, ns ->
-        type = ns[name]
-        expr = Map.get(node_spec, "content") || ""
-        cm = Map.fetch!(edge_cms, expr)
-
-        updated_mark_set =
-          case type.mark_set do
-            nil ->
-              nil
-
-            list when is_list(list) ->
-              Enum.map(list, fn mt -> Map.get(bare_marks, mt.name, mt) end)
-          end
-
-        Map.put(ns, name, %{
-          type
-          | content_match: cm,
-            mark_set: updated_mark_set,
-            schema: bare_schema
-        })
-      end)
-
-    snapshot_schema = %{
-      schema
-      | nodes: nodes_l1,
-        marks: marks_l1,
-        top_node_type: nodes_l1[top_node_name],
-        linebreak_replacement: lbr_name && nodes_l1[lbr_name]
+    node_schema = %__MODULE__{
+      spec: %{},
+      nodes: %{"text" => bare_text},
+      marks: %{},
+      top_node_type: nil,
+      linebreak_replacement: lbr_node,
+      cached: %{}
     }
 
-    # Top level: attach snapshot_schema and wrapped_cms; keep mark_set/excluded/instance bounded
-    marks_l2 =
-      Map.new(marks_l1, fn {name, type} ->
-        %{type | schema: snapshot_schema}
-        |> then(&{name, &1})
+    core_schema = %__MODULE__{
+      spec: %{},
+      nodes: core_nodes,
+      marks: bare_marks,
+      top_node_type: core_nodes[top_node_name],
+      linebreak_replacement: lbr_node,
+      cached: %{}
+    }
+
+    top_nodes =
+      Map.new(core_nodes, fn {name, core_type} ->
+        attached_schema = if name == top_node_name, do: core_schema, else: node_schema
+        {name, %{core_type | schema: attached_schema}}
       end)
 
-    nodes_l2 =
-      Enum.reduce(nodes_list, nodes, fn {name, node_spec}, ns ->
-        type = ns[name]
-        expr = Map.get(node_spec, "content") || ""
-        cm = Map.fetch!(wrapped_cms, expr)
+    mark_schema = %__MODULE__{
+      spec: %{},
+      nodes: %{},
+      marks: bare_marks,
+      top_node_type: nil,
+      linebreak_replacement: nil,
+      cached: %{}
+    }
 
-        updated_mark_set =
-          case type.mark_set do
-            nil -> nil
-            list when is_list(list) -> Enum.map(list, fn mt -> Map.get(marks_l1, mt.name, mt) end)
+    tiny_schema = %__MODULE__{
+      spec: %{},
+      nodes: %{},
+      marks: %{},
+      top_node_type: nil,
+      linebreak_replacement: nil,
+      cached: %{}
+    }
+
+    top_marks =
+      Map.new(marks, fn {name, type} ->
+        excl_for_top =
+          Enum.map(type.excluded, fn ex ->
+            %{Map.fetch!(bare_marks, ex.name) | schema: tiny_schema}
+          end)
+
+        updated_instance =
+          if type.instance do
+            inst_type = %{type | schema: tiny_schema, excluded: excl_for_top, instance: nil}
+            %{type.instance | type: inst_type}
+          else
+            nil
           end
 
-        Map.put(ns, name, %{
-          type
-          | content_match: cm,
-            mark_set: updated_mark_set,
-            schema: snapshot_schema
-        })
+        {name, %{type | schema: mark_schema, excluded: excl_for_top, instance: updated_instance}}
       end)
 
     %{
-      snapshot_schema
-      | nodes: nodes_l2,
-        marks: marks_l2,
-        top_node_type: nodes_l2[top_node_name],
-        linebreak_replacement: lbr_name && nodes_l2[lbr_name]
+      schema
+      | nodes: top_nodes,
+        marks: top_marks,
+        top_node_type: top_nodes[top_node_name],
+        linebreak_replacement: lbr_name && top_nodes[lbr_name]
     }
   end
 
-  defp link_marks(marks, target_schema, excluded_target_marks) do
-    marks =
-      Map.new(marks, fn {name, type} ->
-        {name, %{type | schema: target_schema}}
-      end)
+  @not_found {__MODULE__, :not_found}
 
-    Map.new(marks, fn {name, type} ->
-      updated_excluded =
-        Enum.map(type.excluded, fn ex -> Map.get(excluded_target_marks, ex.name, ex) end)
+  @doc """
+  Store a compiled `%Schema{}` in `:persistent_term` under `key` for zero-copy
+  cross-process sharing.
 
-      updated_type = %{type | excluded: updated_excluded}
+  Call this once at application boot for static schemas shared across many
+  `ProsemirrorEx.Authority.Server` processes or `ProsemirrorEx.Ecto.Type`
+  resolvers. Avoid registering dynamic per-request schemas, as `:persistent_term`
+  updates trigger a global GC scan of processes referencing replaced entries.
 
-      updated_type =
-        if updated_type.instance do
-          %{updated_type | instance: %{updated_type.instance | type: updated_type}}
-        else
-          updated_type
+  `Schema.new/1` remains completely pure and never writes to `:persistent_term`.
+  """
+  @spec register(term(), t()) :: :ok
+  def register(key, %__MODULE__{} = schema) do
+    :persistent_term.put(registry_key(key), schema)
+  end
+
+  @doc """
+  Fetch a schema previously stored with `register/2`.
+
+  Returns `{:ok, schema}` if found, or `:error` if no schema is registered
+  under `key`.
+  """
+  @spec fetch(term()) :: {:ok, t()} | :error
+  def fetch(key) do
+    case :persistent_term.get(registry_key(key), @not_found) do
+      @not_found -> :error
+      %__MODULE__{} = schema -> {:ok, schema}
+    end
+  end
+
+  @doc """
+  Fetch a schema previously stored with `register/2`, raising `KeyError` if
+  `key` is not registered.
+  """
+  @spec fetch!(term()) :: t()
+  def fetch!(key) do
+    case fetch(key) do
+      {:ok, schema} ->
+        schema
+
+      :error ->
+        raise KeyError,
+          key: key,
+          term: __MODULE__,
+          message: "no schema registered under key #{inspect(key)}"
+    end
+  end
+
+  @doc """
+  Remove a registered schema from `:persistent_term`.
+
+  Returns `:ok` whether or not `key` was present.
+  """
+  @spec unregister(term()) :: :ok
+  def unregister(key) do
+    _ = :persistent_term.erase(registry_key(key))
+    :ok
+  end
+
+  defp registry_key(key), do: {__MODULE__, :registered, key}
+
+  defp resolve_mark_set(node_spec, inline_content, marks) do
+    case Map.get(node_spec, "marks") do
+      "_" ->
+        nil
+
+      nil ->
+        if inline_content, do: nil, else: []
+
+      "" ->
+        []
+
+      mark_expr when is_binary(mark_expr) ->
+        mark_names = String.split(mark_expr, " ", trim: true)
+        if mark_names == [], do: [], else: do_gather_marks(marks, mark_names)
+    end
+  end
+
+  defp resolve_mark_exclusions(marks_list, marks) do
+    Enum.reduce(marks_list, marks, fn {name, mark_spec}, ms ->
+      type = ms[name]
+
+      {excluded, excluded_names} =
+        case Map.get(mark_spec, "excludes") do
+          nil ->
+            {[type], MapSet.new([type.name])}
+
+          "" ->
+            {[], MapSet.new()}
+
+          "_" ->
+            all_marks = Map.values(ms)
+            {all_marks, MapSet.new(all_marks, & &1.name)}
+
+          excl when is_binary(excl) ->
+            names = String.split(excl, " ", trim: true)
+
+            if names == [] do
+              {[], MapSet.new()}
+            else
+              gathered = do_gather_marks(ms, names)
+              {gathered, MapSet.new(gathered, & &1.name)}
+            end
         end
 
-      {name, updated_type}
+      Map.put(ms, name, %{type | excluded: excluded, excluded_names: excluded_names})
     end)
   end
 
@@ -417,7 +484,318 @@ defmodule ProsemirrorEx.Model.Schema do
     Mark.from_json(schema, json)
   end
 
+  @doc "Safely validate a schema struct or compile and validate a schema spec map."
+  @spec validate(t() | map()) :: {:ok, t()} | {:error, String.t()}
+  def validate(%__MODULE__{} = schema) do
+    cond do
+      not is_map(schema.nodes) or is_struct(schema.nodes) ->
+        {:error, "Schema nodes must be a map"}
+
+      not is_map(schema.marks) or is_struct(schema.marks) ->
+        {:error, "Schema marks must be a map"}
+
+      not Map.has_key?(schema.nodes, "text") ->
+        {:error, "Every schema needs a 'text' type"}
+
+      not valid_node_type_fields?("text", Map.get(schema.nodes, "text")) or
+        Map.get(schema.nodes, "text").is_text != true or
+        Map.get(schema.nodes, "text").is_inline != true or
+        Map.get(schema.nodes, "text").is_leaf != true or
+        Map.get(schema.nodes, "text").is_block != false or
+          not match?(%ContentMatch{valid_end: true}, Map.get(schema.nodes, "text").content_match) ->
+        {:error, "Schema contains invalid node types"}
+
+      Map.get(schema.nodes, "text").attrs != %{} or
+          Map.get(schema.nodes, "text").default_attrs != %{} ->
+        {:error, "The text node type should not have attributes"}
+
+      not match?(%NodeType{name: top_name} when is_binary(top_name), schema.top_node_type) or
+        not Map.has_key?(schema.nodes, schema.top_node_type.name) or
+        schema.top_node_type.is_text != false or
+          not valid_node_type_fields?(schema.top_node_type.name, schema.top_node_type) ->
+        {:error, "Schema is missing its top node type"}
+
+      schema.top_node_type.content_match == nil ->
+        {:error, "Schema top node type has invalid content_match"}
+
+      Enum.any?(schema.nodes, fn {name, nt} ->
+        not valid_node_type_fields?(name, nt) or nt.is_text != (name == "text") or
+            nt.content_match == nil
+      end) ->
+        {:error, "Schema contains invalid node types"}
+
+      Enum.any?(schema.marks, fn {name, mt} ->
+        not valid_mark_type_struct?(name, mt)
+      end) ->
+        {:error, "Schema contains invalid mark types"}
+
+      schema.linebreak_replacement != nil and
+          (not match?(
+             %NodeType{name: lbr_name} when is_binary(lbr_name),
+             schema.linebreak_replacement
+           ) or
+             not Map.has_key?(schema.nodes, schema.linebreak_replacement.name) or
+             not valid_node_type_fields?(
+               schema.linebreak_replacement.name,
+               schema.linebreak_replacement
+             ) or
+             schema.linebreak_replacement.is_inline != true or
+             schema.linebreak_replacement.is_leaf != true or
+             schema.linebreak_replacement.is_block != false or
+             schema.linebreak_replacement.is_text != false or
+             schema.linebreak_replacement.has_required_attrs != false or
+             not match?(
+               %ContentMatch{valid_end: true},
+               schema.linebreak_replacement.content_match
+             )) ->
+        {:error, "Schema has invalid linebreak_replacement"}
+
+      true ->
+        cms =
+          [
+            schema.top_node_type.content_match
+            | Enum.map(schema.nodes, fn {_n, nt} -> nt.content_match end)
+          ] ++
+            if schema.linebreak_replacement != nil,
+              do: [schema.linebreak_replacement.content_match],
+              else: []
+
+        if ContentMatch.all_resolvable?(cms) do
+          {:ok, schema}
+        else
+          {:error, "Schema contains invalid content_match"}
+        end
+    end
+  end
+
+  def validate(spec) when is_map(spec) and not is_struct(spec) do
+    spec |> new() |> validate()
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
+
+  def validate(_other), do: {:error, "Invalid schema or schema spec"}
+
   # ── Private / Shared Internal Helpers ────────────────────────────
+
+  @doc false
+  @spec valid_node_type_fields?(term(), term(), non_neg_integer()) :: boolean()
+  def valid_node_type_fields?(name, nt, depth \\ 0)
+
+  def valid_node_type_fields?(name, %NodeType{name: name} = nt, depth) when is_binary(name) do
+    is_boolean(nt.is_text) and is_boolean(nt.is_leaf) and is_boolean(nt.is_inline) and
+      is_boolean(nt.is_block) and is_boolean(nt.has_required_attrs) and
+      (nt.inline_content == nil or is_boolean(nt.inline_content)) and
+      (nt.is_textblock == nil or is_boolean(nt.is_textblock)) and
+      (nt.is_atom == nil or is_boolean(nt.is_atom)) and
+      valid_subschema?(nt.schema, depth, true, nt.content_match) and
+      is_map(nt.spec) and not is_struct(nt.spec) and
+      (nt.groups == nil or valid_proper_list_of?(nt.groups, &is_binary/1)) and
+      (nt.mark_set == nil or
+         valid_proper_list_of?(nt.mark_set, fn
+           %MarkType{name: mn} = mt when is_binary(mn) -> valid_mark_type_struct?(mn, mt, depth)
+           _ -> false
+         end)) and
+      (nt.mark_set_names == nil or valid_binary_map_set?(nt.mark_set_names)) and
+      valid_compiled_attrs?(nt.attrs) and valid_default_attrs?(nt)
+  end
+
+  def valid_node_type_fields?(_name, _nt, _depth), do: false
+
+  @doc false
+  @spec valid_mark_type_struct?(term(), term(), non_neg_integer()) :: boolean()
+  def valid_mark_type_struct?(name, mt, depth \\ 0)
+
+  def valid_mark_type_struct?(name, %MarkType{name: name} = mt, depth) when is_binary(name) do
+    is_integer(mt.rank) and valid_compiled_attrs?(mt.attrs) and
+      valid_subschema?(mt.schema, depth, false) and
+      (mt.spec == nil or (is_map(mt.spec) and not is_struct(mt.spec))) and
+      valid_mark_instance?(mt.instance, name, mt.attrs, depth) and
+      (mt.excluded == nil or mt.excluded == :all or
+         valid_proper_list_of?(mt.excluded, &valid_excluded_mark_type?(&1, depth))) and
+      (mt.excluded_names == nil or mt.excluded_names == :all or
+         valid_binary_map_set?(mt.excluded_names))
+  end
+
+  def valid_mark_type_struct?(_name, _mt, _depth), do: false
+
+  defp valid_mark_instance?(nil, _name, _mt_attrs, _depth), do: true
+
+  defp valid_mark_instance?(
+         %Mark{type: %MarkType{instance: nil} = inner_mt, attrs: inst_attrs},
+         name,
+         mt_attrs,
+         depth
+       )
+       when is_map(inst_attrs) and not is_struct(inst_attrs) do
+    valid_mark_type_struct?(name, inner_mt, depth) and
+      inner_mt.attrs == mt_attrs and
+      map_size(inst_attrs) == map_size(mt_attrs) and
+      Enum.all?(mt_attrs, fn {k, attr} ->
+        attr.has_default and Map.has_key?(inst_attrs, k)
+      end)
+  end
+
+  defp valid_mark_instance?(_instance, _name, _mt_attrs, _depth), do: false
+
+  defp valid_excluded_mark_type?(%MarkType{name: en, instance: nil} = elem, depth)
+       when is_binary(en) do
+    is_integer(elem.rank) and valid_compiled_attrs?(elem.attrs) and
+      valid_subschema?(elem.schema, depth, false) and
+      (elem.spec == nil or (is_map(elem.spec) and not is_struct(elem.spec))) and
+      (elem.excluded == nil or elem.excluded == :all or
+         valid_proper_list_of?(elem.excluded, &match?(%MarkType{name: n} when is_binary(n), &1))) and
+      (elem.excluded_names == nil or elem.excluded_names == :all or
+         valid_binary_map_set?(elem.excluded_names))
+  end
+
+  defp valid_excluded_mark_type?(_elem, _depth), do: false
+
+  defp valid_binary_map_set?(val) do
+    _ = MapSet.size(val)
+    Enum.all?(val, &is_binary/1)
+  rescue
+    _ -> false
+  end
+
+  @max_subschema_depth 8
+
+  defp valid_subschema?(s, depth, require_text?, parent_cm \\ nil)
+  defp valid_subschema?(nil, _depth, _require_text?, _parent_cm), do: true
+
+  defp valid_subschema?(_s, depth, _require_text?, _parent_cm)
+       when depth > @max_subschema_depth,
+       do: false
+
+  defp valid_subschema?(%__MODULE__{} = s, depth, require_text?, parent_cm) do
+    is_map(s.nodes) and not is_struct(s.nodes) and
+      valid_subschema_nodes?(s.nodes, depth) and
+      valid_subschema_text_node?(s.nodes, require_text?) and
+      is_map(s.marks) and not is_struct(s.marks) and
+      Enum.all?(s.marks, fn {k, v} -> valid_mark_type_struct?(k, v, depth + 1) end) and
+      valid_subschema_top_node?(s.top_node_type, s.nodes, depth, parent_cm) and
+      valid_subschema_lbr?(s.linebreak_replacement, s.nodes, depth) and
+      valid_subschema_content_matches?(s)
+  end
+
+  defp valid_subschema?(_s, _depth, _require_text?, _parent_cm), do: false
+
+  defp valid_subschema_nodes?(nodes, depth) do
+    Enum.all?(nodes, fn {k, v} ->
+      is_binary(k) and
+        valid_node_type_fields?(k, v, depth + 1) and
+        v.is_text == (k == "text") and
+        v.content_match != nil
+    end)
+  end
+
+  defp valid_subschema_text_node?(nodes, require_text?) do
+    case Map.fetch(nodes, "text") do
+      :error ->
+        not require_text?
+
+      {:ok, %NodeType{} = text_nt} ->
+        text_nt.is_text == true and
+          text_nt.is_inline == true and
+          text_nt.is_leaf == true and
+          text_nt.is_block == false and
+          text_nt.attrs == %{} and
+          text_nt.default_attrs == %{} and
+          text_nt.has_required_attrs == false and
+          match?(%ContentMatch{valid_end: true}, text_nt.content_match)
+
+      {:ok, _other} ->
+        false
+    end
+  end
+
+  defp valid_subschema_top_node?(nil, _nodes, _depth, _parent_cm), do: true
+
+  defp valid_subschema_top_node?(
+         %NodeType{name: name, is_text: false} = top_nt,
+         nodes,
+         depth,
+         parent_cm
+       )
+       when is_binary(name) do
+    Map.has_key?(nodes, name) and
+      valid_node_type_fields?(name, top_nt, depth + 1) and
+      top_nt.content_match != nil and
+      ContentMatch.edges_covered_by?(parent_cm, nodes) and
+      ContentMatch.edges_covered_by?(top_nt.content_match, nodes) and
+      Enum.all?(nodes, fn {_k, v} -> ContentMatch.edges_covered_by?(v.content_match, nodes) end)
+  end
+
+  defp valid_subschema_top_node?(_top_nt, _nodes, _depth, _parent_cm), do: false
+
+  defp valid_subschema_content_matches?(%__MODULE__{} = s) do
+    cms =
+      Enum.map(s.nodes, fn {_k, nt} -> nt.content_match end) ++
+        if(s.top_node_type != nil, do: [s.top_node_type.content_match], else: []) ++
+        if(s.linebreak_replacement != nil, do: [s.linebreak_replacement.content_match], else: [])
+
+    ContentMatch.all_resolvable?(cms)
+  end
+
+  defp valid_subschema_lbr?(nil, _nodes, _depth), do: true
+
+  defp valid_subschema_lbr?(
+         %NodeType{name: n, is_inline: true, is_leaf: true, is_block: false, is_text: false} =
+           lbr,
+         nodes,
+         depth
+       )
+       when is_binary(n) do
+    valid_node_type_fields?(n, lbr, depth + 1) and
+      lbr.has_required_attrs == false and
+      match?(%ContentMatch{valid_end: true}, lbr.content_match) and
+      (Map.has_key?(nodes, n) or (map_size(nodes) == 1 and Map.has_key?(nodes, "text")))
+  end
+
+  defp valid_subschema_lbr?(_lbr, _nodes, _depth), do: false
+
+  defp valid_compiled_attrs?(attrs) when is_map(attrs) and not is_struct(attrs) do
+    Enum.all?(attrs, fn
+      {attr_name, %{has_default: has_default} = attr}
+      when is_binary(attr_name) and is_boolean(has_default) and is_map(attr) and
+             not is_struct(attr) ->
+        validate = Map.get(attr, :validate)
+
+        (not has_default or Map.has_key?(attr, :default)) and
+          (validate == nil or is_binary(validate) or is_function(validate, 1))
+
+      _ ->
+        false
+    end)
+  end
+
+  defp valid_compiled_attrs?(_), do: false
+
+  defp valid_default_attrs?(%NodeType{
+         has_required_attrs: true,
+         default_attrs: nil,
+         attrs: attrs
+       }) do
+    Enum.any?(attrs, fn {_k, attr} -> not attr.has_default end)
+  end
+
+  defp valid_default_attrs?(%NodeType{
+         has_required_attrs: false,
+         default_attrs: default_attrs,
+         attrs: attrs
+       })
+       when is_map(default_attrs) and not is_struct(default_attrs) do
+    map_size(default_attrs) == map_size(attrs) and
+      Enum.all?(attrs, fn {k, attr} ->
+        attr.has_default and Map.has_key?(default_attrs, k)
+      end)
+  end
+
+  defp valid_default_attrs?(_), do: false
+
+  defp valid_proper_list_of?([], _pred), do: true
+  defp valid_proper_list_of?([h | t], pred), do: pred.(h) and valid_proper_list_of?(t, pred)
+  defp valid_proper_list_of?(_, _pred), do: false
 
   defp dedup_specs(list) do
     list
@@ -497,18 +875,37 @@ defmodule ProsemirrorEx.Model.Schema do
   @spec init_attrs(String.t(), map() | nil) :: map()
   def init_attrs(_type_name, nil), do: %{}
 
-  def init_attrs(_type_name, attrs_spec) when is_map(attrs_spec) do
+  def init_attrs(type_name, attrs_spec) when is_map(attrs_spec) and not is_struct(attrs_spec) do
     Enum.reduce(attrs_spec, %{}, fn {attr_name, attr_spec}, acc ->
+      unless is_binary(attr_name) do
+        raise ArgumentError, "Invalid attribute name #{inspect(attr_name)} for #{type_name}"
+      end
+
+      unless is_map(attr_spec) and not is_struct(attr_spec) do
+        raise ArgumentError, "Invalid attribute spec for #{type_name}.#{attr_name}"
+      end
+
+      validate = Map.get(attr_spec, "validate")
+
+      unless validate == nil or is_binary(validate) or is_function(validate, 1) do
+        raise ArgumentError,
+              "Invalid validate spec for #{type_name}.#{attr_name}: expected string, 1-arity function, or nil"
+      end
+
       has_default = Map.has_key?(attr_spec, "default")
 
       attr = %{
         has_default: has_default,
         default: Map.get(attr_spec, "default"),
-        validate: Map.get(attr_spec, "validate")
+        validate: validate
       }
 
       Map.put(acc, attr_name, attr)
     end)
+  end
+
+  def init_attrs(type_name, _attrs_spec) do
+    raise ArgumentError, "Invalid attrs spec for #{type_name}"
   end
 
   @doc false

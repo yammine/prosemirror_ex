@@ -12,9 +12,23 @@ defmodule ProsemirrorEx.Transform.Step do
   """
 
   alias ProsemirrorEx.Model.{Mark, Node, Schema, Slice}
-  alias ProsemirrorEx.Transform.{Mappable, StepMap, StepResult}
 
-  @registry_key {__MODULE__, :registry}
+  alias ProsemirrorEx.Transform.{
+    AddMarkStep,
+    AddNodeMarkStep,
+    AttrStep,
+    DocAttrStep,
+    Mappable,
+    RemoveMarkStep,
+    RemoveNodeMarkStep,
+    ReplaceAroundStep,
+    ReplaceStep,
+    StepMap,
+    StepResult
+  }
+
+  @registry_table :prosemirror_ex_step_registry
+  @registry_owner :prosemirror_ex_step_registry_owner
 
   @builtin_step_types ~w(
     replace
@@ -28,6 +42,9 @@ defmodule ProsemirrorEx.Transform.Step do
   )
 
   @type step :: struct()
+  @type from_json_opt ::
+          {:custom_steps, %{optional(String.t()) => module()}}
+          | {:step_types, %{optional(String.t()) => module()}}
 
   @doc "Applies this step to the given document, returning a StepResult."
   @callback apply(step :: step(), doc :: Node.t()) :: StepResult.t()
@@ -49,6 +66,22 @@ defmodule ProsemirrorEx.Transform.Step do
 
   @doc "Deserialize a step from its JSON representation."
   @callback from_json(schema :: Schema.t() | nil, json :: map()) :: step()
+
+  @doc """
+  Injects `@behaviour ProsemirrorEx.Transform.Step` and default overridable
+  implementations for `step_map/1` (returning `StepMap.empty()`) and
+  `merge/2` (returning `nil`).
+  """
+  defmacro __using__(_opts) do
+    quote do
+      @behaviour ProsemirrorEx.Transform.Step
+
+      def step_map(_step), do: unquote(StepMap).empty()
+      def merge(_step, _other), do: nil
+
+      defoverridable step_map: 1, merge: 2
+    end
+  end
 
   # ── Behaviour dispatch helpers ───────────────────────────────────────
 
@@ -80,24 +113,33 @@ defmodule ProsemirrorEx.Transform.Step do
 
   @doc """
   Register a custom step module under a string ID for JSON serialization.
+
+  Stores registrations in a node-local ETS table using atomic `:ets.insert_new/2`,
+  avoiding cluster-wide locks and `:persistent_term` global GC sweeps. Prefer passing
+  `custom_steps: %{"myStep" => MyStep}` to `from_json/3` or `decode/3` when you want
+  to avoid global mutable registration altogether.
+
   Raises `ArgumentError` if the ID is a built-in step type or already registered.
   """
   @spec json_id(String.t(), module()) :: module()
-  def json_id(id, module) when is_binary(id) and is_atom(module) do
+  def json_id(id, module)
+      when is_binary(id) and is_atom(module) and not is_nil(module) and not is_boolean(module) do
     if id in @builtin_step_types do
       raise ArgumentError, "Duplicate use of step JSON ID #{id}"
     end
 
-    :global.trans({{__MODULE__, :registry_lock}, self()}, fn ->
-      registry = get_registry()
+    table = ensure_registry_table()
 
-      if Map.has_key?(registry, id) do
-        raise ArgumentError, "Duplicate use of step JSON ID #{id}"
-      end
-
-      :persistent_term.put(@registry_key, Map.put(registry, id, module))
+    if :ets.insert_new(table, {id, module}) do
       module
-    end)
+    else
+      raise ArgumentError, "Duplicate use of step JSON ID #{id}"
+    end
+  end
+
+  def json_id(id, module) when is_binary(id) do
+    raise ArgumentError,
+          "Invalid step module #{inspect(module)} for step JSON ID #{inspect(id)}"
   end
 
   def json_id(id, _module) do
@@ -106,10 +148,22 @@ defmodule ProsemirrorEx.Transform.Step do
 
   @doc """
   Deserialize a step from its JSON representation.
-  Dispatches built-in step types directly and custom step types via the registry.
+
+  Dispatches built-in step types directly and resolves custom step types first from
+  the optional `:custom_steps` (or `:step_types`) map in `opts`, then from the
+  node-local `json_id/2` registry.
+
+  ## Options
+
+  - `:custom_steps` — optional map of `%{"stepType" => StepModule}` for
+    stateless custom step deserialization without global registration.
   """
-  @spec from_json(Schema.t() | nil, term()) :: step()
-  def from_json(schema, json) when is_map(json) and not is_struct(json) do
+  @spec from_json(Schema.t() | nil, term(), [from_json_opt()]) :: step()
+  def from_json(schema, json, opts \\ [])
+
+  def from_json(schema, json, opts) when is_map(json) and not is_struct(json) and is_list(opts) do
+    custom_steps = extract_custom_steps!(opts)
+
     case Map.fetch(json, "stepType") do
       :error ->
         raise ArgumentError, "Invalid input for Step.from_json"
@@ -119,40 +173,59 @@ defmodule ProsemirrorEx.Transform.Step do
               "Invalid input for Step.from_json: invalid stepType #{inspect(step_type)}"
 
       {:ok, "replace"} ->
-        ProsemirrorEx.Transform.ReplaceStep.from_json(schema, json)
+        ReplaceStep.from_json(schema, json)
 
       {:ok, "replaceAround"} ->
-        ProsemirrorEx.Transform.ReplaceAroundStep.from_json(schema, json)
+        ReplaceAroundStep.from_json(schema, json)
 
       {:ok, "addMark"} ->
-        ProsemirrorEx.Transform.AddMarkStep.from_json(schema, json)
+        AddMarkStep.from_json(schema, json)
 
       {:ok, "removeMark"} ->
-        ProsemirrorEx.Transform.RemoveMarkStep.from_json(schema, json)
+        RemoveMarkStep.from_json(schema, json)
 
       {:ok, "addNodeMark"} ->
-        ProsemirrorEx.Transform.AddNodeMarkStep.from_json(schema, json)
+        AddNodeMarkStep.from_json(schema, json)
 
       {:ok, "removeNodeMark"} ->
-        ProsemirrorEx.Transform.RemoveNodeMarkStep.from_json(schema, json)
+        RemoveNodeMarkStep.from_json(schema, json)
 
       {:ok, "attr"} ->
-        ProsemirrorEx.Transform.AttrStep.from_json(schema, json)
+        AttrStep.from_json(schema, json)
 
       {:ok, "docAttr"} ->
-        ProsemirrorEx.Transform.DocAttrStep.from_json(schema, json)
+        DocAttrStep.from_json(schema, json)
 
       {:ok, step_type} ->
-        case Map.get(get_registry(), step_type) do
+        case resolve_custom_step(step_type, custom_steps) do
           nil -> raise ArgumentError, "No step type #{inspect(step_type)} defined"
           module -> module.from_json(schema, json)
         end
     end
   end
 
-  def from_json(_schema, _json) do
+  def from_json(_schema, _json, _opts) do
     raise ArgumentError, "Invalid input for Step.from_json"
   end
+
+  @doc """
+  Safely deserialize a step from its JSON representation.
+
+  Accepts the same options as `from_json/3` (e.g., `custom_steps: %{"myStep" => MyStep}`).
+  Returns `{:ok, step}` on success or `{:error, reason}` on invalid input.
+  """
+  @spec decode(Schema.t(), term(), [from_json_opt()]) :: {:ok, step()} | {:error, String.t()}
+  def decode(schema, json, opts \\ [])
+
+  def decode(%Schema{} = schema, json, opts) when is_list(opts) do
+    {:ok, from_json(schema, json, opts)}
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
+
+  def decode(%Schema{}, _json, _opts), do: {:error, "Invalid options for Step.decode"}
+
+  def decode(_schema, _json, _opts), do: {:error, "Invalid schema"}
 
   # ── Shared JSON validation helpers for step implementations ────────────
 
@@ -184,42 +257,160 @@ defmodule ProsemirrorEx.Transform.Step do
   end
 
   @doc false
-  @spec parse_slice!(Schema.t() | nil, term(), String.t()) :: Slice.t()
-  def parse_slice!(schema, slice_json, step_name) do
+  @spec parse_slice!(Schema.t() | nil, term(), String.t(), keyword()) :: Slice.t()
+  def parse_slice!(schema, slice_json, step_name, opts \\ []) do
+    unless match?(%Schema{}, schema) do
+      raise ArgumentError, "Invalid schema for #{step_name}.fromJSON"
+    end
+
     unless is_nil(slice_json) or (is_map(slice_json) and not is_struct(slice_json)) do
       raise ArgumentError, "Invalid input for #{step_name}.fromJSON"
     end
 
-    try do
-      Slice.from_json(schema, slice_json)
-    rescue
-      e in [ArgumentError] ->
-        reraise e, __STACKTRACE__
+    Slice.from_json(schema, slice_json, opts)
+  rescue
+    e in [ArgumentError] ->
+      reraise e, __STACKTRACE__
 
-      e in [RuntimeError] ->
-        raise ArgumentError, Exception.message(e)
-    end
+    e in [RuntimeError] ->
+      reraise ArgumentError, Exception.message(e), __STACKTRACE__
   end
 
   @doc false
   @spec parse_mark!(Schema.t() | nil, term(), String.t()) :: Mark.t()
   def parse_mark!(schema, mark_json, step_name) do
+    unless match?(%Schema{}, schema) do
+      raise ArgumentError, "Invalid schema for #{step_name}.fromJSON"
+    end
+
     unless is_map(mark_json) and not is_struct(mark_json) do
       raise ArgumentError, "Invalid input for #{step_name}.fromJSON"
     end
 
-    try do
-      Schema.mark_from_json(schema, mark_json)
-    rescue
-      e in [ArgumentError] ->
-        reraise e, __STACKTRACE__
+    Schema.mark_from_json(schema, mark_json)
+  rescue
+    e in [ArgumentError] ->
+      reraise e, __STACKTRACE__
 
-      e in [RuntimeError] ->
-        raise ArgumentError, Exception.message(e)
+    e in [RuntimeError] ->
+      reraise ArgumentError, Exception.message(e), __STACKTRACE__
+  end
+
+  defp extract_custom_steps!(opts) do
+    unless Keyword.keyword?(opts) do
+      raise ArgumentError, "Invalid options for Step.from_json"
+    end
+
+    opts = Keyword.validate!(opts, [:custom_steps, :step_types])
+
+    custom =
+      case Keyword.fetch(opts, :custom_steps) do
+        {:ok, val} -> val
+        :error -> Keyword.get(opts, :step_types)
+      end
+
+    cond do
+      is_nil(custom) ->
+        %{}
+
+      is_map(custom) and not is_struct(custom) ->
+        custom
+
+      true ->
+        raise ArgumentError, "Invalid :custom_steps option for Step.from_json"
     end
   end
 
-  defp get_registry do
-    :persistent_term.get(@registry_key, %{})
+  defp resolve_custom_step(step_type, custom_steps) do
+    case Map.fetch(custom_steps, step_type) do
+      {:ok, module} when is_atom(module) and not is_nil(module) and not is_boolean(module) ->
+        module
+
+      {:ok, invalid} ->
+        raise ArgumentError,
+              "Invalid custom step module #{inspect(invalid)} for step type #{inspect(step_type)}"
+
+      :error ->
+        lookup_registered_step(step_type)
+    end
+  end
+
+  defp lookup_registered_step(step_type) do
+    case :ets.whereis(@registry_table) do
+      :undefined ->
+        nil
+
+      table ->
+        case :ets.lookup(table, step_type) do
+          [{^step_type, module}] -> module
+          [] -> nil
+        end
+    end
+  end
+
+  defp ensure_registry_table do
+    case :ets.whereis(@registry_table) do
+      :undefined -> start_registry_owner()
+      table -> table
+    end
+  end
+
+  defp start_registry_owner do
+    # Park the table owner strictly inside OTP stdlib (:timer.sleep/1) with no
+    # closure or call frame referencing ProsemirrorEx.Transform.Step so hot code
+    # reloads/purges of Step never terminate the owner or wipe registered steps.
+    owner = :erlang.spawn_opt(:timer, :sleep, [:infinity], [])
+
+    case create_registry_table(owner) do
+      {:ok, table} ->
+        register_owner(owner)
+        :ets.give_away(table, owner, :ok)
+        table
+
+      :already_exists ->
+        Process.exit(owner, :kill)
+
+        case :ets.whereis(@registry_table) do
+          :undefined -> start_registry_owner()
+          table -> table
+        end
+    end
+  end
+
+  defp register_owner(owner) do
+    Process.register(owner, @registry_owner)
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp create_registry_table(owner) do
+    table =
+      :ets.new(@registry_table, [
+        :named_table,
+        :set,
+        :public,
+        {:read_concurrency, true},
+        {:heir, owner, :ok}
+      ])
+
+    {:ok, table}
+  rescue
+    e in ArgumentError ->
+      case :ets.whereis(@registry_table) do
+        :undefined ->
+          Process.exit(owner, :kill)
+          reraise e, __STACKTRACE__
+
+        _table ->
+          :already_exists
+      end
+
+    e ->
+      Process.exit(owner, :kill)
+      reraise e, __STACKTRACE__
+  catch
+    kind, reason ->
+      Process.exit(owner, :kill)
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 end
