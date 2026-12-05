@@ -49,8 +49,14 @@ mention_spec = %{
   "parseDOM" => [
     %{
       "tag" => "span[data-id]",
-      "getAttrs" => fn dom ->
-        %{"id" => dom.attrs["data-id"], "label" => String.trim_leading(dom.text, "@")}
+      "getAttrs" => fn %{attrs: attrs, children: children} ->
+        text =
+          Enum.map_join(children, fn
+            {:text, chunk} -> chunk
+            _ -> ""
+          end)
+
+        %{"id" => attrs["data-id"], "label" => String.trim_leading(text, "@")}
       end
     }
   ]

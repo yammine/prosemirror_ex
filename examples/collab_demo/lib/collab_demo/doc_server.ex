@@ -7,12 +7,14 @@ defmodule CollabDemo.DocServer do
   alias ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub
   alias ProsemirrorEx.Authority.Server
   alias ProsemirrorEx.Model.Schema
+  alias ProsemirrorEx.Schema.Tiptap
 
   @default_pubsub CollabDemo.PubSub
   @default_topic "collab:doc"
 
   @forwarded_opts [
     :max_history,
+    :max_idempotency_keys,
     :idle_timeout,
     :hibernate_after,
     :before_receive,
@@ -85,40 +87,10 @@ defmodule CollabDemo.DocServer do
   end
 
   @doc """
-  Builds the Tiptap-compatible ProseMirror schema used by the demo editor.
+  Builds the Tiptap StarterKit-compatible ProseMirror schema used by the demo editor.
   """
   def build_schema do
-    Schema.new(%{
-      "nodes" => [
-        {"doc", %{"content" => "block+"}},
-        {"paragraph", %{"content" => "inline*", "group" => "block"}},
-        {"heading",
-         %{
-           "content" => "inline*",
-           "group" => "block",
-           "attrs" => %{"level" => %{"default" => 1}}
-         }},
-        {"blockquote", %{"content" => "block+", "group" => "block"}},
-        {"bullet_list", %{"content" => "list_item+", "group" => "block"}},
-        {"ordered_list",
-         %{
-           "content" => "list_item+",
-           "group" => "block",
-           "attrs" => %{"start" => %{"default" => 1}}
-         }},
-        {"list_item", %{"content" => "paragraph block*"}},
-        {"horizontal_rule", %{"group" => "block"}},
-        {"code_block", %{"content" => "text*", "group" => "block", "code" => true}},
-        {"hard_break", %{"group" => "inline", "inline" => true}},
-        {"text", %{"group" => "inline"}}
-      ],
-      "marks" => [
-        {"bold", %{}},
-        {"italic", %{}},
-        {"code", %{}},
-        {"strike", %{}}
-      ]
-    })
+    Tiptap.schema()
   end
 
   @doc """

@@ -38,6 +38,9 @@ defmodule MyAppWeb.DocChannel do
 
       {:error, reason} ->
         {:reply, {:error, %{reason: inspect(reason)}}, socket}
+
+      {:error, reason, message} ->
+        {:reply, {:error, %{reason: inspect(reason), message: message}}, socket}
     end
   end
 
