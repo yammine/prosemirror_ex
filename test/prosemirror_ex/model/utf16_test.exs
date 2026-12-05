@@ -162,13 +162,16 @@ defmodule ProsemirrorEx.Model.Utf16Test do
       large = String.duplicate("a", 100_000) <> "hello_tail"
       assert :binary.referenced_byte_size(large) >= 100_000
 
+      # OTP 27.3.x reports bit_size (byte_size * 8) for heap binaries via
+      # :binary.referenced_byte_size/1; a detached small binary stays < 1_000
+      # whereas retaining `large` would report >= 100_000.
       head_slice = Utf16.slice(large, 0, 10)
       assert head_slice == "aaaaaaaaaa"
-      assert :binary.referenced_byte_size(head_slice) <= 64
+      assert :binary.referenced_byte_size(head_slice) < 1_000
 
       tail_slice = Utf16.slice(large, 100_000)
       assert tail_slice == "hello_tail"
-      assert :binary.referenced_byte_size(tail_slice) <= 64
+      assert :binary.referenced_byte_size(tail_slice) < 1_000
     end
   end
 end

@@ -841,12 +841,12 @@ defmodule ProsemirrorEx.HTMLTest do
       assert {:ok, doc} = HTML.parse(schema, large_html)
       text_node = doc |> Node.child(0) |> Node.child(0)
       assert text_node.text == "tiny"
-      assert :binary.referenced_byte_size(text_node.text) <= 64
+      assert :binary.referenced_byte_size(text_node.text) < 1_000
 
       [link_mark] = text_node.marks
       href = link_mark.attrs["href"]
       assert href == "https://example.com/ok"
-      assert :binary.referenced_byte_size(href) <= 64
+      assert :binary.referenced_byte_size(href) < 1_000
     end
 
     test "fails fast with ArgumentError on unknown keyword options" do

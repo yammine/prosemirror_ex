@@ -1457,7 +1457,7 @@ defmodule ProsemirrorEx.MarkdownTest do
       tiny_para = Node.child(doc, 1)
       tiny_text = Node.child(tiny_para, 0).text
       assert tiny_text == "tiny"
-      assert :binary.referenced_byte_size(tiny_text) <= 64
+      assert :binary.referenced_byte_size(tiny_text) < 1_000
     end
 
     test "to_iodata/3 composes nested iodata without flattening blockquotes, lists, or clean runs" do
