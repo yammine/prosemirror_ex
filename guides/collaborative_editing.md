@@ -71,7 +71,7 @@ DynamicSupervisor.start_child(
 
 Key production lifecycle options:
 
-- `hydrate: :async` — runs `Store.load/1` asynchronously via `handle_continue(:hydrate, state)` instead of blocking `DynamicSupervisor.start_child/2` on database I/O during cluster cold starts or deploys. (Defaults to `:sync` for backwards compatibility.)
+- `hydrate: :async` — runs `Store.load/1` asynchronously via `handle_continue(:hydrate, state)` instead of blocking `DynamicSupervisor.start_child/2` on database I/O during cluster cold starts or deploys. If async hydration fails, the server exits gracefully with `{:shutdown, {:hydration_failed, reason}}` so `restart: :transient` does not tight-loop the supervisor. (Defaults to `:sync` for backwards compatibility.)
 - `snapshot_every: N` — invokes `Store.save_snapshot/3` automatically every `N` accepted steps and on graceful shutdown (`terminate/2` / idle eviction) so future hydrations stay fast. When both `:store` and `:snapshot_every` are configured, `Authority.Server` automatically calls `Process.flag(:trap_exit, true)` so graceful supervisor shutdowns run `terminate/2` and flush unsnapshotted steps.
 - `crash_on_store_error: true` — stops the server with `{:store_error, detail}` on ambiguous `Store.append_steps/5` (or `append_steps/4`) exceptions, exits, or invalid returns so the supervisor can rehydrate from durable storage (defaults to `false`, which catches exceptions/exits for a clean in-memory rollback).
 - `:idle_timeout` + `restart: :transient` — inactive documents hibernate after `:hibernate_after` and exit `:normal` after `:idle_timeout` (only when no calls are queued and no local subscribers are attached) without being restarted by the supervisor, rehydrating cleanly from `:store` on the next user visit.
@@ -116,7 +116,7 @@ end
 > For multi-node deployments, you **must** combine **both**:
 >
 > 1. **Cluster-wide single-writer routing** — register and route each `doc_id` to a single authority process across the cluster using `Horde.Registry` / `Horde.DynamicSupervisor`, `Syn`, `:global`, or consistent hashing across a distributed supervisor.
-> 2. **Database optimistic version fencing (`expected_version`)** — enforce a unique/optimistic version constraint in your `Store.append_steps/5` (where `expected_version = new_version - length(steps_json)`) so that even during a brief netsplit, a fenced-out zombie authority cannot write stale steps. When your store detects a version conflict or lost lease, return `{:error, :stale_authority}`: `Authority.Server` immediately stops itself with reason `{:stale_authority, version}` and returns `{:error, :stale_authority}` to the caller so clients reconnect to the current authoritative owner.
+> 2. **Database optimistic version fencing (`expected_version`)** — enforce a unique/optimistic version constraint in your `Store.append_steps/4` or `Store.append_steps/5` (where `expected_version = new_version - length(steps_json)`) so that even during a brief netsplit, a fenced-out zombie authority cannot write stale steps. When your store detects a version conflict or lost lease, return `{:error, :stale_authority}`: `Authority.Server` immediately stops itself gracefully with reason `{:shutdown, {:stale_authority, version}}` (preventing `restart: :transient` from respawning a duplicate owner) and returns `{:error, :stale_authority}` to the caller so clients reconnect to the current authoritative owner.
 
 ### Pluggable Broadcasting (`Authority.Broadcaster`)
 
