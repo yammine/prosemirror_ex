@@ -217,19 +217,3 @@ defmodule ProsemirrorEx.Transform.DocAttrStep do
     new(attr, json["value"])
   end
 end
-
-defimpl Jason.Encoder, for: ProsemirrorEx.Transform.AttrStep do
-  def encode(step, opts) do
-    step
-    |> ProsemirrorEx.Transform.AttrStep.to_json()
-    |> Jason.Encode.map(opts)
-  end
-end
-
-defimpl Jason.Encoder, for: ProsemirrorEx.Transform.DocAttrStep do
-  def encode(step, opts) do
-    step
-    |> ProsemirrorEx.Transform.DocAttrStep.to_json()
-    |> Jason.Encode.map(opts)
-  end
-end

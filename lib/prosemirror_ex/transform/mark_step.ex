@@ -492,35 +492,3 @@ defmodule ProsemirrorEx.Transform.RemoveNodeMarkStep do
     MarkStepHelper.node_mark_from_json(schema, json, __MODULE__, "RemoveNodeMarkStep")
   end
 end
-
-defimpl Jason.Encoder, for: ProsemirrorEx.Transform.AddMarkStep do
-  def encode(step, opts) do
-    step
-    |> ProsemirrorEx.Transform.AddMarkStep.to_json()
-    |> Jason.Encode.map(opts)
-  end
-end
-
-defimpl Jason.Encoder, for: ProsemirrorEx.Transform.RemoveMarkStep do
-  def encode(step, opts) do
-    step
-    |> ProsemirrorEx.Transform.RemoveMarkStep.to_json()
-    |> Jason.Encode.map(opts)
-  end
-end
-
-defimpl Jason.Encoder, for: ProsemirrorEx.Transform.AddNodeMarkStep do
-  def encode(step, opts) do
-    step
-    |> ProsemirrorEx.Transform.AddNodeMarkStep.to_json()
-    |> Jason.Encode.map(opts)
-  end
-end
-
-defimpl Jason.Encoder, for: ProsemirrorEx.Transform.RemoveNodeMarkStep do
-  def encode(step, opts) do
-    step
-    |> ProsemirrorEx.Transform.RemoveNodeMarkStep.to_json()
-    |> Jason.Encode.map(opts)
-  end
-end
