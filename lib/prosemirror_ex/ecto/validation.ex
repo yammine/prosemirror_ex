@@ -53,9 +53,10 @@ defmodule ProsemirrorEx.Ecto.Validation do
 
   def decode_and_validate(json, %Schema{} = schema, opts)
       when is_map(json) and not is_struct(json) do
-    with {:ok, node} <- decode_json(schema, json),
+    with :ok <- check_max_depth_opt(json, Keyword.get(opts, :max_depth)),
+         {:ok, node} <- decode_json(schema, json),
          :ok <- check_top_node(node, schema, opts),
-         :ok <- validate_constraints(node, opts) do
+         :ok <- validate_constraints(node, Keyword.delete(opts, :max_depth)) do
       {:ok, node}
     end
   end

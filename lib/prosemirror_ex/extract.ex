@@ -365,7 +365,7 @@ defmodule ProsemirrorEx.Extract do
     slug =
       text
       |> String.downcase()
-      |> String.replace(~r/[^\p{L}\p{N}_]+/u, "-")
+      |> String.replace(~r/[^\p{L}\p{N}\p{M}_]+/u, "-")
       |> String.trim("-")
 
     if slug == "", do: empty_slug, else: slug

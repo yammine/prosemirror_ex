@@ -246,6 +246,19 @@ defmodule ProsemirrorEx.ExtractTest do
       assert [%{level: -1, text: "Super", children: super_children}] = nested_neg
       assert Enum.map(super_children, &{&1.level, &1.text}) == [{0, "Title"}, {0, "Part 2"}]
     end
+
+    test "preserves NFD combining marks inside generated heading slugs" do
+      schema = Basic.schema()
+
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "heading", %{"level" => 1}, [
+            Schema.text(schema, "Nai\u0308ve Cafe\u0301")
+          ])
+        ])
+
+      assert [%{slug: "nai\u0308ve-cafe\u0301"}] = Extract.headings(doc)
+    end
   end
 
   describe "marks/2,3 and links/1,2" do

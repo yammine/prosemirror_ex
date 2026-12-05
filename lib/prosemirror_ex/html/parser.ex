@@ -184,8 +184,12 @@ defmodule ProsemirrorEx.HTML.Parser do
   """
   @spec parse(Schema.t(), String.t(), keyword()) :: {:ok, Node.t()} | {:error, term()}
   def parse(%Schema{} = schema, html, opts \\ []) when is_binary(html) and is_list(opts) do
-    parser = from_schema(schema, opts)
-    parse_with(parser, html, opts)
+    if String.valid?(html) do
+      parser = from_schema(schema, opts)
+      do_parse_with(parser, html, opts)
+    else
+      {:error, "Input must be valid UTF-8"}
+    end
   end
 
   @doc """
@@ -194,6 +198,14 @@ defmodule ProsemirrorEx.HTML.Parser do
   @spec parse_with(t(), String.t(), keyword()) :: {:ok, Node.t()} | {:error, term()}
   def parse_with(%__MODULE__{} = parser, html, opts \\ [])
       when is_binary(html) and is_list(opts) do
+    if String.valid?(html) do
+      do_parse_with(parser, html, opts)
+    else
+      {:error, "Input must be valid UTF-8"}
+    end
+  end
+
+  defp do_parse_with(parser, html, opts) do
     tree = parse_html_tree(html, parser.normalize_lists?)
     doc = build_document(parser, tree, opts)
 
@@ -664,6 +676,7 @@ defmodule ProsemirrorEx.HTML.Parser do
     {raw_name, name_end} = read_tag_name(html, lt_pos + 1, size)
     tag = String.downcase(raw_name)
     {attrs, self_closing?, tag_end} = parse_tag_attributes(html, name_end, size)
+    stack = if tag == "body", do: close_element_in_stack(stack, "head"), else: stack
     in_dangerous? = hd(stack).dangerous
 
     cond do
@@ -1553,12 +1566,27 @@ defmodule ProsemirrorEx.HTML.Parser do
   end
 
   defp strip_leading_space?(%NodeContext{content_rev: []}), do: true
+  defp strip_leading_space?(%NodeContext{type: %{inline_content: false}}), do: true
 
   defp strip_leading_space?(%NodeContext{content_rev: [prev | _]}) do
     if Node.is_text(prev) do
       Regex.match?(~r/\s\z/, prev.text || "")
     else
-      prev.type.is_leaf == true
+      linebreak_leaf?(prev)
+    end
+  end
+
+  defp linebreak_leaf?(%Node{type: type}) do
+    if type.is_leaf == true do
+      spec = type.spec || %{}
+      lbr = type.schema && type.schema.linebreak_replacement
+
+      (lbr != nil and type.name == lbr.name) or
+        Map.get(spec, "linebreakReplacement") == true or
+        Map.get(spec, :linebreakReplacement) == true or
+        type.name in ["hard_break", "hardBreak"]
+    else
+      false
     end
   end
 
