@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0] - 2026-12-05
 
+### Changed
+
+- **Elixir 1.18+ / OTP 27+ & Zero Required Runtime Dependencies**
+  - Raised the minimum supported runtime to **Elixir 1.18+ / OTP 27+** and dropped the `:jason` dependency in favor of Elixir's built-in `JSON` module (with `JSON.Encoder` implementations on all model and step structs, and optional `:json_library` override via `ProsemirrorEx.JSON`).
+  - `prosemirror_ex` now ships with **zero required runtime dependencies** (`:ecto`, `:phoenix_pubsub`, and `:telemetry` are all optional).
+
 ### Added
 
 - **HTML & HEEx Pipelines (`ProsemirrorEx.HTML`)**
@@ -21,8 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Server-side port of `prosemirror-tables`: `add_table_nodes/1-2`, `create_table/3-4`, `TableMap`, `fix_tables/1-2`, row/column insertion & deletion, cell merge/split, `set_cell_attr/4`, and header toggles.
 - **Search & Replace (`ProsemirrorEx.Search`)**
   - Server-side port of `prosemirror-search`: literal and ReDoS-bounded `%Regex{}` search across mark boundaries, mark-preserving `replace/4`, `replace_next/4`, `replace_all/4` with capture interpolation, and `map_results/3` position tracking.
-- **Zero-Dependency JSON on Elixir 1.18+**
-  - Uses Elixir 1.18+ stdlib `JSON` (with `JSON.Encoder` implementations on model and step structs) by default, making `:jason` optional (used as a fallback on Elixir 1.17 or when configured via `:json_library`) so `prosemirror_ex` has **zero required runtime dependencies** on Elixir 1.18+.
 - **Changeset, Document Diff & AI Streaming (`ProsemirrorEx.Changeset`, `ProsemirrorEx.Transform.Diff`, `ProsemirrorEx.Changeset.StreamCursor`)**
   - `ProsemirrorEx.Changeset` port of `prosemirror-changeset` with author-attributed `Change` and `Span` tracking.
   - `ProsemirrorEx.Transform.Diff` / `Transform.diff/2` computing minimal, valid, invertible `Transform` step sequences between two documents.

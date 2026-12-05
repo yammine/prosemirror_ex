@@ -90,12 +90,19 @@ Use `ProsemirrorEx.HTML.to_heex/2` to render sanitized `{:safe, iodata}` directl
 </article>
 ```
 
-### Zero-Dependency JSON on Elixir 1.18+
+### Zero-Dependency JSON (Elixir 1.18+ / OTP 27+)
 
-On **Elixir 1.18+**, `ProsemirrorEx` uses Elixir's built-in stdlib `JSON` module by default and requires **zero external runtime dependencies** (including `JSON.Encoder` implementations on model and step structs). `:jason` is optional and is used automatically on Elixir 1.17 or whenever configured via:
+`ProsemirrorEx` requires **Elixir 1.18+ / OTP 27+** and uses Elixir's built-in stdlib `JSON` module by default with **zero required runtime dependencies** (including `JSON.Encoder` implementations on all model and step structs):
 
 ```elixir
-config :prosemirror_ex, :json_library, Jason
+json_string = JSON.encode!(doc)
+{:ok, decoded} = JSON.decode(json_string)
+```
+
+If your application uses a custom JSON library or NIF encoder, you can optionally override the adapter module used by `ProsemirrorEx.JSON`:
+
+```elixir
+config :prosemirror_ex, :json_library, MyApp.CustomJSON
 ```
 
 ## Optional Ecto Integration (`ProsemirrorEx.Ecto`)
