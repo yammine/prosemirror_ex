@@ -1030,7 +1030,7 @@ defmodule ProsemirrorEx.Authority.Server do
   end
 
   defp check_single_step_bytes(step_json, max_bytes) do
-    case Jason.encode_to_iodata(step_json) do
+    case ProsemirrorEx.JSON.encode_to_iodata(step_json) do
       {:ok, iodata} ->
         if IO.iodata_length(iodata) > max_bytes, do: {:error, :step_too_large}, else: :ok
 

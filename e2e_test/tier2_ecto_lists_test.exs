@@ -194,7 +194,7 @@ defmodule ProsemirrorEx.E2E.Tier2EctoListsTest do
     test "optional :ecto dependency policy and runtime availability guard" do
       deps = Mix.Project.config()[:deps]
 
-      # Required runtime dependency is :jason only; :ecto (if declared) must be optional: true
+      # Zero required runtime dependencies on Elixir 1.18+; :jason and :ecto are optional: true
       runtime_deps =
         Enum.filter(deps, fn dep ->
           opts =
@@ -209,7 +209,7 @@ defmodule ProsemirrorEx.E2E.Tier2EctoListsTest do
           is_nil(only) and not optional
         end)
 
-      assert Enum.map(runtime_deps, &elem(&1, 0)) == [:jason]
+      assert Enum.map(runtime_deps, &elem(&1, 0)) == []
 
       case Enum.find(deps, &(elem(&1, 0) == :ecto)) do
         nil ->
