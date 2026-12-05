@@ -24,12 +24,12 @@ defmodule CollabDemo.DocServerTest do
   end
 
   describe "build_schema/0 and initial_doc/1" do
-    test "builds Tiptap-compatible schema with expected marks and ordered_list start attr" do
+    test "builds Tiptap StarterKit schema with camelCase wire names and expected attrs" do
       schema = DocServer.build_schema()
 
       assert Map.keys(schema.marks) |> Enum.sort() == ["bold", "code", "italic", "strike"]
 
-      ordered_list = schema.nodes["ordered_list"]
+      ordered_list = schema.nodes["orderedList"]
       assert ordered_list != nil
       assert ordered_list.attrs["start"].default == 1
 
@@ -37,8 +37,12 @@ defmodule CollabDemo.DocServerTest do
       assert heading != nil
       assert heading.attrs["level"].default == 1
 
+      code_block = schema.nodes["codeBlock"]
+      assert code_block != nil
+      assert code_block.attrs["language"].default == nil
+
       for node_name <-
-            ~w(doc paragraph heading blockquote bullet_list ordered_list list_item horizontal_rule code_block hard_break text) do
+            ~w(doc paragraph heading blockquote bulletList orderedList listItem horizontalRule codeBlock hardBreak text) do
         assert Map.has_key?(schema.nodes, node_name), "expected node #{node_name} in schema"
       end
     end
@@ -94,13 +98,26 @@ defmodule CollabDemo.DocServerTest do
     end
 
     test "rejects conflicting :doc and :doc_json options instead of silently dropping :doc" do
-      Process.flag(:trap_exit, true)
       schema = DocServer.build_schema()
       doc = DocServer.initial_doc(schema)
       doc_json = Node.to_json(doc)
+      parent = self()
 
-      assert {:error, {:invalid_option, "Pass either :doc or :doc_json, not both"}} =
-               DocServer.start_link(name: nil, broadcaster: nil, doc: doc, doc_json: doc_json)
+      {_pid, ref} =
+        spawn_monitor(fn ->
+          Process.flag(:trap_exit, true)
+
+          result =
+            DocServer.start_link(name: nil, broadcaster: nil, doc: doc, doc_json: doc_json)
+
+          send(parent, {:start_link_result, result})
+        end)
+
+      assert_receive {:start_link_result,
+                      {:error, {:invalid_option, "Pass either :doc or :doc_json, not both"}}},
+                     5_000
+
+      assert_receive {:DOWN, ^ref, :process, _, :normal}, 5_000
     end
 
     test "name: nil starts multiple isolated unnamed processes" do
@@ -210,6 +227,38 @@ defmodule CollabDemo.DocServerTest do
 
       assert {:error, :invalid_step, _msg} =
                DocServer.receive_steps(server, "c1", 0, "not-a-list")
+    end
+
+    test "accepts Tiptap StarterKit camelCase node steps (bulletList, codeBlock, horizontalRule)" do
+      server = start_isolated_server()
+      schema = DocServer.build_schema()
+      doc0 = DocServer.initial_doc(schema)
+      end_pos = doc0.content.size
+
+      bullet_list =
+        Schema.node(schema, "bulletList", nil, [
+          Schema.node(schema, "listItem", nil, [
+            Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Item 1")])
+          ])
+        ])
+
+      code_block =
+        Schema.node(schema, "codeBlock", %{"language" => "elixir"}, [
+          Schema.text(schema, "IO.puts(:ok)")
+        ])
+
+      hr = Schema.node(schema, "horizontalRule")
+
+      tr =
+        doc0
+        |> Transform.new()
+        |> Transform.insert(end_pos, [bullet_list, code_block, hr])
+
+      steps_json = Enum.map(Transform.steps(tr), &Step.to_json/1)
+
+      assert {:ok, 1} = DocServer.receive_steps(server, "tiptap-client", 0, steps_json)
+      {doc_json, 1} = DocServer.get_doc(server)
+      assert doc_json == Node.to_json(tr.doc)
     end
   end
 end

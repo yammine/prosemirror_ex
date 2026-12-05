@@ -112,7 +112,7 @@ alias ProsemirrorEx.Extract
 headings = Extract.headings(doc, min_level: 1, max_level: 3)
 
 # Nested Table of Contents tree (with :children)
-toc = Extract.toc(doc)
+toc = Extract.toc(doc, nested: true)
 
 # Links, mentions, arbitrary mark spans, and node queries
 links = Extract.links(doc)
@@ -127,6 +127,7 @@ images = Extract.nodes_by_type(doc, "image")
 
 ```elixir
 alias ProsemirrorEx.Changeset
+alias ProsemirrorEx.Model.Schema
 alias ProsemirrorEx.Transform.Transform
 
 cs = Changeset.create(doc_v0)

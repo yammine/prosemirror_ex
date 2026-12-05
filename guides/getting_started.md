@@ -141,8 +141,11 @@ ProseMirror uses a flat integer position coordinate system where text offsets ar
 `ProsemirrorEx.Testing` ships public structural assertion helpers that work both inside `ExUnit` test suites and in standalone scripts:
 
 ```elixir
+import Kernel, except: [node: 1]
 import ProsemirrorEx.Testing
-alias ProsemirrorEx.{Builder, Schema.Basic}
+alias ProsemirrorEx.Builder
+alias ProsemirrorEx.Model.Schema
+alias ProsemirrorEx.Schema.Basic
 alias ProsemirrorEx.Transform.Transform
 
 schema = Basic.schema()

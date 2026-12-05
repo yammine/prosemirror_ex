@@ -1,26 +1,24 @@
 # ProsemirrorEx — Agent Context
 
-Elixir port of the ProseMirror rich text editor framework (document model + transforms). Used for server-side document manipulation with full wire-format JSON compatibility with the JS ProseMirror ecosystem.
+Pure-Elixir port of the ProseMirror rich-text editor framework (`v0.5.0`), providing the document model, transform engine, schema presets, server-side content pipelines (HTML/HEEx, CommonMark Markdown, plain text & extraction), tables, search, changesets/AI streaming, schema migrations, optional Ecto/Phoenix/Telemetry integrations, and a production collaborative editing `Authority`. Maintains wire-format JSON compatibility with the JS ProseMirror & Tiptap ecosystem.
+
+`:jason` is the **only required runtime dependency**; `:ecto`, `:phoenix_pubsub`, and `:telemetry` are optional.
 
 ## Architecture
 
-Two core subsystems, mirroring the JS ProseMirror package split, plus convenience schema builders and a collaborative editing authority:
+### ProsemirrorEx.Model (`prosemirror-model` port)
 
-### ProsemirrorEx.Model (prosemirror-model port)
-
-The immutable document model. All types are structs. Documents are trees of `Node` structs containing `Fragment` children and `Mark` inline annotations. A `Schema` defines what node/mark types exist and validates content.
-
-**Key modules:**
+Immutable document model. All types are structs. Documents are trees of `Node` structs containing `Fragment` children and `Mark` inline annotations. A `Schema` defines node/mark types and validates content.
 
 | Module | Purpose | When to look here |
 |--------|---------|-------------------|
-| `Model.Schema` | Schema construction, node/mark/text factory | Creating schemas, understanding content rules |
-| `Model.Node` | Document node (block or inline) | Any document operation, traversal, slicing |
-| `Model.Fragment` | Ordered child collection | Working with node children, cutting, appending |
-| `Model.Mark` | Inline formatting (em, strong, link) | Mark set operations, add/remove/compare |
+| `Model.Schema` | Schema construction, node/mark/text factory | Creating schemas, content/mark rules |
+| `Model.Node` | Document node (block or inline), `decode/2`, `validate/1`, `from_json/2`, `to_json/1` | Document traversal, slicing, safe decoding |
+| `Model.Fragment` | Ordered child collection | Child lists, cutting, appending |
+| `Model.Mark` | Inline formatting (`em`, `strong`, `link`, `bold`, etc.) | Mark set operations, add/remove/compare |
 | `Model.NodeType` | Node type definition from schema | Content validation, node creation, attrs |
 | `Model.MarkType` | Mark type definition from schema | Mark creation, exclusion rules |
-| `Model.ContentMatch` | DFA-based content expression engine | Content validation, fill_before, find_wrapping |
+| `Model.ContentMatch` | DFA-based content expression engine | Content validation, `fill_before`, `find_wrapping` |
 | `Model.ResolvedPos` | Rich position context in a document | Position resolution, depth, parent, marks at pos |
 | `Model.Slice` | Document fragment with open depths | Cut/paste operations, replacements |
 | `Model.Replace` | Core replace algorithm | `Node.replace/4` internals |
@@ -28,184 +26,287 @@ The immutable document model. All types are structs. Documents are trees of `Nod
 | `Model.Diff` | Fragment diff detection | Finding where two fragments diverge |
 | `Model.NodeRange` | Block range within a parent | Structural operations (lift, wrap) |
 | `Model.Utf16` | UTF-16 code-unit length, slicing, byte offset conversion | Text offsets matching JS String semantics |
-| `Model.RangeError` | Out-of-bounds position exception | Position resolution & fragment bounds errors |
+| `Model.RangeError` / `Model.ReplaceError` | Out-of-bounds & replace exceptions | Position/fragment/replace error handling |
 
-### ProsemirrorEx.Transform (prosemirror-transform port)
+### ProsemirrorEx.Transform (`prosemirror-transform` port)
 
-Document transformation via invertible, mappable steps. Each step produces a new document and a position mapping.
-
-**Key modules:**
+Document transformation via invertible, mappable, JSON-serializable steps.
 
 | Module | Purpose | When to look here |
 |--------|---------|-------------------|
-| `Transform.Transform` | Main orchestrator, accumulates steps | All document mutations, chaining operations |
-| `Transform.Step` | Step behaviour + JSON registry | Defining new step types, step deserialization |
-| `Transform.StepRegistry` | Built-in step registry shim | Backwards-compatible `ensure_registered/0` no-op |
-| `Transform.StepResult` | Step application result (ok/fail) | Handling step outcomes |
+| `Transform.Transform` | Main orchestrator, accumulates steps, `diff/2-3` | All document mutations and chaining |
+| `Transform.Step` | Step behaviour, direct built-in dispatch & custom JSON registry | Custom step types, step deserialization |
+| `Transform.StepRegistry` | Backwards-compatible `ensure_registered/0` no-op shim | Legacy callers |
+| `Transform.StepResult` | Step application result (`ok`/`fail`) | Handling step outcomes |
 | `Transform.StepMap` | Position change triples from one step | Understanding how positions shift |
 | `Transform.Mapping` | Chains StepMaps with mirror recovery | Collaborative editing, rebasing, undo |
 | `Transform.Mappable` | Protocol for position mapping | Implementing custom mappers |
-| `Transform.ReplaceStep` | Replace range with slice | Content replacement internals |
-| `Transform.MarkStep` | Add/Remove marks (4 step types) | Mark operation internals |
-| `Transform.AttrStep` | Set node/doc attributes | Attribute changes |
-| `Transform.Replace` | Fitter algorithm, replaceRange, deleteRange | WYSIWYG-aware content fitting |
-| `Transform.Structure` | lift, wrap, split, join, setBlockType | Structural document operations |
-| `Transform.Mark` | addMark, removeMark, clearIncompatible | Mark transform helpers |
+| `Transform.ReplaceStep` | `ReplaceStep` + `ReplaceAroundStep` | Content replacement internals |
+| `Transform.MarkStep` | `AddMarkStep`, `RemoveMarkStep`, `AddNodeMarkStep`, `RemoveNodeMarkStep` | Mark step internals |
+| `Transform.AttrStep` | `AttrStep`, `DocAttrStep` | Node and document attribute changes |
+| `Transform.Replace` | Fitter algorithm, `replace_range`, `delete_range` | WYSIWYG-aware content fitting |
+| `Transform.Structure` | `lift`, `wrap`, `split`, `join`, `set_block_type`, etc. | Structural document operations |
+| `Transform.Mark` | `add_mark`, `remove_mark`, `clear_incompatible` | Mark transform helpers |
+| `Transform.Diff` | `diff/2-3`, `diff_result/2-3` | Computing minimal invertible steps between two docs |
 
-### ProsemirrorEx.Schema (convenience)
+### ProsemirrorEx.Schema & Builder / Testing
 
-DX helpers for composing common ProseMirror schemas without hand-writing full spec maps.
+| Module | Purpose |
+|--------|---------|
+| `Schema.Basic` | `nodes/0`, `marks/0`, `schema/0`, plus separate `to_dom/0`, `parse_dom/0`, `dom_nodes/0`, `dom_marks/0` |
+| `Schema.List` | `add_list_nodes/2-4`, DOM rules, plus server-side list transforms (`wrap_in_list`, `split_list_item`, `lift_list_item`, `sink_list_item`) |
+| `Schema.Tiptap` | StarterKit v2 preset with camelCase wire names (`bulletList`, `orderedList`, `listItem`, `codeBlock`, `hardBreak`, `horizontalRule`, `bold`, `italic`, `strike`, `code`) and per-extension options |
+| `Schema.OrderedMap` | Persistent ordered key-value map (`Access` + `Enumerable`) for positional schema composition |
+| `Builder` | Schema-agnostic document builder with `"<a>"` / `"<b>"` UTF-16 position tags (`node/2-5`, `mark/3-4`, `builders/1-2`) |
+| `Testing` | Public structural assertion helpers (`assert_eq/2`, `assert_valid/1`, `assert_transform/2-3`, `ist/2-3`, `node/1`, `tag/2`, `tags/1`) |
 
-| Module | Purpose | When to look here |
-|--------|---------|-------------------|
-| `Schema.Basic` | `nodes/0`, `marks/0`, `schema/0` for standard prose nodes | Quick schema setup without lists |
-| `Schema.List` | `add_list_nodes/2-3` to append list specs to a node list | Adding bullet/ordered lists to Basic |
+### Collaborative Editing (`ProsemirrorEx.Authority`)
+
+Server-side OT central authority (counterpart to `prosemirror-collab` / Tiptap clients).
+
+| Module | Purpose |
+|--------|---------|
+| `Authority` | Pure functional core: `new/2-3`, `receive_steps/4-5`, `steps_since/2`, `mapping_since/2`, `first_version/1`, bounded `max_history`, snapshot/log hydration, retry `idempotency_key` |
+| `Authority.Server` | Production GenServer: JSON boundary, `:transient` supervision `child_spec/1`, `catch_up_on_mismatch`, `:before_receive` auth hook, `:max_steps_per_batch` / `:max_step_bytes` guardrails, atomic `transform/3-4`, `:idle_timeout` / `:hibernate_after`, retry idempotency |
+| `Authority.Broadcaster` | Behaviour + `Broadcaster.Process` (local subscribers with monitor cleanup) and `Broadcaster.PhoenixPubSub` (optional `:phoenix_pubsub`) |
+| `Authority.Store` | Behaviour (`init/1`, `load/1`, `append_steps/5`, `save_snapshot/3`) for durable persistence and warm hydration |
+
+**Suite note:** Client-side editor packages (`prosemirror-state`, `prosemirror-view`, `prosemirror-collab`, keymap/history) are intentionally not ported.
+
+### Content Pipelines, Tables, Search, Changeset, Migration, Ecto & Telemetry
+
+| Subsystem | Modules | Purpose |
+|-----------|---------|---------|
+| **HTML & HEEx** | `HTML`, `HTML.Serializer`, `HTML.Parser`, `HTML.Sanitizer` | Zero-dependency XSS-safe `to_html/2`, `to_iodata/2`, `to_heex/2` (`{:safe, iodata}`) and HTML5-tolerant `parse/3` with tag/attr/URL sanitization |
+| **Markdown** | `Markdown`, `Markdown.Parser`, `BlockParser`, `InlineParser`, `Serializer`, `SchemaMap` | Zero-dependency CommonMark parser and serializer auto-mapping Basic, List, Tiptap, and custom schemas |
+| **Text & Extract** | `Text`, `Extract` | Plain text (`to_text/2`, `text_between/3-5`), stats (`word_count`, `char_count`, `reading_time`, `stats`), and structured extraction (`headings`, `toc` flat/nested, `links`, `mentions`, `marks`, `nodes_by_type`) |
+| **Tables** | `Tables`, `Tables.Schema`, `TableMap`, `Util`, `FixTables`, `RowCol`, `Cells` | Server-side `prosemirror-tables` port: schema helpers, `create_table`, `TableMap`, `fix_tables`, row/col ops, merge/split, `set_cell_attr`, header toggles |
+| **Search** | `Search`, `Search.Query`, `Search.Result` | Server-side `prosemirror-search` port: literal & ReDoS-bounded regex search across mark boundaries, mark-preserving replace with capture interpolation, `map_results/2-3` |
+| **Changeset & AI** | `Changeset`, `Change`, `Span`, `Changeset.Diff`, `StreamCursor` | `prosemirror-changeset` author attribution + `StreamCursor` for streaming LLM insertions across concurrent edits |
+| **Migration** | `Migration` | Composable JSON upcaster combinators (`rename_node`, `rename_mark`, `remove_node`, `remove_mark`, `set_default_attr`, `transform_attr`, `walk_nodes`, `walk_marks`, `pipeline`) + schema decode/validate via `migrate/3` |
+| **Ecto** *(optional)* | `Ecto.Type`, `Ecto.Validators`, `Ecto.Validation` | `Ecto.ParameterizedType` (`:pm_schema`, size/depth/node/mark/empty checks) and `Ecto.Changeset` validators (`validate_document`, `validate_not_empty`, `validate_max_bytes`, `validate_max_depth`, `validate_allowed_nodes`, `validate_allowed_marks`) |
+| **Telemetry** *(optional)* | `Telemetry` | Zero-overhead `:telemetry` spans & events across `Transform`, `Authority`, and `Authority.Server` |
 
 ## File Layout
 
 ```
 lib/
-├── prosemirror_ex.ex             # Top-level library @moduledoc
+├── prosemirror_ex.ex                   # Top-level library @moduledoc
 └── prosemirror_ex/
-    ├── authority.ex              # Pure functional collaborative authority
+    ├── authority.ex                    # Pure functional collaborative authority
     ├── authority/
-    │   └── server.ex             # GenServer + JSON boundary + subscriptions
-    ├── model.ex                  # Model namespace @moduledoc
-    ├── model/                    # Document model (prosemirror-model port)
-    │   ├── compare_deep.ex       # Deep equality util
-    │   ├── content_match.ex      # DFA content expression engine
-    │   ├── diff.ex               # Fragment diffing
-    │   ├── fragment.ex           # Fragment (child collection)
-    │   ├── mark.ex               # Mark struct + set operations
-    │   ├── mark_type.ex          # MarkType + create/exclude
-    │   ├── node.ex               # Node struct + operations
-    │   ├── node_range.ex         # Block range
-    │   ├── node_type.ex          # NodeType + create/validate
-    │   ├── protocols.ex          # Inspect, String.Chars, Jason.Encoder
-    │   ├── range_error.ex        # RangeError exception
-    │   ├── replace.ex            # Replace algorithm
-    │   ├── replace_error.ex      # ReplaceError exception
-    │   ├── resolved_pos.ex       # Position resolution
-    │   ├── schema.ex             # Schema construction + factories
-    │   ├── slice.ex              # Document slices
-    │   └── utf16.ex              # UTF-16 code-unit helpers
-    ├── schema.ex                 # Schema namespace @moduledoc
-    ├── schema/                   # Convenience schema builders
-    │   ├── basic.ex              # Basic prose node/mark specs + schema/0
-    │   └── list.ex               # add_list_nodes/2-3
-    └── transform/                # Document transforms (prosemirror-transform port)
-        ├── attr_step.ex          # AttrStep, DocAttrStep
-        ├── map_result.ex         # MapResult struct
-        ├── mappable.ex           # Mappable protocol
-        ├── mapping.ex            # Mapping (chained maps + mirror)
-        ├── mark.ex               # addMark, removeMark, clearIncompatible
-        ├── mark_step.ex          # AddMarkStep, RemoveMarkStep, AddNodeMarkStep, RemoveNodeMarkStep
-        ├── replace.ex            # Fitter algorithm + replaceRange/deleteRange
-        ├── replace_step.ex       # ReplaceStep + ReplaceAroundStep
-        ├── step.ex               # Step behaviour, dispatch helpers & custom JSON registry
-        ├── step_map.ex           # StepMap (position triples)
-        ├── step_registry.ex      # Backwards-compatible no-op shim
-        ├── step_result.ex        # StepResult struct
-        ├── structure.ex          # lift, wrap, split, join, setBlockType, etc.
-        ├── transform.ex          # Transform struct + all convenience methods
-        └── transform_error.ex    # TransformError exception
+    │   ├── broadcaster.ex              # Broadcaster behaviour
+    │   ├── broadcaster/
+    │   │   ├── phoenix_pubsub.ex       # Optional Phoenix.PubSub broadcaster
+    │   │   └── process.ex              # Local process subscriber broadcaster
+    │   ├── server.ex                   # Production GenServer authority
+    │   └── store.ex                    # Persistence/hydration behaviour
+    ├── builder.ex                      # Schema-agnostic document builder DSL
+    ├── changeset.ex                    # prosemirror-changeset port
+    ├── changeset/
+    │   ├── change.ex                   # Change struct & merge logic
+    │   ├── diff.ex                     # Token diffing for changesets
+    │   ├── span.ex                     # Attributed Span struct
+    │   └── stream_cursor.ex            # Streaming AI/LLM insertion cursor
+    ├── ecto/                           # Optional Ecto integration (guarded by Code.ensure_loaded?)
+    │   ├── type.ex                     # Ecto.ParameterizedType
+    │   ├── validation.ex               # Shared size/depth/allowlist validation
+    │   └── validators.ex               # Ecto.Changeset validators
+    ├── extract.ex                      # Headings, TOC, links, mentions, nodes/marks extraction
+    ├── html.ex                         # Public HTML/HEEx facade
+    ├── html/
+    │   ├── parser.ex                   # Zero-dep HTML5-tolerant parser
+    │   ├── sanitizer.ex                # Tag/attr/URL XSS sanitizer
+    │   └── serializer.ex               # HTML & {:safe, iodata} HEEx serializer
+    ├── markdown.ex                     # Public CommonMark facade
+    ├── markdown/
+    │   ├── block_parser.ex             # CommonMark block parser
+    │   ├── inline_parser.ex            # CommonMark inline parser
+    │   ├── parser.ex                   # Document assembly from AST
+    │   ├── schema_map.ex               # Role mapping across Basic/List/Tiptap/custom
+    │   └── serializer.ex               # CommonMark serializer
+    ├── migration.ex                    # JSON document upcasters & migrate/3
+    ├── model.ex                        # Model namespace @moduledoc
+    ├── model/                          # prosemirror-model port (17 modules)
+    │   ├── compare_deep.ex
+    │   ├── content_match.ex
+    │   ├── diff.ex
+    │   ├── fragment.ex
+    │   ├── mark.ex
+    │   ├── mark_type.ex
+    │   ├── node.ex
+    │   ├── node_range.ex
+    │   ├── node_type.ex
+    │   ├── protocols.ex                # Inspect, String.Chars, Jason.Encoder
+    │   ├── range_error.ex
+    │   ├── replace.ex
+    │   ├── replace_error.ex
+    │   ├── resolved_pos.ex
+    │   ├── schema.ex
+    │   ├── slice.ex
+    │   └── utf16.ex
+    ├── schema.ex                       # Schema namespace @moduledoc
+    ├── schema/
+    │   ├── basic.ex                    # Basic prose schema + DOM rules
+    │   ├── list.ex                     # List schema + server-side list transforms
+    │   ├── ordered_map.ex              # Persistent ordered map
+    │   └── tiptap.ex                   # Tiptap StarterKit v2 preset + DOM rules
+    ├── search.ex                       # Public Search & Replace facade
+    ├── search/
+    │   ├── query.ex                    # Literal & ReDoS-bounded regex engine
+    │   └── result.ex                   # Search match Result struct
+    ├── tables.ex                       # Public Tables facade
+    ├── tables/
+    │   ├── cells.ex                    # Merge/split/attrs/header cell ops
+    │   ├── fix_tables.ex               # Table grid normalization & repair
+    │   ├── row_col.ex                  # Row & column add/delete ops
+    │   ├── schema.ex                   # Table node specs & DOM rules
+    │   ├── table_map.ex                # TableMap grid & Rect
+    │   └── util.ex                     # Cell selection & table lookup helpers
+    ├── telemetry.ex                    # Optional :telemetry instrumentation
+    ├── testing.ex                      # Public structural test assertions
+    ├── text.ex                         # Plain text extraction & stats
+    ├── transform.ex                    # Transform namespace @moduledoc
+    └── transform/                      # prosemirror-transform port (16 modules)
+        ├── attr_step.ex                # AttrStep, DocAttrStep
+        ├── diff.ex                     # Minimal invertible document diff
+        ├── map_result.ex
+        ├── mappable.ex
+        ├── mapping.ex
+        ├── mark.ex
+        ├── mark_step.ex
+        ├── replace.ex
+        ├── replace_step.ex
+        ├── step.ex
+        ├── step_map.ex
+        ├── step_registry.ex
+        ├── step_result.ex
+        ├── structure.ex
+        ├── transform.ex
+        └── transform_error.ex
+
+guides/                                 # ExDoc user guides (included in Hex package)
+├── getting_started.md
+├── collaborative_editing.md            # Includes OT vs. CRDT / Yjs positioning
+├── content_pipelines_and_ai.md
+├── phoenix_and_ecto.md
+└── custom_schemas_and_migrations.md
+
+bench/
+└── prosemirror_bench.exs               # Benchee scaling & large-doc benchmark suite
+
+examples/
+├── schema_demo.exs                     # Standalone interactive schema demo
+└── collab_demo/                        # Phoenix + Tiptap real-time collab demo app
+
+test/                                   # Unit, property, fixture & JS conformance tests
+├── conformance/                        # Cross-language Node.js ProseMirror oracle suite
+├── fixtures/                           # Wire-format ProseMirror JSON fixtures
+├── support/test_helpers.ex             # Internal test schema & tagged builders
+└── prosemirror_ex/                     # Mirror of lib/ module tests
+
+e2e_test/                               # Tiered E2E & regression test suite (Tiers 1–4)
+docs/superpowers/                       # Design specs & implementation plans
 ```
 
 ## Key Concepts
 
-### Position Model
-ProseMirror uses a flat integer position scheme. Non-leaf nodes contribute an opening and closing token (each = 1 position). Text nodes are counted in UTF-16 code units (via `ProsemirrorEx.Model.Utf16`) to match JavaScript string indexing. Position 0 is before the first child of the root.
+- **Position Model**: Flat integer positions. Non-leaf nodes contribute an opening and closing token (each = 1). Text offsets use **UTF-16 code units** (`ProsemirrorEx.Model.Utf16`) to match JS string indexing. Position `0` is before the first child of the root.
+- **Content Expressions**: Node specs use expressions like `"paragraph+"`, `"inline*"`, `"heading block*"`, compiled to an immutable DFA via `ContentMatch.parse/2`.
+- **Steps & Transforms**: All mutations go through `Step` structs — invertible (undo), mappable (collab), and JSON-serializable. `Transform` accumulates steps and maintains a `Mapping`.
+- **Wire Format**: Byte-for-byte compatible with JS ProseMirror. Documents serialize via `Node.to_json/1` / `Node.from_json/2` (or safe non-raising `Node.decode/2` + `Node.validate/1`). Steps serialize via `Step.to_json/1` / `Step.from_json/2` with `"stepType"`.
+- **Optional Dependencies**: Ecto (`ProsemirrorEx.Ecto.*`), Phoenix.PubSub (`Authority.Broadcaster.PhoenixPubSub`), and Telemetry (`ProsemirrorEx.Telemetry`) compile cleanly when absent.
 
-### Content Expressions
-Schema node specs use content expressions like `"paragraph+"`, `"inline*"`, `"heading block*"`. These compile to a DFA via `ContentMatch.parse/2`. The DFA validates whether a sequence of child node types is valid.
-
-### Steps and Transforms
-All document mutations happen through `Step` structs. Each step is invertible (for undo), mappable (for collaborative editing), and serializable (for persistence/networking). The `Transform` struct accumulates steps and maintains a `Mapping` for position tracking.
-
-### Wire Format
-JSON serialization is byte-for-byte compatible with the JS ProseMirror libraries. Documents serialize via `Node.to_json/1` / `Node.from_json/2`. Steps serialize via `Step.to_json/1` / `Step.from_json/2` with a `"stepType"` discriminator field.
-
-## Testing
+## Testing, Docs & Benchmarks
 
 ```bash
-mix test                                # Run all 1354 tests (24 properties, 1330 unit tests)
+mix test                                # Unit + property suite (~1,756 tests; 39 properties; +17 :conformance when Node deps installed)
+mix test e2e_test/                      # Tiered E2E suite (189 tests across Tiers 1–4)
 mix test test/prosemirror_ex/model/     # Model tests
-mix test test/prosemirror_ex/transform/ # Transform tests
-mix test test/prosemirror_ex/authority* # Authority & Authority.Server tests
-mix test test/prosemirror_ex/schema/    # Schema convenience builder tests
+mix test test/prosemirror_ex/transform/ # Transform & Diff tests
+mix test test/prosemirror_ex/authority* # Authority, Server, Broadcaster & Store tests
+mix test test/prosemirror_ex/schema/    # Basic, List, Tiptap, OrderedMap & DOM rules tests
+
+# Cross-language JS ProseMirror conformance suite
+npm --prefix test/conformance ci && mix test --only conformance
+
+# Phoenix + Tiptap collaborative demo (20 tests)
+cd examples/collab_demo && mix test
+
+# Quality gates & docs
+mix format --check-formatted
+mix compile --warnings-as-errors
+MIX_ENV=dev mix docs --warnings-as-errors
+mix credo --strict
+mix dialyzer
+
+# Benchee scaling & large-document benchmarks
+mix run bench/prosemirror_bench.exs
 ```
 
-### Test Helpers
-`test/support/test_helpers.ex` provides:
-- `test_schema/0` — standard schema matching JS prosemirror-test-builder
-- Builders: `doc/1`, `p/1`, `blockquote/1`, `h1/1`, `h2/1`, `h3/1`, `pre/1`, `ul/1`, `ol/1`, `li/1`, `hr/0`, `br/0`, `img/0`
-- Mark builders: `em/1`, `strong/1`, `code_mark/1`, `a/1`
-- Tag system: `"<a>"` / `"<b>"` markers in strings track positions. Builders return `{node, tags}` tuples.
-- `eq/2` — structural node equality
-
-### JSON Fixtures
-`test/fixtures/*.json` — real ProseMirror document JSON for round-trip testing.
-
-## Design Specs & Plans
-
-Design specs and implementation plans are in `docs/superpowers/specs/` and `docs/superpowers/plans/`.
+### Test Helpers & Fixtures
+- `ProsemirrorEx.Testing` (public) and `test/support/test_helpers.ex` (internal) provide schema builders, `"<a>"` / `"<b>"` tag tracking, and structural equality/transform assertions. Note: when importing `ProsemirrorEx.Testing`, use `import Kernel, except: [node: 1]` if calling `node/1` unqualified.
+- `test/fixtures/*.json` — real ProseMirror document JSON fixtures for wire round-trip testing.
 
 ## Common Tasks
 
-### Create a document and apply transforms
+### Build a document and apply transforms
 ```elixir
-alias ProsemirrorEx.Schema.{Basic, List}
+alias ProsemirrorEx.Builder
 alias ProsemirrorEx.Model.Schema
+alias ProsemirrorEx.Schema.Tiptap
 alias ProsemirrorEx.Transform.Transform
 
-schema = Schema.new(%{
-  "nodes" => Basic.nodes() |> List.add_list_nodes("paragraph block*", "block"),
-  "marks" => Basic.marks()
-})
-doc = Schema.node(schema, "doc", nil, [Schema.node(schema, "paragraph", nil, [Schema.text(schema, "hello")])])
+schema = Tiptap.schema()
 
-tr = Transform.new(doc)
-     |> Transform.insert(1, Schema.text(schema, "world"))
-     |> Transform.add_mark(1, 6, Schema.mark(schema, "em"))
+{doc, tags} =
+  Builder.node(schema, "doc", [
+    Builder.node(schema, "paragraph", ["Hello <a>world<b>"])
+  ])
+
+tr =
+  Transform.new(doc)
+  |> Transform.insert(tags["b"], Schema.text(schema, "!"))
+  |> Transform.add_mark(tags["a"], tags["b"], Schema.mark(schema, "bold"))
 
 new_doc = tr.doc
 ```
 
-### Deserialize a document from JSON
+### Safely decode & validate untrusted JSON
 ```elixir
-json = Jason.decode!(json_string)
-doc = ProsemirrorEx.Model.Node.from_json(schema, json)
+with {:ok, json} <- Jason.decode(json_string),
+     {:ok, doc} <- ProsemirrorEx.Model.Node.decode(schema, json),
+     {:ok, valid_doc} <- ProsemirrorEx.Model.Node.validate(doc) do
+  {:ok, valid_doc}
+end
 ```
 
-### Apply steps from JSON (collaborative editing)
+### Convert between HTML/HEEx, Markdown, and plain text
+```elixir
+html = ProsemirrorEx.HTML.to_html(doc)
+{:safe, heex} = ProsemirrorEx.HTML.to_heex(doc)
+{:ok, parsed_html_doc} = ProsemirrorEx.HTML.parse(schema, html)
+md = ProsemirrorEx.Markdown.serialize(doc, schema)
+{:ok, parsed_md_doc} = ProsemirrorEx.Markdown.parse(schema, md)
+plain = ProsemirrorEx.Text.to_text(doc)
+```
+
+### Apply steps from JSON / map positions
 ```elixir
 step = ProsemirrorEx.Transform.Step.from_json(schema, step_json)
 result = ProsemirrorEx.Transform.Step.apply(step, doc)
 if result.doc, do: result.doc, else: raise result.failed
+
+new_pos = ProsemirrorEx.Transform.Mapping.map(tr.mapping, old_pos)
 ```
-
-### Map positions through changes
-```elixir
-mapping = tr.mapping
-new_pos = ProsemirrorEx.Transform.Mapping.map(mapping, old_pos)
-```
-
-## Authority (`ProsemirrorEx.Authority`)
-
-Collaborative editing central authority (server-side counterpart to `prosemirror-collab` clients).
-
-| Module | Purpose |
-|--------|---------|
-| `Authority` | Pure functional core: version, receive_steps, steps_since, first_version, optional `max_history` and initial `:version` |
-| `Authority.Server` | GenServer + JSON boundary (JSON `:doc`/`:doc_json` init, pre-deserialization validation) + `subscribe` (`onNewSteps` equivalent) |
-
-**Suite note:** An authority only needs `prosemirror-model` + `prosemirror-transform` (ported). Packages like `prosemirror-state`, `prosemirror-view`, `prosemirror-collab`, commands/keymap/history are client-side and intentionally not ported.
 
 ## Design Decisions
 
-- **TextNode as Node with non-nil `:text`** — no separate struct, pattern match on `:text` field
-- **ContentMatch uses pure immutable maps** — DFA states are stored in an immutable `:states` map by state ID (no ETS tables)
-- **Step dispatch & custom registry** — `Step.from_json/2` pattern-matches all 8 built-in `stepType` strings directly; custom step types register via `Step.json_id/2` (serialized via `:global.trans` into `:persistent_term`)
-- **Transform extensibility** — functions pattern match on map keys (`%{doc: _, steps: _, ...}`) not `%Transform{}`, so `Transaction` can extend it
-- **Mappable as protocol** — both StepMap and Mapping implement it; third-party types can too
-- **Authority history trim** — `max_history` mirrors the official collab demo; trimmed versions return `:history_unavailable`
+- **TextNode as Node with non-nil `:text`** — no separate struct; pattern match on `:text`
+- **Pure immutable `ContentMatch` DFA** — DFA states live in an immutable `:states` map by state ID (no ETS tables)
+- **Compact Schema ETF payloads** — `Schema.Basic`, `Schema.List`, `Schema.Tiptap`, and `Tables` keep `toDOM`/`parseDOM` rules separate via `to_dom/0`, `parse_dom/0`, `dom_nodes/0`, `dom_marks/0` (auto-resolved by `ProsemirrorEx.HTML`), with opt-in `dom: true`
+- **Direct Step dispatch & custom registry** — `Step.from_json/2` pattern-matches all 8 built-in `stepType` strings; custom steps register via `Step.json_id/2` (`:global.trans` + `:persistent_term`)
+- **Transform extensibility** — functions pattern-match on map keys (`%{doc: _, steps: _, ...}`), not `%Transform{}`, so custom transaction structs can extend it
+- **Mappable protocol** — `StepMap` and `Mapping` implement `ProsemirrorEx.Transform.Mappable`
+- **Linear-time accumulation** — `Transform` and `Mapping` accumulate in O(1) per step; `Authority` uses an `:queue` with bounded `max_history` (trimmed versions return `:history_unavailable`) and bounded FIFO idempotency keys
+- **Zero-dependency HTML/Markdown & ReDoS-safe Search** — custom HTML5-tolerant parser/sanitizer and CommonMark parser/serializer with no external parser deps; regex search runs with bounded execution guards

@@ -513,25 +513,40 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
       warmup = 500
       n_small = 2_500
       n_large = 20_000
+      # 8x input scale -> ~8x for O(N) vs ~64x for O(N^2).
+      # Median-of-3 with a 28x ceiling absorbs shared CI CPU/GC jitter while still catching O(N^2).
+      max_ratio = 28.0
+
+      median_tc = fn fun ->
+        samples =
+          for _ <- 1..3 do
+            :erlang.garbage_collect()
+            :timer.tc(fun)
+          end
+
+        {_us, result} = hd(samples)
+        median_us = samples |> Enum.map(&elem(&1, 0)) |> Enum.sort() |> Enum.at(1)
+        {median_us, result}
+      end
 
       _ = run_transform.(warmup)
       _ = run_mapping.(warmup)
       _ = run_authority.(warmup)
 
-      {tr_small_us, _} = :timer.tc(fn -> run_transform.(n_small) end)
-      {tr_large_us, tr_large} = :timer.tc(fn -> run_transform.(n_large) end)
+      {tr_small_us, _} = median_tc.(fn -> run_transform.(n_small) end)
+      {tr_large_us, tr_large} = median_tc.(fn -> run_transform.(n_large) end)
 
-      assert tr_large_us / max(tr_small_us, 5_000) < 20.0
+      assert tr_large_us / max(tr_small_us, 5_000) < max_ratio
       assert Node.eq(Transform.before(tr_large), doc)
       assert Node.text_content(tr_large.doc) == "xbcde"
       assert tr_large.mapping.to == n_large
       assert Mapping.map(tr_large.mapping, 4, 1) == 4
       assert Mapping.map(tr_large.mapping, 1, -1) == 1
 
-      {map_small_us, _} = :timer.tc(fn -> run_mapping.(n_small) end)
-      {map_large_us, map_large} = :timer.tc(fn -> run_mapping.(n_large) end)
+      {map_small_us, _} = median_tc.(fn -> run_mapping.(n_small) end)
+      {map_large_us, map_large} = median_tc.(fn -> run_mapping.(n_large) end)
 
-      assert map_large_us / max(map_small_us, 5_000) < 20.0
+      assert map_large_us / max(map_small_us, 5_000) < max_ratio
       assert map_large.to == n_large
       assert Mapping.get_mirror(map_large, 0) == 1
       assert Mapping.get_mirror(map_large, n_large - 1) == n_large - 2
@@ -539,10 +554,10 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
       assert Mapping.map(map_large, 2, -1) == 2
       assert Mapping.map(map_large, 5, 1) == 5
 
-      {auth_small_us, _} = :timer.tc(fn -> run_authority.(n_small) end)
-      {auth_large_us, auth_large} = :timer.tc(fn -> run_authority.(n_large) end)
+      {auth_small_us, _} = median_tc.(fn -> run_authority.(n_small) end)
+      {auth_large_us, auth_large} = median_tc.(fn -> run_authority.(n_large) end)
 
-      assert auth_large_us / max(auth_small_us, 5_000) < 20.0
+      assert auth_large_us / max(auth_small_us, 5_000) < max_ratio
       assert Authority.version(auth_large) == n_large
       assert {:ok, steps, ids} = Authority.steps_since(auth_large, 0)
       assert length(steps) == n_large
@@ -1072,10 +1087,17 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
 
       doc = NodeType.create_and_fill(schema.top_node_type)
 
-      Process.flag(:trap_exit, true)
+      parent = self()
 
-      assert {:error, err_reason} =
-               Server.start_link(schema: schema, doc: doc, doc_json: Node.to_json(doc))
+      {_pid, ref} =
+        spawn_monitor(fn ->
+          Process.flag(:trap_exit, true)
+          result = Server.start_link(schema: schema, doc: doc, doc_json: Node.to_json(doc))
+          send(parent, {:start_link_result, result})
+        end)
+
+      assert_receive {:start_link_result, {:error, err_reason}}, 5_000
+      assert_receive {:DOWN, ^ref, :process, _, :normal}, 5_000
 
       assert match?({:invalid_option, _}, err_reason) or match?({%ArgumentError{}, _}, err_reason)
 
