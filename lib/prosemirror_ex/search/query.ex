@@ -9,6 +9,14 @@ defmodule ProsemirrorEx.Search.Query do
   @default_match_limit 1_000_000
   @default_match_limit_recursion 10_000
 
+  # Explicit Unicode word-character class used for `:whole_word` boundaries.
+  # PCRE1 (OTP 25-27) excludes combining marks (`\p{M}`) and non-ASCII connector
+  # punctuation (`\p{Pc}`) from `\w` even under `[:unicode, :ucp]`, and PCRE2
+  # (OTP 28+) omits `\p{Mc}`, `\p{Me}`, and ZWJ (`\x{200D}`). Using an explicit
+  # single character class ensures identical fixed-length lookbehind/lookahead
+  # semantics across PCRE1 and PCRE2.
+  @word_char_class "[\\p{L}\\p{N}\\p{M}\\p{Pc}\\x{200D}]"
+
   defstruct [
     :search,
     :regexp,
@@ -45,7 +53,9 @@ defmodule ProsemirrorEx.Search.Query do
     the regex `:caseless` flag unless explicitly overridden.
   - `:regexp` — defaults to `false` for strings and `true` for `%Regex{}`.
   - `:whole_word` — defaults to `false`. When `true`, wraps the pattern with
-    Unicode-aware `(?<!\\w)(?:...)(?!\\w)` boundaries.
+    explicit Unicode word-character lookaround boundaries
+    (`(?<![\\p{L}\\p{N}\\p{M}\\p{Pc}\\x{200D}])(?:...)(?![\\p{L}\\p{N}\\p{M}\\p{Pc}\\x{200D}])`)
+    so behavior is identical across OTP 25–29 (PCRE1 and PCRE2).
   - `:literal` — defaults to `false`. When `true`, disables `$&`/`$0`/`$1`/`$$`
     expansion in regex replacements.
   - `:match_limit` — PCRE backtrack limit (default `1_000_000`).
@@ -314,8 +324,14 @@ defmodule ProsemirrorEx.Search.Query do
   end
 
   defp wrap_whole_word(pattern, false, _extended?), do: pattern
-  defp wrap_whole_word(pattern, true, true), do: "(?<!\\w)(?:" <> pattern <> "\n)(?!\\w)"
-  defp wrap_whole_word(pattern, true, false), do: "(?<!\\w)(?:" <> pattern <> ")(?!\\w)"
+
+  defp wrap_whole_word(pattern, true, true) do
+    "(?<!#{@word_char_class})(?:" <> pattern <> "\n)(?!#{@word_char_class})"
+  end
+
+  defp wrap_whole_word(pattern, true, false) do
+    "(?<!#{@word_char_class})(?:" <> pattern <> ")(?!#{@word_char_class})"
+  end
 
   # Left-to-right PCRE scanner tracking top-level extended mode at the end of
   # `pattern` and detecting any unescaped `\C` byte-match escape outside

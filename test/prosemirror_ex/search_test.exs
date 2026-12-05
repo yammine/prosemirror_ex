@@ -118,6 +118,179 @@ defmodule ProsemirrorEx.SearchTest do
       comb_doc = Schema.node(schema, "doc", nil, [p(schema, "cafe\u0301")])
       assert Search.find(comb_doc, "cafe", whole_word: true) == []
     end
+
+    test "whole_word handles combining marks (Mn, Mc, Me) at start and end for literal and regex queries" do
+      schema = base_schema()
+
+      # Nonspacing combining mark (Mn) at end of match
+      comb_end = Schema.node(schema, "doc", nil, [p(schema, "cafe\u0301 cafe\u0301s cafe")])
+
+      assert [%Result{from: 14, to: 18, text: "cafe"}] =
+               Search.find(comb_end, "cafe", whole_word: true)
+
+      assert [%Result{from: 14, to: 18, text: "cafe"}] =
+               Search.find(comb_end, ~r/cafe/, whole_word: true)
+
+      assert [%Result{from: 14, to: 18, text: "cafe"}] =
+               Search.find(comb_end, "cafe", regexp: true, whole_word: true)
+
+      assert [%Result{from: 1, to: 6, text: "cafe\u0301"}] =
+               Search.find(comb_end, "cafe\u0301", whole_word: true)
+
+      assert [%Result{from: 1, to: 6, text: "cafe\u0301"}] =
+               Search.find(comb_end, ~r/cafe\p{M}/u, whole_word: true)
+
+      # Nonspacing combining mark (Mn) at start of match
+      comb_start = Schema.node(schema, "doc", nil, [p(schema, "a\u0301foo foo e\u0301")])
+
+      assert [%Result{from: 7, to: 10, text: "foo"}] =
+               Search.find(comb_start, "foo", whole_word: true)
+
+      assert [%Result{from: 7, to: 10, text: "foo"}] =
+               Search.find(comb_start, ~r/foo/, whole_word: true)
+
+      assert Search.find(comb_start, "\u0301", whole_word: true) == []
+      assert Search.find(comb_start, ~r/\x{0301}/u, whole_word: true) == []
+
+      # Spacing combining mark (Mc) — Devanagari क + ा (U+0915 + U+093E)
+      devanagari = Schema.node(schema, "doc", nil, [p(schema, "\u0915\u093E \u0915")])
+
+      assert [%Result{from: 4, to: 5, text: "\u0915"}] =
+               Search.find(devanagari, "\u0915", whole_word: true)
+
+      assert [%Result{from: 4, to: 5, text: "\u0915"}] =
+               Search.find(devanagari, ~r/\x{0915}/u, whole_word: true)
+
+      assert [%Result{from: 1, to: 3, text: "\u0915\u093E"}] =
+               Search.find(devanagari, "\u0915\u093E", whole_word: true)
+
+      # Enclosing combining mark (Me) & Variation Selector-16 (Mn)
+      keycap_doc = Schema.node(schema, "doc", nil, [p(schema, "1\u20E3 1\uFE0F\u20E3 1")])
+
+      assert [%Result{from: 8, to: 9, text: "1"}] =
+               Search.find(keycap_doc, "1", whole_word: true)
+
+      assert [%Result{from: 8, to: 9, text: "1"}] =
+               Search.find(keycap_doc, ~r/1/, whole_word: true)
+
+      vs16_doc = Schema.node(schema, "doc", nil, [p(schema, "\u2764\uFE0F \u2764")])
+
+      assert [%Result{from: 4, to: 5, text: "\u2764"}] =
+               Search.find(vs16_doc, "\u2764", whole_word: true)
+
+      assert [%Result{from: 1, to: 3, text: "\u2764\uFE0F"}] =
+               Search.find(vs16_doc, "\u2764\uFE0F", whole_word: true)
+    end
+
+    test "whole_word handles combining marks across inline mark boundaries" do
+      schema = base_schema()
+      em = Schema.mark(schema, "em")
+      strong = Schema.mark(schema, "strong")
+
+      # Combining mark in a separate marked text node still blocks bare base match
+      split_comb =
+        Schema.node(schema, "doc", nil, [
+          p(schema, [
+            Schema.text(schema, "cafe"),
+            Schema.text(schema, "\u0301", [em]),
+            Schema.text(schema, " "),
+            Schema.text(schema, "cafe", [strong])
+          ])
+        ])
+
+      assert [%Result{from: 7, to: 11, text: "cafe"}] =
+               Search.find(split_comb, "cafe", whole_word: true)
+
+      assert [%Result{from: 1, to: 6, text: "cafe\u0301"}] =
+               Search.find(split_comb, "cafe\u0301", whole_word: true)
+
+      # Adjacent letters across mark boundary are still one word
+      joined =
+        Schema.node(schema, "doc", nil, [
+          p(schema, [
+            Schema.text(schema, "foo"),
+            Schema.text(schema, "bar", [em])
+          ])
+        ])
+
+      assert Search.find(joined, "foo", whole_word: true) == []
+      assert Search.find(joined, "bar", whole_word: true) == []
+
+      assert [%Result{from: 1, to: 7, text: "foobar"}] =
+               Search.find(joined, "foobar", whole_word: true)
+    end
+
+    test "whole_word handles digits, underscores, connector punctuation, Unicode scripts, emoji, and ZWJ" do
+      schema = base_schema()
+
+      # Digits, ASCII underscore, and Unicode connector punctuation (\p{Pc})
+      ident_doc =
+        Schema.node(schema, "doc", nil, [
+          p(schema, "foo_bar _foo foo_ foo1 1foo foo\u203Fbar foo\uFF3Fbar foo")
+        ])
+
+      assert [%Result{text: "foo"}] = Search.find(ident_doc, "foo", whole_word: true)
+      assert [%Result{text: "foo"}] = Search.find(ident_doc, ~r/foo/, whole_word: true)
+
+      # Unicode scripts (Greek, Cyrillic, CJK, Arabic harakat, Hebrew niqqud)
+      scripts_doc =
+        Schema.node(schema, "doc", nil, [
+          p(
+            schema,
+            "αλφα αλφαβ привет приветик 日本語 日本語テスト ك\u062A\u064E\u0628\u064E ש\u05B8\u05C1לו\u05B9ם"
+          )
+        ])
+
+      assert [%Result{text: "αλφα"}] = Search.find(scripts_doc, "αλφα", whole_word: true)
+      assert [%Result{text: "привет"}] = Search.find(scripts_doc, "привет", whole_word: true)
+      assert [%Result{text: "日本語"}] = Search.find(scripts_doc, "日本語", whole_word: true)
+      assert Search.find(scripts_doc, "كت", whole_word: true) == []
+      assert Search.find(scripts_doc, "ש", whole_word: true) == []
+
+      # Astral emoji adjacent to words preserves exact UTF-16 offsets
+      emoji_doc = Schema.node(schema, "doc", nil, [p(schema, "😀foo😀")])
+
+      assert [%Result{from: 3, to: 6, text: "foo"}] =
+               Search.find(emoji_doc, "foo", whole_word: true)
+
+      # ZWJ sequences: full emoji matches, components do not split ZWJ, adjacent words still match
+      family = "👨‍👩‍👧‍👦"
+      zwj_doc = Schema.node(schema, "doc", nil, [p(schema, "hello #{family} world 👨")])
+
+      assert [%Result{text: ^family}] = Search.find(zwj_doc, family, whole_word: true)
+      assert [%Result{from: 25, to: 27, text: "👨"}] = Search.find(zwj_doc, "👨", whole_word: true)
+      assert Search.find(zwj_doc, "👩", whole_word: true) == []
+      assert Search.find(zwj_doc, "👦", whole_word: true) == []
+
+      adj_zwj_doc = Schema.node(schema, "doc", nil, [p(schema, "foo#{family}bar foo\u200Dbar")])
+
+      assert [%Result{from: 1, to: 4, text: "foo"}] =
+               Search.find(adj_zwj_doc, "foo", whole_word: true)
+
+      assert [%Result{from: 15, to: 18, text: "bar"}] =
+               Search.find(adj_zwj_doc, "bar", whole_word: true)
+    end
+
+    test "whole_word preserves regex backtracking and overlapping literal restarts" do
+      schema = base_schema()
+
+      # Alternation backtracking & lazy quantifiers
+      bt_doc = Schema.node(schema, "doc", nil, [p(schema, "foo foobar")])
+
+      assert [%Result{from: 1, to: 4, text: "foo"}] =
+               Search.find(bt_doc, ~r/fo|foo/, whole_word: true)
+
+      assert [
+               %Result{from: 1, to: 4, text: "foo"},
+               %Result{from: 5, to: 11, text: "foobar"}
+             ] = Search.find(bt_doc, ~r/f\w+?/, whole_word: true)
+
+      # Overlapping literal where first candidate fails left boundary
+      overlap_doc = Schema.node(schema, "doc", nil, [p(schema, "ba a a")])
+
+      assert [%Result{from: 4, to: 7, text: "a a"}] =
+               Search.find(overlap_doc, "a a", whole_word: true)
+    end
   end
 
   describe "block boundaries, inline leaves, and root textblock" do
