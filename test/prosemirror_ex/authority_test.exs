@@ -1,5 +1,6 @@
 defmodule ProsemirrorEx.AuthorityTest do
   use ExUnit.Case, async: true
+  use ExUnitProperties
 
   import ProsemirrorEx.TestHelpers
 
@@ -562,6 +563,258 @@ defmodule ProsemirrorEx.AuthorityTest do
       {:ok, [r1, r2]} = Authority.rebase_steps(auth_b1, 0, [c_step1, c_step2])
       {:ok, auth_b2} = Authority.receive_steps(auth_b1, "cli", 1, [r1, r2])
       assert Node.text_content(Authority.doc(auth_b2)) == "XXhello!?"
+    end
+  end
+
+  describe "retry idempotency (R5.5)" do
+    test "deduplicates identical single- and multi-step retries after version advancement" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      auth0 = Authority.new(schema, doc_node)
+
+      s1 = make_insert_step(schema, " world", 6)
+      s2 = make_insert_step(schema, "!", 12)
+      s3 = make_insert_step(schema, "?", 13)
+
+      assert {:ok, auth1} =
+               Authority.receive_steps(auth0, "c1", 0, [s1, s2], idempotency_key: "req-1")
+
+      assert Authority.version(auth1) == 2
+
+      assert {:ok, auth2} =
+               Authority.receive_steps(auth1, "c2", 2, [s3], idempotency_key: "req-2")
+
+      assert Authority.version(auth2) == 3
+
+      # Retrying req-1 at stale version 0 returns auth2 unchanged
+      assert {:ok, ^auth2} =
+               Authority.receive_steps(auth2, "c1", 0, [s1, s2], idempotency_key: "req-1")
+
+      assert Authority.version(auth2) == 3
+      assert {:ok, [^s1, ^s2, ^s3], ["c1", "c1", "c2"]} = Authority.steps_since(auth2, 0)
+      assert Node.text_content(Authority.doc(auth2)) == "hello world!?"
+    end
+
+    test "returns :idempotency_conflict on different client_id, base_version, or payload" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      auth0 = Authority.new(schema, doc_node)
+
+      s1 = make_insert_step(schema, "!", 6)
+      s_diff = make_insert_step(schema, "?", 6)
+
+      {:ok, auth1} = Authority.receive_steps(auth0, "c1", 0, [s1], idempotency_key: "k1")
+
+      # Different client_id
+      assert {:error, :idempotency_conflict} =
+               Authority.receive_steps(auth1, "c2", 0, [s1], idempotency_key: "k1")
+
+      # Different base_version (even matching current authority version)
+      assert {:error, :idempotency_conflict} =
+               Authority.receive_steps(auth1, "c1", 1, [s1], idempotency_key: "k1")
+
+      # Different step payload
+      assert {:error, :idempotency_conflict} =
+               Authority.receive_steps(auth1, "c1", 0, [s_diff], idempotency_key: "k1")
+
+      # Non-list payload under existing key
+      assert {:error, :idempotency_conflict} =
+               Authority.receive_steps(auth1, "c1", 0, :not_a_list, idempotency_key: "k1")
+
+      assert Authority.version(auth1) == 1
+    end
+
+    test "supports empty batches, nil key, and large (>512B) digest fingerprints" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["base"])])
+      auth0 = Authority.new(schema, doc_node)
+
+      # Empty batch with idempotency_key is recorded and replays cleanly
+      assert {:ok, auth_empty} =
+               Authority.receive_steps(auth0, "c1", 0, [], idempotency_key: "empty-1")
+
+      assert Authority.version(auth_empty) == 0
+
+      # Explicit idempotency_key: nil is ignored (not recorded)
+      s_nil = make_insert_step(schema, "!", 5)
+
+      assert {:ok, auth1} =
+               Authority.receive_steps(auth_empty, "c1", 0, [s_nil], idempotency_key: nil)
+
+      assert {:error, :version_mismatch} =
+               Authority.receive_steps(auth1, "c1", 0, [s_nil], idempotency_key: nil)
+
+      # Replay empty batch after version advanced
+      assert {:ok, ^auth1} =
+               Authority.receive_steps(auth1, "c1", 0, [], idempotency_key: "empty-1")
+
+      assert {:error, :idempotency_conflict} =
+               Authority.receive_steps(auth1, "c1", 0, [s_nil], idempotency_key: "empty-1")
+
+      # Large step (> 512 bytes) exercises digest fingerprinting
+      big_a = make_insert_step(schema, String.duplicate("a", 700), 6)
+      big_b = make_insert_step(schema, String.duplicate("a", 699) <> "b", 6)
+
+      assert {:ok, auth2} =
+               Authority.receive_steps(auth1, "c2", 1, [big_a], idempotency_key: "big-key")
+
+      assert {:ok, ^auth2} =
+               Authority.receive_steps(auth2, "c2", 1, [big_a], idempotency_key: "big-key")
+
+      assert {:error, :idempotency_conflict} =
+               Authority.receive_steps(auth2, "c2", 1, [big_b], idempotency_key: "big-key")
+    end
+
+    test "does not record keys from rejected requests (mismatch, step_failed, batch_too_large)" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      auth0 = Authority.new(schema, doc_node, max_history: 1)
+
+      s1 = make_insert_step(schema, "!", 6)
+      s2 = make_insert_step(schema, "?", 7)
+      bad_step = ReplaceStep.new(100, 200, Slice.empty())
+
+      assert {:error, :version_mismatch} =
+               Authority.receive_steps(auth0, "c1", 5, [s1], idempotency_key: "k-reuse")
+
+      assert {:error, :batch_too_large} =
+               Authority.receive_steps(auth0, "c1", 0, [s1, s2], idempotency_key: "k-reuse")
+
+      assert {:error, :step_failed, _} =
+               Authority.receive_steps(auth0, "c1", 0, [bad_step], idempotency_key: "k-reuse")
+
+      # Key was never recorded, so valid attempt with same key succeeds
+      assert {:ok, auth1} =
+               Authority.receive_steps(auth0, "c1", 0, [s1], idempotency_key: "k-reuse")
+
+      assert Authority.version(auth1) == 1
+    end
+
+    test "enforces bounded FIFO eviction via :max_idempotency_keys and validates option" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["a"])])
+
+      for bad <- [0, -1, 1.5, "10"] do
+        assert_raise ArgumentError, fn ->
+          Authority.new(schema, doc_node, max_idempotency_keys: bad)
+        end
+      end
+
+      auth0 = Authority.new(schema, doc_node, max_idempotency_keys: 2)
+      s1 = make_insert_step(schema, "1", 2)
+      s2 = make_insert_step(schema, "2", 3)
+      s3 = make_insert_step(schema, "3", 4)
+
+      {:ok, auth1} = Authority.receive_steps(auth0, "c1", 0, [s1], idempotency_key: "k1")
+      {:ok, auth2} = Authority.receive_steps(auth1, "c2", 1, [s2], idempotency_key: "k2")
+
+      # Repeatedly replaying k1 must not grow the cache or evict k2
+      {:ok, auth2} = Authority.receive_steps(auth2, "c1", 0, [s1], idempotency_key: "k1")
+      {:ok, auth2} = Authority.receive_steps(auth2, "c1", 0, [s1], idempotency_key: "k1")
+      assert map_size(auth2.idempotency_keys) == 2
+
+      # Accepting k3 evicts oldest key k1 (FIFO), retaining k2 and k3
+      {:ok, auth3} = Authority.receive_steps(auth2, "c3", 2, [s3], idempotency_key: "k3")
+      assert map_size(auth3.idempotency_keys) == 2
+
+      assert {:error, :version_mismatch} =
+               Authority.receive_steps(auth3, "c1", 0, [s1], idempotency_key: "k1")
+
+      assert {:ok, ^auth3} =
+               Authority.receive_steps(auth3, "c2", 1, [s2], idempotency_key: "k2")
+
+      assert {:ok, ^auth3} =
+               Authority.receive_steps(auth3, "c3", 2, [s3], idempotency_key: "k3")
+
+      # Unlimited cache when max_idempotency_keys: nil
+      auth_unlim = Authority.new(schema, doc_node, max_idempotency_keys: nil)
+      {:ok, auth_u1} = Authority.receive_steps(auth_unlim, "c1", 0, [s1], idempotency_key: "u1")
+      {:ok, auth_u2} = Authority.receive_steps(auth_u1, "c2", 1, [s2], idempotency_key: "u2")
+      {:ok, auth_u3} = Authority.receive_steps(auth_u2, "c3", 2, [s3], idempotency_key: "u3")
+      assert map_size(auth_u3.idempotency_keys) == 3
+
+      assert {:ok, ^auth_u3} =
+               Authority.receive_steps(auth_u3, "c1", 0, [s1], idempotency_key: "u1")
+    end
+
+    property "deduplicates replays, rejects conflicts, and enforces FIFO eviction invariants" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["p"])])
+
+      max_keys_gen = StreamData.one_of([StreamData.constant(nil), StreamData.integer(1..5)])
+
+      op_gen =
+        StreamData.tuple({
+          StreamData.member_of(["c1", "c2", "c3"]),
+          StreamData.string(:alphanumeric, min_length: 1, max_length: 4)
+        })
+
+      check all(
+              max_keys <- max_keys_gen,
+              ops <- StreamData.list_of(op_gen, min_length: 1, max_length: 12)
+            ) do
+        auth0 = Authority.new(schema, doc_node, max_idempotency_keys: max_keys)
+
+        {final_auth, recorded} =
+          ops
+          |> Enum.with_index(1)
+          |> Enum.reduce({auth0, []}, fn {{cid, chunk}, idx}, {auth, acc} ->
+            v = Authority.version(auth)
+            pos = 1 + Node.first_child(Authority.doc(auth)).content.size
+            step = make_insert_step(schema, chunk, pos)
+            key = {:req, idx}
+
+            {:ok, next_auth} =
+              Authority.receive_steps(auth, cid, v, [step], idempotency_key: key)
+
+            assert Authority.version(next_auth) == v + 1
+
+            if max_keys != nil do
+              assert map_size(next_auth.idempotency_keys) <= max_keys
+            end
+
+            {next_auth, acc ++ [{key, cid, v, [step]}]}
+          end)
+
+        {evicted, retained} =
+          case max_keys do
+            nil ->
+              {[], recorded}
+
+            limit ->
+              split_at = max(0, length(recorded) - limit)
+              Enum.split(recorded, split_at)
+          end
+
+        for {key, cid, base_v, steps} <- retained do
+          assert {:ok, ^final_auth} =
+                   Authority.receive_steps(final_auth, cid, base_v, steps, idempotency_key: key)
+
+          other_cid = if cid == "c1", do: "c2", else: "c1"
+
+          assert {:error, :idempotency_conflict} =
+                   Authority.receive_steps(final_auth, other_cid, base_v, steps,
+                     idempotency_key: key
+                   )
+
+          assert {:error, :idempotency_conflict} =
+                   Authority.receive_steps(final_auth, cid, base_v + 1, steps,
+                     idempotency_key: key
+                   )
+
+          alt_step = make_insert_step(schema, "Z!", 1)
+
+          assert {:error, :idempotency_conflict} =
+                   Authority.receive_steps(final_auth, cid, base_v, [alt_step],
+                     idempotency_key: key
+                   )
+        end
+
+        for {key, cid, base_v, steps} <- evicted do
+          assert {:error, :version_mismatch} =
+                   Authority.receive_steps(final_auth, cid, base_v, steps, idempotency_key: key)
+        end
+      end
     end
   end
 end
