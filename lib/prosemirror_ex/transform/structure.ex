@@ -214,7 +214,7 @@ defmodule ProsemirrorEx.Transform.Structure do
       ) do
     inner_range = inner_range || range
     parent = NodeRange.parent(range)
-    fallback_schema = parent.type.schema || ResolvedPos.node(range.from, 0).type.schema
+    fallback_schema = ResolvedPos.node(range.from, 0).type.schema || parent.type.schema
     hydrated_type = hydrate_type(node_type, fallback_schema)
     around = find_wrapping_outside(range, hydrated_type)
     inner = around && find_wrapping_inside(inner_range, hydrated_type)

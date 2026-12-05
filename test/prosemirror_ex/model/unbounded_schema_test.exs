@@ -3,7 +3,7 @@ defmodule ProsemirrorEx.Model.UnboundedSchemaTest do
 
   alias ProsemirrorEx.Authority
   alias ProsemirrorEx.Model.{ContentMatch, Fragment, Node, NodeType, Schema}
-  alias ProsemirrorEx.Schema.{Basic, List}
+  alias ProsemirrorEx.Schema.{Basic, List, Tiptap}
   alias ProsemirrorEx.Transform.Transform
 
   defp list_schema do
@@ -127,17 +127,38 @@ defmodule ProsemirrorEx.Model.UnboundedSchemaTest do
   end
 
   describe "R2.4 ETF external_size limits" do
-    test "Basic and Basic+List schemas are under 250 KB" do
+    test "Basic, Basic+List, Tiptap, and DOM schemas stay comfortably under 250 KB (including OTP 25 minor_version: 1)" do
       basic = Basic.schema()
       list = list_schema()
+      tiptap = Tiptap.schema()
+      basic_dom = Basic.schema(dom: true)
+      tiptap_dom = Tiptap.schema(dom: true)
 
-      assert :erlang.external_size(basic) < 250_000
-      assert :erlang.external_size(list) < 250_000
+      for schema <- [basic, list, tiptap, basic_dom, tiptap_dom] do
+        assert {:ok, ^schema} = Schema.validate(schema)
+        assert :erlang.external_size(schema) < 250_000
+        assert :erlang.external_size(schema, minor_version: 1) < 250_000
+        assert byte_size(:erlang.term_to_binary(schema)) < 250_000
+        assert byte_size(:erlang.term_to_binary(schema, minor_version: 1)) < 250_000
+      end
+
+      # Tight headroom guard for default schemas so OTP 25 encoding never regresses near 250 KB
+      assert :erlang.external_size(basic) < 120_000
+      assert :erlang.external_size(list) < 150_000
+      assert :erlang.external_size(list, minor_version: 1) < 160_000
+      assert :erlang.external_size(tiptap) < 150_000
+      assert :erlang.external_size(tiptap, minor_version: 1) < 160_000
+
+      assert basic.nodes["hard_break"] == basic.linebreak_replacement
+      assert Map.has_key?(list.nodes["paragraph"].schema.nodes, "doc")
+      assert Map.has_key?(list.nodes["paragraph"].schema.nodes, "list_item")
+      assert list.nodes["paragraph"].schema.nodes["heading"].default_attrs == %{"level" => 1}
     end
 
-    test "2-char Basic and Basic+List documents are under 150 KB" do
+    test "2-char Basic, Basic+List, and Tiptap documents stay well under 150 KB" do
       basic = Basic.schema()
       list = list_schema()
+      tiptap = Tiptap.schema()
 
       basic_doc =
         Schema.node(basic, "doc", nil, [
@@ -149,8 +170,15 @@ defmodule ProsemirrorEx.Model.UnboundedSchemaTest do
           Schema.node(list, "paragraph", nil, [Schema.text(list, "hi")])
         ])
 
-      assert :erlang.external_size(basic_doc) < 150_000
-      assert :erlang.external_size(list_doc) < 150_000
+      tiptap_doc =
+        Schema.node(tiptap, "doc", nil, [
+          Schema.node(tiptap, "paragraph", nil, [Schema.text(tiptap, "hi")])
+        ])
+
+      for doc <- [basic_doc, list_doc, tiptap_doc] do
+        assert :erlang.external_size(doc) < 40_000
+        assert :erlang.external_size(doc, minor_version: 1) < 45_000
+      end
 
       auth_doc = Authority.doc(Authority.new(list_doc.type.schema))
       assert :erlang.external_size(auth_doc) < 150_000
