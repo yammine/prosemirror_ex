@@ -56,6 +56,8 @@ defmodule ProsemirrorEx.Authority.Server do
   - `:doc_json` (optional) - initial document as a JSON map (mutually exclusive with `:doc`)
   - `:version` (optional) - initial non-negative integer version (default `0`)
   - `:max_history` (optional) - max retained steps (see `Authority.new/3`)
+  - `:max_idempotency_keys` (optional) - max retained idempotency keys in the bounded FIFO
+    deduplication cache (default `1_000`, or `nil` for unlimited; see `Authority.new/3`)
   - `:steps` (optional) - retained `Step` structs or step JSON maps for warm hydration
   - `:step_client_ids` (optional) - client IDs matching `:steps` for warm hydration
   - `:broadcaster` (optional) - `module` or `{module, opts}` implementing `Authority.Broadcaster`
@@ -95,11 +97,20 @@ defmodule ProsemirrorEx.Authority.Server do
   Submit steps from a client.
 
   `steps_json` is a list of step JSON maps (as would arrive from a client).
-  Hooks, batch/byte guardrails, and version checks run before deserializing
-  steps; valid steps are then deserialized, applied, persisted (if `:store` is
-  configured), and broadcast.
+  Hooks, batch/byte guardrails, idempotency deduplication, and version checks
+  run before deserializing new steps; valid steps are then deserialized,
+  applied, persisted (if `:store` is configured), and broadcast.
+
+  ## Options
+
+  - `:idempotency_key` — optional deduplication key for safe retries. Retrying
+    an already-accepted batch with the same `client_id`, `version`, and step
+    payload returns `{:ok, original_accepted_version}` without duplicating steps,
+    advancing the version, re-persisting to `:store`, or broadcasting. Reusing a
+    recorded key with a different `client_id`, `version`, or step payload returns
+    `{:error, :idempotency_conflict}`.
   """
-  @spec receive_steps(GenServer.server(), term(), integer(), [map()]) ::
+  @spec receive_steps(GenServer.server(), term(), integer(), [map()], keyword()) ::
           {:ok, non_neg_integer()}
           | {:error,
              :invalid_version
@@ -107,12 +118,13 @@ defmodule ProsemirrorEx.Authority.Server do
              | :history_unavailable
              | :batch_too_large
              | :step_too_large
+             | :idempotency_conflict
              | {:version_mismatch, map()}
              | {:store_failed, term()}
              | term()}
           | {:error, :invalid_step | :step_failed | atom(), term()}
-  def receive_steps(server, client_id, version, steps_json) do
-    GenServer.call(server, {:receive_steps, client_id, version, steps_json})
+  def receive_steps(server, client_id, version, steps_json, opts \\ []) when is_list(opts) do
+    GenServer.call(server, {:receive_steps, client_id, version, steps_json, opts})
   end
 
   @doc """
@@ -205,13 +217,17 @@ defmodule ProsemirrorEx.Authority.Server do
   end
 
   @impl true
-  def handle_call({:receive_steps, client_id, version, steps_json}, _from, state) do
+  def handle_call({:receive_steps, client_id, version, steps_json}, from, state) do
+    handle_call({:receive_steps, client_id, version, steps_json, []}, from, state)
+  end
+
+  def handle_call({:receive_steps, client_id, version, steps_json, opts}, _from, state) do
     state = schedule_idle_timeout(state)
 
     Telemetry.span(
       [:prosemirror_ex, :authority_server, :receive_steps],
       %{client_id: client_id, version: version},
-      fn -> handle_receive_steps(state, client_id, version, steps_json) end
+      fn -> handle_receive_steps(state, client_id, version, steps_json, opts) end
     )
   end
 
@@ -352,6 +368,8 @@ defmodule ProsemirrorEx.Authority.Server do
       max_steps_per_batch: Keyword.get(opts, :max_steps_per_batch),
       max_step_bytes: Keyword.get(opts, :max_step_bytes),
       max_history: Keyword.get(opts, :max_history),
+      max_idempotency_keys:
+        Keyword.get(opts, :max_idempotency_keys, Authority.default_max_idempotency_keys()),
       version: Keyword.get(opts, :version, 0)
     }
 
@@ -365,6 +383,7 @@ defmodule ProsemirrorEx.Authority.Server do
          :ok <- validate_non_neg_int_or_nil(cfg.max_steps_per_batch, :max_steps_per_batch),
          :ok <- validate_pos_int_or_nil(cfg.max_step_bytes, :max_step_bytes),
          :ok <- validate_pos_int_or_nil(cfg.max_history, :max_history),
+         :ok <- validate_pos_int_or_nil(cfg.max_idempotency_keys, :max_idempotency_keys),
          :ok <- validate_non_neg_int(cfg.version, :version) do
       {:ok, cfg}
     end
@@ -490,6 +509,7 @@ defmodule ProsemirrorEx.Authority.Server do
       build_authority_safe(schema, doc,
         version: cfg.version,
         max_history: cfg.max_history,
+        max_idempotency_keys: cfg.max_idempotency_keys,
         steps: steps,
         step_client_ids: raw_ids
       )
@@ -513,6 +533,7 @@ defmodule ProsemirrorEx.Authority.Server do
       build_authority_safe(schema, doc,
         version: saved_version,
         max_history: cfg.max_history,
+        max_idempotency_keys: cfg.max_idempotency_keys,
         steps: trimmed_steps,
         step_client_ids: trimmed_ids
       )
@@ -601,23 +622,83 @@ defmodule ProsemirrorEx.Authority.Server do
 
   # ── Handle Call Implementations ────────────────────────────────────────
 
-  defp handle_receive_steps(state, client_id, version, steps_json) do
+  defp handle_receive_steps(state, client_id, version, steps_json, opts) do
+    idempotency_key = Keyword.get(opts, :idempotency_key)
+
     with :ok <-
            run_before_receive(state.before_receive, client_id, version, steps_json, state.auth),
-         :ok <- validate_receive_args(state, version, steps_json),
+         :ok <- validate_receive_guardrails(state, version, steps_json) do
+      case check_server_idempotency(state.auth, idempotency_key, client_id, version, steps_json) do
+        {:replay, accepted_version} ->
+          stop_meta = %{
+            status: :ok,
+            version: accepted_version,
+            step_count: 0,
+            idempotent_replay: true
+          }
+
+          {{:reply, {:ok, accepted_version}, state}, stop_meta}
+
+        :conflict ->
+          reply_receive_error(state, {:error, :idempotency_conflict})
+
+        :miss ->
+          apply_fresh_receive_steps(state, client_id, version, steps_json, opts)
+      end
+    else
+      err -> reply_receive_error(state, err)
+    end
+  end
+
+  defp apply_fresh_receive_steps(state, client_id, version, steps_json, opts) do
+    with :ok <- check_version(state.auth, version, state.catch_up_on_mismatch),
          {:ok, steps} <- deserialize_steps(state.auth.schema, steps_json),
-         {:ok, new_auth} <- Authority.receive_steps(state.auth, client_id, version, steps),
+         {:ok, new_auth} <- Authority.receive_steps(state.auth, client_id, version, steps, opts),
          {:ok, new_state} <- commit_steps(state, new_auth, steps, client_id) do
       stop_meta = %{status: :ok, version: new_auth.version, step_count: length(steps)}
       {{:reply, {:ok, new_auth.version}, new_state}, stop_meta}
     else
-      {:error, reason} = err ->
-        stop_meta = %{status: :error, reason: normalize_telemetry_reason(reason)}
-        {{:reply, err, state}, stop_meta}
+      err -> reply_receive_error(state, err)
+    end
+  end
 
-      {:error, reason, _msg} = err ->
-        stop_meta = %{status: :error, reason: normalize_telemetry_reason(reason)}
-        {{:reply, err, state}, stop_meta}
+  defp reply_receive_error(state, {:error, reason} = err) do
+    {{:reply, err, state}, %{status: :error, reason: normalize_telemetry_reason(reason)}}
+  end
+
+  defp reply_receive_error(state, {:error, reason, _msg} = err) do
+    {{:reply, err, state}, %{status: :error, reason: normalize_telemetry_reason(reason)}}
+  end
+
+  defp check_server_idempotency(_auth, nil, _client_id, _version, _steps_json), do: :miss
+
+  defp check_server_idempotency(auth, key, client_id, version, steps_json) do
+    case Authority.fetch_idempotency_entry(auth, key) do
+      :error ->
+        :miss
+
+      {:ok, {accepted_version, ^client_id, ^version, recorded_fp}} ->
+        if server_payload_matches?(auth.schema, steps_json, recorded_fp) do
+          {:replay, accepted_version}
+        else
+          :conflict
+        end
+
+      {:ok, _different_entry} ->
+        :conflict
+    end
+  end
+
+  defp server_payload_matches?(schema, steps_json, recorded_fp) do
+    case Authority.fingerprint_steps(steps_json) do
+      {:ok, ^recorded_fp} ->
+        true
+
+      _ ->
+        case deserialize_steps(schema, steps_json) do
+          {:ok, steps} -> Authority.fingerprint_steps(steps) == {:ok, recorded_fp}
+          _ -> false
+        end
     end
   end
 
@@ -701,12 +782,11 @@ defmodule ProsemirrorEx.Authority.Server do
   defp normalize_hook_result({:error, _reason, _msg} = err), do: err
   defp normalize_hook_result(other), do: {:error, {:invalid_before_receive_return, other}}
 
-  defp validate_receive_args(state, version, steps_json) do
+  defp validate_receive_guardrails(state, version, steps_json) do
     with :ok <- validate_version_type(version),
          :ok <- validate_steps_list(steps_json),
-         :ok <- validate_batch_limits(steps_json, state),
-         :ok <- check_step_bytes(steps_json, state.max_step_bytes) do
-      check_version(state.auth, version, state.catch_up_on_mismatch)
+         :ok <- validate_batch_limits(steps_json, state) do
+      check_step_bytes(steps_json, state.max_step_bytes)
     end
   end
 
@@ -781,7 +861,7 @@ defmodule ProsemirrorEx.Authority.Server do
 
   # ── Commit, Store, Broadcast & Subscribers ────────────────────────────
 
-  defp commit_steps(state, _new_auth, [], _client_id), do: {:ok, state}
+  defp commit_steps(state, new_auth, [], _client_id), do: {:ok, %{state | auth: new_auth}}
 
   defp commit_steps(state, new_auth, steps, client_id) do
     steps_json_out = Enum.map(steps, &Step.to_json/1)

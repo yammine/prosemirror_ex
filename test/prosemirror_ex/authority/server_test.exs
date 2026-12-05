@@ -1083,4 +1083,252 @@ defmodule ProsemirrorEx.Authority.ServerTest do
       refute_receive {:authority_update, _}, 50
     end
   end
+
+  describe "retry idempotency (R5.5)" do
+    defmodule CountingStore do
+      @behaviour ProsemirrorEx.Authority.Store
+
+      @impl true
+      def init(opts), do: {:ok, opts}
+
+      @impl true
+      def load(_opts), do: {:ok, nil}
+
+      @impl true
+      def append_steps(opts, new_version, steps_json, client_ids, doc_json) do
+        agent = Keyword.fetch!(opts, :agent)
+
+        Agent.get_and_update(agent, fn state ->
+          if state.fail_next do
+            {{:error, :transient_db_error}, %{state | fail_next: false}}
+          else
+            entry = %{
+              version: new_version,
+              steps: steps_json,
+              client_ids: client_ids,
+              doc_json: doc_json
+            }
+
+            {:ok, %{state | calls: state.calls + 1, entries: state.entries ++ [entry]}}
+          end
+        end)
+      end
+    end
+
+    defmodule CountingBroadcaster do
+      @behaviour ProsemirrorEx.Authority.Broadcaster
+
+      @impl true
+      def init(opts), do: {:ok, opts}
+
+      @impl true
+      def broadcast(opts, payload) do
+        agent = Keyword.fetch!(opts, :agent)
+        Agent.update(agent, fn state -> %{state | broadcasts: state.broadcasts ++ [payload]} end)
+        :ok
+      end
+    end
+
+    test "returns original accepted version on replay without duplicating steps, persistence, or broadcasts" do
+      {:ok, agent} =
+        Agent.start_link(fn -> %{calls: 0, entries: [], broadcasts: [], fail_next: false} end)
+
+      on_exit(fn -> if Process.alive?(agent), do: Agent.stop(agent) end)
+
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+
+      server =
+        start_server(
+          schema: schema,
+          doc: doc_node,
+          store: {CountingStore, agent: agent},
+          broadcaster: {CountingBroadcaster, agent: agent}
+        )
+
+      assert :ok = Server.subscribe(server)
+
+      s1 = make_insert_step_json(schema, " world", 6)
+      s2 = make_insert_step_json(schema, "!", 12)
+      s3 = make_insert_step_json(schema, "?", 13)
+
+      # Multi-step batch accepted at version 2
+      assert {:ok, 2} =
+               Server.receive_steps(server, "c1", 0, [s1, s2], idempotency_key: "batch-1")
+
+      assert_receive {:authority_update,
+                      %{version: 2, steps: [^s1, ^s2], client_ids: ["c1", "c1"]}}
+
+      # Next client advances server to version 3
+      assert {:ok, 3} =
+               Server.receive_steps(server, "c2", 2, [s3], idempotency_key: "batch-2")
+
+      assert_receive {:authority_update, %{version: 3, steps: [^s3], client_ids: ["c2"]}}
+
+      assert %{calls: 2, broadcasts: [_, _]} = Agent.get(agent, & &1)
+
+      # Identical retry of batch-1 at stale version 0 returns original accepted version 2
+      assert {:ok, 2} =
+               Server.receive_steps(server, "c1", 0, [s1, s2], idempotency_key: "batch-1")
+
+      assert Server.get_version(server) == 3
+      assert {:ok, [^s1, ^s2, ^s3], ["c1", "c1", "c2"]} = Server.steps_since(server, 0)
+      assert %{calls: 2, broadcasts: [_, _]} = Agent.get(agent, & &1)
+      refute_receive {:authority_update, _}, 50
+
+      # Semantically equivalent non-canonical JSON (explicit default fields) also matches replay
+      non_canonical_s1 =
+        s1
+        |> Map.put("structure", false)
+        |> update_in(["slice"], &Map.merge(%{"openStart" => 0, "openEnd" => 0}, &1))
+
+      assert {:ok, 2} =
+               Server.receive_steps(server, "c1", 0, [non_canonical_s1, s2],
+                 idempotency_key: "batch-1"
+               )
+
+      assert %{calls: 2, broadcasts: [_, _]} = Agent.get(agent, & &1)
+      refute_receive {:authority_update, _}, 50
+    end
+
+    test "rejects conflicting retries (wrong client, base_version, payload, or malformed JSON)" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["idemp"])])
+      server = start_server(schema: schema, doc: doc_node)
+      assert :ok = Server.subscribe(server)
+
+      s1 = make_insert_step_json(schema, "!", 6)
+      s_diff = make_insert_step_json(schema, "?", 6)
+
+      assert {:ok, 1} = Server.receive_steps(server, "c1", 0, [s1], idempotency_key: "k1")
+      assert_receive {:authority_update, %{version: 1}}
+
+      # Wrong client_id
+      assert {:error, :idempotency_conflict} =
+               Server.receive_steps(server, "c2", 0, [s1], idempotency_key: "k1")
+
+      # Wrong base_version (even matching current version 1)
+      assert {:error, :idempotency_conflict} =
+               Server.receive_steps(server, "c1", 1, [s1], idempotency_key: "k1")
+
+      # Different valid step payload
+      assert {:error, :idempotency_conflict} =
+               Server.receive_steps(server, "c1", 0, [s_diff], idempotency_key: "k1")
+
+      # Malformed JSON under existing key
+      assert {:error, :idempotency_conflict} =
+               Server.receive_steps(server, "c1", 0, [%{"stepType" => "bogus"}],
+                 idempotency_key: "k1"
+               )
+
+      assert Server.get_version(server) == 1
+      refute_receive {:authority_update, _}, 50
+    end
+
+    test "interacts cleanly with catch_up_on_mismatch: true and bounded :max_idempotency_keys" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["a"])])
+
+      server =
+        start_server(
+          schema: schema,
+          doc: doc_node,
+          catch_up_on_mismatch: true,
+          max_idempotency_keys: 2
+        )
+
+      s1 = make_insert_step_json(schema, "1", 2)
+      s2 = make_insert_step_json(schema, "2", 3)
+      s3 = make_insert_step_json(schema, "3", 4)
+
+      assert {:ok, 1} = Server.receive_steps(server, "c1", 0, [s1], idempotency_key: "k1")
+      assert {:ok, 2} = Server.receive_steps(server, "c2", 1, [s2], idempotency_key: "k2")
+
+      # Replay of retained k1 succeeds even with catch_up_on_mismatch: true
+      assert {:ok, 1} = Server.receive_steps(server, "c1", 0, [s1], idempotency_key: "k1")
+
+      # Conflict on retained k1 returns :idempotency_conflict (not catch-up)
+      assert {:error, :idempotency_conflict} =
+               Server.receive_steps(server, "c2", 0, [s1], idempotency_key: "k1")
+
+      # Fresh key at stale v0 returns atomic catch-up tuple
+      assert {:error,
+              {:version_mismatch, %{version: 2, steps: [^s1, ^s2], client_ids: ["c1", "c2"]}}} =
+               Server.receive_steps(server, "c3", 0, [s1], idempotency_key: "fresh-stale")
+
+      # Accepting k3 evicts k1 (FIFO, max_idempotency_keys: 2)
+      assert {:ok, 3} = Server.receive_steps(server, "c3", 2, [s3], idempotency_key: "k3")
+
+      # Evicted k1 at stale v0 now falls through to catch-up mismatch
+      assert {:error,
+              {:version_mismatch,
+               %{version: 3, steps: [^s1, ^s2, ^s3], client_ids: ["c1", "c2", "c3"]}}} =
+               Server.receive_steps(server, "c1", 0, [s1], idempotency_key: "k1")
+
+      # Retained k2 and k3 still replay cleanly
+      assert {:ok, 2} = Server.receive_steps(server, "c2", 1, [s2], idempotency_key: "k2")
+      assert {:ok, 3} = Server.receive_steps(server, "c3", 2, [s3], idempotency_key: "k3")
+    end
+
+    test "rolls back key on store failure, supports empty batch, enforces before_receive, and validates options" do
+      {:ok, agent} =
+        Agent.start_link(fn -> %{calls: 0, entries: [], broadcasts: [], fail_next: true} end)
+
+      on_exit(fn -> if Process.alive?(agent), do: Agent.stop(agent) end)
+
+      schema = make_schema()
+      {doc_node, _} = doc([p(["ok"])])
+
+      # Option validation for :max_idempotency_keys
+      Process.flag(:trap_exit, true)
+
+      for bad <- [0, -5, "10", 2.5] do
+        assert {:error, {:invalid_option, :max_idempotency_keys}} =
+                 Server.start_link(schema: schema, doc: doc_node, max_idempotency_keys: bad)
+      end
+
+      Process.flag(:trap_exit, false)
+
+      server =
+        start_server(
+          schema: schema,
+          doc: doc_node,
+          store: {CountingStore, agent: agent},
+          before_receive: fn ctx ->
+            if ctx.client_id == "blocked", do: {:error, :unauthorized}, else: :ok
+          end
+        )
+
+      # Empty batch with idempotency key does not touch store and replays cleanly
+      assert {:ok, 0} = Server.receive_steps(server, "c1", 0, [], idempotency_key: "empty-k")
+      assert %{calls: 0} = Agent.get(agent, & &1)
+
+      # Store failure on fresh key does NOT record the key
+      s1 = make_insert_step_json(schema, "!", 3)
+
+      assert {:error, {:store_failed, :transient_db_error}} =
+               Server.receive_steps(server, "c1", 0, [s1], idempotency_key: "retry-after-store")
+
+      assert Server.get_version(server) == 0
+
+      # Retry after store recovers succeeds with the same idempotency_key
+      assert {:ok, 1} =
+               Server.receive_steps(server, "c1", 0, [s1], idempotency_key: "retry-after-store")
+
+      assert %{calls: 1} = Agent.get(agent, & &1)
+
+      # Replay empty batch after version advanced to 1
+      assert {:ok, 0} = Server.receive_steps(server, "c1", 0, [], idempotency_key: "empty-k")
+
+      # before_receive runs before idempotency replay check
+      assert {:error, :unauthorized} =
+               Server.receive_steps(server, "blocked", 0, [s1],
+                 idempotency_key: "retry-after-store"
+               )
+
+      # Backwards-compatible 4-tuple GenServer call still works
+      s2 = make_insert_step_json(schema, "?", 4)
+      assert {:ok, 2} = GenServer.call(server, {:receive_steps, "c2", 1, [s2]})
+    end
+  end
 end
