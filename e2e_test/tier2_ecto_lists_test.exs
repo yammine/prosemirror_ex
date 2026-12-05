@@ -315,7 +315,8 @@ defmodule ProsemirrorEx.E2E.Tier2EctoListsTest do
       ]
 
       for bad <- invalid_inputs do
-        assert ecto_cast(bad, params) == :error
+        result = ecto_cast(bad, params)
+        assert result == :error or match?({:error, [_ | _]}, result)
       end
 
       for bad <- Enum.reject(invalid_inputs, &is_struct(&1, Node)) do
@@ -351,7 +352,7 @@ defmodule ProsemirrorEx.E2E.Tier2EctoListsTest do
         ]
       }
 
-      assert ecto_cast(conflicting_marks, excl_params) == :error
+      assert match?({:error, [_ | _]}, ecto_cast(conflicting_marks, excl_params))
       assert ecto_load(conflicting_marks, excl_params) == :error
 
       assert ecto_dump("not_a_node", params) == :error

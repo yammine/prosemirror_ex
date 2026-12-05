@@ -275,10 +275,13 @@ if Code.ensure_loaded?(Ecto.Changeset) do
             %{"type" => "unknown_wrapper", "content" => [acc]}
           end)
 
-        assert {:error, :max_depth_exceeded, _msg} =
+        assert {:error, :max_depth_exceeded, _msg, meta} =
                  ProsemirrorEx.Ecto.Validation.decode_and_validate(deep_unknown, schema,
                    max_depth: 3
                  )
+
+        assert meta[:max_depth] == 3
+        assert meta[:depth] == 6
 
         cs =
           %RawMapArticle{}
@@ -468,8 +471,131 @@ if Code.ensure_loaded?(Ecto.Changeset) do
         # 6. Direct Validation.validate_node against a schema with nil top_node_type -> clean error
         nil_top_schema = %{schema | top_node_type: nil}
 
-        assert {:error, :invalid_schema, _} =
+        assert {:error, :invalid_schema, _, []} =
                  ProsemirrorEx.Ecto.Validation.validate_node(para, nil_top_schema)
+      end
+    end
+
+    describe "Gettext placeholders and Keyword.validate!/2 option checks" do
+      test "emits Gettext-compatible %{key} templates with matching metadata across validators" do
+        translate = fn {msg, opts} ->
+          Regex.replace(~r"%{(\w+)}", msg, fn _, key ->
+            opts |> Keyword.get(String.to_existing_atom(key), key) |> to_string()
+          end)
+        end
+
+        schema = list_schema()
+        doc = p_doc(schema, "hello world")
+        size = doc |> ProsemirrorEx.JSON.encode!() |> byte_size()
+
+        cs_bytes =
+          %TypedArticle{}
+          |> Changeset.cast(%{"content" => doc}, [:content])
+          |> Validators.validate_max_bytes(:content, 10)
+
+        assert {bytes_msg, bytes_meta} = cs_bytes.errors[:content]
+        assert bytes_msg == "exceeds maximum size of %{max_bytes} bytes (got %{size} bytes)"
+        assert bytes_meta[:max_bytes] == 10
+        assert bytes_meta[:size] == size
+
+        assert Changeset.traverse_errors(cs_bytes, translate) == %{
+                 content: ["exceeds maximum size of 10 bytes (got #{size} bytes)"]
+               }
+
+        cs_depth =
+          %TypedArticle{}
+          |> Changeset.cast(%{"content" => doc}, [:content])
+          |> Validators.validate_max_depth(:content, 2)
+
+        assert {depth_msg, depth_meta} = cs_depth.errors[:content]
+        assert depth_msg == "exceeds maximum depth of %{max_depth} (got %{depth})"
+        assert depth_meta[:max_depth] == 2
+        assert depth_meta[:depth] == 3
+
+        assert %{content: ["exceeds maximum depth of 2 (got 3)"]} =
+                 Changeset.traverse_errors(cs_depth, translate)
+
+        heading_doc =
+          Schema.node(schema, "doc", nil, [
+            Schema.node(schema, "heading", %{"level" => 1}, [Schema.text(schema, "H1")])
+          ])
+
+        cs_node =
+          %TypedArticle{}
+          |> Changeset.cast(%{"content" => heading_doc}, [:content])
+          |> Validators.validate_allowed_nodes(:content, ~w(doc paragraph text))
+
+        assert {node_msg, node_meta} = cs_node.errors[:content]
+        assert node_msg == "contains disallowed node type %{node}"
+        assert node_meta[:node] == "heading"
+
+        assert %{content: ["contains disallowed node type heading"]} =
+                 Changeset.traverse_errors(cs_node, translate)
+
+        em_doc =
+          Schema.node(schema, "doc", nil, [
+            Schema.node(schema, "paragraph", nil, [
+              Schema.text(schema, "hi", [Schema.mark(schema, "em")])
+            ])
+          ])
+
+        cs_mark =
+          %TypedArticle{}
+          |> Changeset.cast(%{"content" => em_doc}, [:content])
+          |> Validators.validate_allowed_marks(:content, ~w(strong))
+
+        assert {mark_msg, mark_meta} = cs_mark.errors[:content]
+        assert mark_msg == "contains disallowed mark type %{mark}"
+        assert mark_meta[:mark] == "em"
+
+        assert %{content: ["contains disallowed mark type em"]} =
+                 Changeset.traverse_errors(cs_mark, translate)
+
+        para = Schema.node(schema, "paragraph", nil, [Schema.text(schema, "standalone")])
+
+        cs_top =
+          %RawMapArticle{}
+          |> Changeset.change()
+          |> Changeset.put_change(:content, para)
+          |> Validators.validate_document(:content, schema: schema)
+
+        assert {top_msg, top_meta} = cs_top.errors[:content]
+        assert top_msg == "expected top node type %{expected}, got %{actual}"
+        assert top_meta[:expected] == "doc"
+        assert top_meta[:actual] == "paragraph"
+
+        assert %{content: ["expected top node type doc, got paragraph"]} =
+                 Changeset.traverse_errors(cs_top, translate)
+      end
+
+      test "raises ArgumentError on unknown option keys across all validators" do
+        schema = list_schema()
+        doc = p_doc(schema, "hi")
+        cs = Changeset.cast(%TypedArticle{}, %{"content" => doc}, [:content])
+
+        assert_raise ArgumentError, ~r/unknown keys/, fn ->
+          Validators.validate_document(cs, :content, not_empty: true)
+        end
+
+        assert_raise ArgumentError, ~r/unknown keys/, fn ->
+          Validators.validate_not_empty(cs, :content, msg: "custom")
+        end
+
+        assert_raise ArgumentError, ~r/unknown keys/, fn ->
+          Validators.validate_max_bytes(cs, :content, 100, msg: "too big")
+        end
+
+        assert_raise ArgumentError, ~r/unknown keys/, fn ->
+          Validators.validate_max_depth(cs, :content, 5, msg: "too deep")
+        end
+
+        assert_raise ArgumentError, ~r/unknown keys/, fn ->
+          Validators.validate_allowed_nodes(cs, :content, ~w(doc paragraph text), extra: true)
+        end
+
+        assert_raise ArgumentError, ~r/unknown keys/, fn ->
+          Validators.validate_allowed_marks(cs, :content, ~w(em), extra: true)
+        end
       end
     end
   end

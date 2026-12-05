@@ -57,14 +57,66 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
     - `:max_depth` — optional positive integer max tree depth on `cast/2`.
     - `:allowed_nodes` — optional list/`MapSet` of allowed node names on `cast/2`.
     - `:allowed_marks` — optional list/`MapSet` of allowed mark names on `cast/2`.
+    - `:upcasters` — optional `ProsemirrorEx.Migration` upcasters run on `load/3`
+      before decoding and validation, enabling zero-downtime lazy JSONB schema
+      migrations. Accepts a list of migration steps (e.g. declarative tuples
+      such as `{:rename_node, "old", "new"}`), a 1-arity function, `{mod, fun}`,
+      or `{mod, fun, args}` returning upcasters (prefer MFAs or declarative
+      tuples inside `Ecto.Schema.field/3` to avoid compile-time closures).
+
+    Unknown option keys raise `ArgumentError` at `init/1` time.
+
+    ## Detailed Cast Errors
+
+    When `cast/2` rejects a `%Node{}`, JSON map, or JSON string due to a
+    validation constraint or malformed JSON, it returns a parameterized error
+    tuple `{:error, [message: template, reason: code] ++ meta}` with
+    Gettext-friendly `%{...}` placeholders and metadata keys (such as
+    `:max_bytes`, `:size`, `:max_depth`, `:depth`, `:node`, `:mark`).
     """
 
     use Ecto.ParameterizedType
 
     alias ProsemirrorEx.Ecto.Validation
+    alias ProsemirrorEx.Migration
     alias ProsemirrorEx.Model.{Node, Schema}
 
+    @ecto_field_opts [
+      :field,
+      :schema,
+      :default,
+      :primary_key,
+      :source,
+      :autogenerate,
+      :read_after_writes,
+      :virtual,
+      :load_in_query,
+      :redact,
+      :writable,
+      :on_writable_violation,
+      :skip_default_validation
+    ]
+
+    @type_opts [
+      :pm_schema,
+      :document_schema,
+      :prosemirror_schema,
+      :allow_nil,
+      :allow_empty,
+      :non_empty,
+      :require_top_node,
+      :max_bytes,
+      :max_depth,
+      :allowed_nodes,
+      :allowed_marks,
+      :upcasters
+    ]
+
+    @valid_init_opts @ecto_field_opts ++ @type_opts
+
     @type schema_ref :: Schema.t() | {module(), atom(), [term()]} | (-> Schema.t())
+    @type upcasters_ref ::
+            Migration.upcasters() | {module(), atom()} | {module(), atom(), [term()]}
 
     @type params :: %{
             schema: schema_ref(),
@@ -74,7 +126,8 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
             max_bytes: pos_integer() | nil,
             max_depth: pos_integer() | nil,
             allowed_nodes: MapSet.t(String.t()) | nil,
-            allowed_marks: MapSet.t(String.t()) | nil
+            allowed_marks: MapSet.t(String.t()) | nil,
+            upcasters: Migration.upcasters() | {module(), atom(), [term()]} | nil
           }
 
     @doc """
@@ -83,6 +136,8 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
     @impl true
     @spec init(keyword()) :: params()
     def init(opts) when is_list(opts) do
+      Keyword.validate!(opts, @valid_init_opts)
+
       schema_ref =
         opts
         |> extract_schema_ref!()
@@ -99,6 +154,7 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
       max_depth = parse_pos_int_opt!(opts, :max_depth)
       allowed_nodes = parse_name_set_opt!(opts, :allowed_nodes)
       allowed_marks = parse_name_set_opt!(opts, :allowed_marks)
+      upcasters = parse_upcasters_opt!(opts)
 
       %{
         schema: schema_ref,
@@ -108,9 +164,28 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
         max_bytes: max_bytes,
         max_depth: max_depth,
         allowed_nodes: allowed_nodes,
-        allowed_marks: allowed_marks
+        allowed_marks: allowed_marks,
+        upcasters: upcasters
       }
     end
+
+    @doc """
+    Formats a field value (such as `@form[:body].value` in a Phoenix LiveView
+    hidden input) as a JSON string without double-encoding raw input after a
+    failed `phx-change` cast.
+
+    - `nil` -> `""`
+    - `binary` -> passed through unchanged
+    - `%ProsemirrorEx.Model.Node{}` -> JSON-encoded document string
+    - plain JSON `map` -> JSON-encoded string
+    """
+    @spec form_value(nil | String.t() | Node.t() | map()) :: String.t()
+    def form_value(nil), do: ""
+    def form_value(value) when is_binary(value), do: value
+    def form_value(%Node{} = node), do: node |> Node.to_json() |> ProsemirrorEx.JSON.encode!()
+
+    def form_value(map) when is_map(map) and not is_struct(map),
+      do: ProsemirrorEx.JSON.encode!(map)
 
     @impl true
     @spec type(params()) :: :map
@@ -121,7 +196,7 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
     def embed_as(_format, _params), do: :dump
 
     @impl true
-    @spec cast(term(), params()) :: {:ok, Node.t() | nil} | :error
+    @spec cast(term(), params()) :: {:ok, Node.t() | nil} | :error | {:error, keyword()}
     def cast(nil, %{allow_nil: true}), do: {:ok, nil}
     def cast(nil, %{allow_nil: false}), do: :error
 
@@ -129,8 +204,11 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
       schema = Validation.resolve_schema(params.schema)
 
       case Validation.validate_node(node, schema, cast_opts(params)) do
-        {:ok, valid_node} -> {:ok, valid_node}
-        {:error, _code, _reason} -> :error
+        {:ok, valid_node} ->
+          {:ok, valid_node}
+
+        {:error, code, message, meta} ->
+          {:error, [message: message, reason: code] ++ meta}
       end
     end
 
@@ -138,18 +216,33 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
       schema = Validation.resolve_schema(params.schema)
 
       case Validation.decode_and_validate(data, schema, cast_opts(params)) do
-        {:ok, valid_node} -> {:ok, valid_node}
-        {:error, _code, _reason} -> :error
+        {:ok, valid_node} ->
+          {:ok, valid_node}
+
+        {:error, code, message, meta} ->
+          {:error, [message: message, reason: code] ++ meta}
       end
     end
 
     def cast(data, params) when is_binary(data) do
       if params.max_bytes != nil and byte_size(data) > params.max_bytes do
-        :error
+        {:error,
+         [
+           message: "exceeds maximum size of %{max_bytes} bytes (got %{size} bytes)",
+           reason: :max_bytes_exceeded,
+           max_bytes: params.max_bytes,
+           size: byte_size(data)
+         ]}
       else
         case ProsemirrorEx.JSON.decode(data) do
-          {:ok, decoded} when is_map(decoded) -> cast(decoded, %{params | max_bytes: nil})
-          _ -> :error
+          {:ok, decoded} when is_map(decoded) ->
+            cast(decoded, %{params | max_bytes: nil})
+
+          {:ok, _other} ->
+            {:error, [message: "expected a ProseMirror JSON object", reason: :invalid_json]}
+
+          {:error, _reason} ->
+            {:error, [message: "is not valid JSON", reason: :invalid_json]}
         end
       end
     end
@@ -163,9 +256,15 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
     def load(data, _loader, params) when is_map(data) and not is_struct(data) do
       schema = Validation.resolve_schema(params.schema)
 
-      case Validation.decode_and_validate(data, schema, require_top_node: params.require_top_node) do
-        {:ok, node} -> {:ok, node}
-        {:error, _code, _reason} -> :error
+      case Map.get(params, :upcasters) do
+        nil ->
+          load_without_upcasters(data, schema, params)
+
+        [] ->
+          load_without_upcasters(data, schema, params)
+
+        upcasters_ref ->
+          load_with_upcasters(data, schema, upcasters_ref, params)
       end
     end
 
@@ -180,7 +279,7 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
 
       case Validation.validate_node(node, schema, require_top_node: params.require_top_node) do
         {:ok, valid_node} -> {:ok, Node.to_json(valid_node)}
-        {:error, _code, _reason} -> :error
+        {:error, _code, _reason, _meta} -> :error
       end
     end
 
@@ -268,6 +367,72 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
                 "Expected list or MapSet for #{inspect(key)}, got: #{inspect(other)}"
       end
     end
+
+    defp parse_upcasters_opt!(opts) do
+      opts
+      |> Keyword.get(:upcasters)
+      |> normalize_upcasters_opt!()
+    end
+
+    defp normalize_upcasters_opt!(nil), do: nil
+    defp normalize_upcasters_opt!(list) when is_list(list), do: list
+    defp normalize_upcasters_opt!(fun) when is_function(fun, 1), do: fun
+
+    defp normalize_upcasters_opt!({mod, fun}) do
+      normalize_upcasters_opt!({mod, fun, []})
+    end
+
+    defp normalize_upcasters_opt!({mod, fun, args} = mfa) when is_list(args) do
+      if valid_mfa_atom?(mod) and valid_mfa_atom?(fun) do
+        mfa
+      else
+        invalid_upcasters!(mfa)
+      end
+    end
+
+    defp normalize_upcasters_opt!(other), do: invalid_upcasters!(other)
+
+    defp valid_mfa_atom?(atom), do: is_atom(atom) and atom not in [nil, true, false]
+
+    defp invalid_upcasters!(other) do
+      raise ArgumentError,
+            "Expected list of upcasters, 1-arity function, {mod, fun}, or {mod, fun, args} " <>
+              "for :upcasters, got: #{inspect(other)}"
+    end
+
+    defp load_without_upcasters(data, schema, params) do
+      case Validation.decode_and_validate(data, schema, require_top_node: params.require_top_node) do
+        {:ok, node} -> {:ok, node}
+        {:error, _code, _reason, _meta} -> :error
+      end
+    end
+
+    defp load_with_upcasters(data, schema, upcasters_ref, params) do
+      upcasters = resolve_upcasters(upcasters_ref)
+
+      with {:ok, node} <- Migration.migrate(data, upcasters, schema),
+           :ok <-
+             Validation.check_top_node(node, schema, require_top_node: params.require_top_node) do
+        {:ok, node}
+      else
+        _ -> :error
+      end
+    end
+
+    defp resolve_upcasters({mod, fun, args})
+         when is_atom(mod) and is_atom(fun) and is_list(args) do
+      case apply(mod, fun, args) do
+        upcasters when is_list(upcasters) or is_function(upcasters, 1) ->
+          upcasters
+
+        other ->
+          raise ArgumentError,
+                "Expected #{inspect(mod)}.#{fun}/#{length(args)} to return a list of upcasters " <>
+                  "or 1-arity function, got: #{inspect(other)}"
+      end
+    end
+
+    defp resolve_upcasters(upcasters), do: upcasters
 
     defp cast_opts(params) do
       [

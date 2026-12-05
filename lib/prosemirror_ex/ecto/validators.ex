@@ -14,6 +14,23 @@ if Code.ensure_loaded?(Ecto.Changeset) do
     alias ProsemirrorEx.Ecto.Validation
     alias ProsemirrorEx.Model.{Node, NodeType, Schema}
 
+    @validate_document_opts [
+      :schema,
+      :pm_schema,
+      :document_schema,
+      :prosemirror_schema,
+      :allow_empty,
+      :non_empty,
+      :require_top_node,
+      :max_bytes,
+      :max_depth,
+      :allowed_nodes,
+      :allowed_marks,
+      :message
+    ]
+
+    @message_only_opts [:message]
+
     @doc """
     Validate that `field` contains a valid ProseMirror document conforming to
     the configured schema and optional structural/content constraints.
@@ -35,14 +52,16 @@ if Code.ensure_loaded?(Ecto.Changeset) do
     """
     @spec validate_document(Changeset.t(), atom(), keyword()) :: Changeset.t()
     def validate_document(changeset, field, opts \\ []) when is_atom(field) and is_list(opts) do
+      Keyword.validate!(opts, @validate_document_opts)
+
       Changeset.validate_change(changeset, field, fn ^field, value ->
         case do_validate_document(changeset, field, value, opts) do
           :ok ->
             []
 
-          {:error, code, default_msg} ->
+          {:error, code, default_msg, meta} ->
             msg = Keyword.get(opts, :message, default_msg)
-            [{field, {msg, [validation: :prosemirror_document, reason: code]}}]
+            [{field, {msg, [validation: :prosemirror_document, reason: code] ++ meta}}]
         end
       end)
     end
@@ -55,14 +74,16 @@ if Code.ensure_loaded?(Ecto.Changeset) do
     """
     @spec validate_not_empty(Changeset.t(), atom(), keyword()) :: Changeset.t()
     def validate_not_empty(changeset, field, opts \\ []) when is_atom(field) and is_list(opts) do
+      Keyword.validate!(opts, @message_only_opts)
+
       Changeset.validate_change(changeset, field, fn ^field, value ->
         case Validation.validate_not_empty(value) do
           :ok ->
             []
 
-          {:error, _code, default_msg} ->
+          {:error, _code, default_msg, meta} ->
             msg = Keyword.get(opts, :message, default_msg)
-            [{field, {msg, [validation: :prosemirror_not_empty]}}]
+            [{field, {msg, [validation: :prosemirror_not_empty] ++ meta}}]
         end
       end)
     end
@@ -74,14 +95,20 @@ if Code.ensure_loaded?(Ecto.Changeset) do
     @spec validate_max_bytes(Changeset.t(), atom(), pos_integer(), keyword()) :: Changeset.t()
     def validate_max_bytes(changeset, field, max_bytes, opts \\ [])
         when is_atom(field) and is_integer(max_bytes) and max_bytes > 0 and is_list(opts) do
+      Keyword.validate!(opts, @message_only_opts)
+
       Changeset.validate_change(changeset, field, fn ^field, value ->
         case Validation.validate_max_bytes(value, max_bytes) do
           :ok ->
             []
 
-          {:error, _code, default_msg} ->
+          {:error, _code, default_msg, meta} ->
             msg = Keyword.get(opts, :message, default_msg)
-            [{field, {msg, [validation: :prosemirror_max_bytes, max_bytes: max_bytes]}}]
+
+            error_meta =
+              Keyword.merge([validation: :prosemirror_max_bytes, max_bytes: max_bytes], meta)
+
+            [{field, {msg, error_meta}}]
         end
       end)
     end
@@ -93,14 +120,20 @@ if Code.ensure_loaded?(Ecto.Changeset) do
     @spec validate_max_depth(Changeset.t(), atom(), pos_integer(), keyword()) :: Changeset.t()
     def validate_max_depth(changeset, field, max_depth, opts \\ [])
         when is_atom(field) and is_integer(max_depth) and max_depth > 0 and is_list(opts) do
+      Keyword.validate!(opts, @message_only_opts)
+
       Changeset.validate_change(changeset, field, fn ^field, value ->
         case Validation.validate_max_depth(value, max_depth) do
           :ok ->
             []
 
-          {:error, _code, default_msg} ->
+          {:error, _code, default_msg, meta} ->
             msg = Keyword.get(opts, :message, default_msg)
-            [{field, {msg, [validation: :prosemirror_max_depth, max_depth: max_depth]}}]
+
+            error_meta =
+              Keyword.merge([validation: :prosemirror_max_depth, max_depth: max_depth], meta)
+
+            [{field, {msg, error_meta}}]
         end
       end)
     end
@@ -117,14 +150,16 @@ if Code.ensure_loaded?(Ecto.Changeset) do
           ) :: Changeset.t()
     def validate_allowed_nodes(changeset, field, allowed_nodes, opts \\ [])
         when is_atom(field) and is_list(opts) do
+      Keyword.validate!(opts, @message_only_opts)
+
       Changeset.validate_change(changeset, field, fn ^field, value ->
         case Validation.validate_allowed_nodes(value, allowed_nodes) do
           :ok ->
             []
 
-          {:error, _code, default_msg} ->
+          {:error, _code, default_msg, meta} ->
             msg = Keyword.get(opts, :message, default_msg)
-            [{field, {msg, [validation: :prosemirror_allowed_nodes]}}]
+            [{field, {msg, [validation: :prosemirror_allowed_nodes] ++ meta}}]
         end
       end)
     end
@@ -141,14 +176,16 @@ if Code.ensure_loaded?(Ecto.Changeset) do
           ) :: Changeset.t()
     def validate_allowed_marks(changeset, field, allowed_marks, opts \\ [])
         when is_atom(field) and is_list(opts) do
+      Keyword.validate!(opts, @message_only_opts)
+
       Changeset.validate_change(changeset, field, fn ^field, value ->
         case Validation.validate_allowed_marks(value, allowed_marks) do
           :ok ->
             []
 
-          {:error, _code, default_msg} ->
+          {:error, _code, default_msg, meta} ->
             msg = Keyword.get(opts, :message, default_msg)
-            [{field, {msg, [validation: :prosemirror_allowed_marks]}}]
+            [{field, {msg, [validation: :prosemirror_allowed_marks] ++ meta}}]
         end
       end)
     end
@@ -160,11 +197,11 @@ if Code.ensure_loaded?(Ecto.Changeset) do
         {:ok, %Schema{} = schema} ->
           case Validation.validate_node(node, schema, opts) do
             {:ok, _} -> :ok
-            {:error, code, msg} -> {:error, code, msg}
+            {:error, code, msg, meta} -> {:error, code, msg, meta}
           end
 
         {:error, reason} ->
-          {:error, :missing_schema, reason}
+          {:error, :missing_schema, reason, []}
       end
     end
 
@@ -174,16 +211,16 @@ if Code.ensure_loaded?(Ecto.Changeset) do
         {:ok, %Schema{} = schema} ->
           case Validation.decode_and_validate(json, schema, opts) do
             {:ok, _} -> :ok
-            {:error, code, msg} -> {:error, code, msg}
+            {:error, code, msg, meta} -> {:error, code, msg, meta}
           end
 
         {:error, reason} ->
-          {:error, :missing_schema, reason}
+          {:error, :missing_schema, reason, []}
       end
     end
 
     defp do_validate_document(_changeset, _field, _other, _opts) do
-      {:error, :invalid_document, "is not a valid ProseMirror document"}
+      {:error, :invalid_document, "is not a valid ProseMirror document", []}
     end
 
     defp resolve_schema(changeset, field, value, opts) do

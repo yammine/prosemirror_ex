@@ -7,6 +7,7 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
   """
 
   @default_allowed_schemes ["http", "https", "mailto", "tel"]
+  @sanitize_url_opts [:allowed_schemes, :allow_data_images]
 
   @dangerous_tags MapSet.new([
                     "script",
@@ -228,8 +229,16 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
   Sanitizes a URL string against an allowlist of safe schemes.
 
   Returns the cleaned URL string if safe, or `nil` if the URL is empty,
-  malformed, non-binary, or uses a disallowed/dangerous scheme (such as
-  `javascript:`, `vbscript:`, `data:text/html`, `data:image/svg+xml`, etc.).
+  malformed, non-binary, protocol-relative (`//evil.com`), backslash-prefixed
+  (`\\evil.com`, `/\\evil.com`, `\\/evil.com`), or uses a disallowed/dangerous
+  scheme (such as `javascript:`, `vbscript:`, `data:text/html`,
+  `data:image/svg+xml`, etc.).
+
+  Normal single-slash and path-relative URLs (`/path/to/page`, `./foo`,
+  `../bar`, `#anchor`, `?query`) are preserved.
+
+  Raises `ArgumentError` if `opts` contains unknown option keys or is not a
+  keyword list.
 
   ## Options
   - `:allowed_schemes` — list of allowed lowercase schemes
@@ -241,6 +250,8 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
   def sanitize_url(url, opts \\ [])
 
   def sanitize_url(url, opts) when is_binary(url) and is_list(opts) do
+    Keyword.validate!(opts, @sanitize_url_opts)
+
     if String.valid?(url) do
       trimmed = url |> String.replace(@control_chars_regex, "") |> String.trim()
 
@@ -248,14 +259,26 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
         nil
       else
         canonical = canonicalize_url_for_scheme(trimmed)
-        check_url_scheme(canonical, trimmed, opts)
+
+        if network_path_or_backslash_prefixed?(canonical) do
+          nil
+        else
+          check_url_scheme(canonical, trimmed, opts)
+        end
       end
     else
       nil
     end
   end
 
-  def sanitize_url(_url, _opts), do: nil
+  def sanitize_url(_url, opts) when is_list(opts) do
+    Keyword.validate!(opts, @sanitize_url_opts)
+    nil
+  end
+
+  def sanitize_url(_url, opts) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
+  end
 
   @doc """
   Returns `true` if `url` passes `sanitize_url/2`.
@@ -329,6 +352,11 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
   @spec valid_attr_name?(String.t()) :: boolean()
   def valid_attr_name?(attr) when is_binary(attr), do: Regex.match?(@attr_name_regex, attr)
   def valid_attr_name?(_), do: false
+
+  defp network_path_or_backslash_prefixed?(<<"//", _::binary>>), do: true
+  defp network_path_or_backslash_prefixed?(<<"/\\", _::binary>>), do: true
+  defp network_path_or_backslash_prefixed?(<<"\\", _::binary>>), do: true
+  defp network_path_or_backslash_prefixed?(_), do: false
 
   defp canonicalize_url_for_scheme(url) do
     url

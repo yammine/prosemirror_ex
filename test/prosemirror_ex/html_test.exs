@@ -73,7 +73,11 @@ defmodule ProsemirrorEx.HTMLTest do
             "https://example.com/path?a=1&b=2#sec",
             "mailto:user@example.com",
             "tel:+1-555-0100",
+            "/",
             "/docs/guide",
+            "/path/to/page",
+            "/#sec",
+            "/?q=1",
             "./image.png",
             "../parent",
             "#section",
@@ -81,6 +85,69 @@ defmodule ProsemirrorEx.HTMLTest do
             "assets/logo.png"
           ] do
         assert HTML.sanitize_url(safe) == safe
+      end
+    end
+
+    test "rejects protocol-relative and backslash-prefixed URLs while preserving single-slash paths" do
+      schema = Basic.schema()
+
+      for bad <- [
+            "//evil.com",
+            "//evil.com/x",
+            "///evil.com/x",
+            "\\\\evil.com",
+            "\\evil.com",
+            "/\\evil.com",
+            "\\/evil.com",
+            "  //evil.com/x",
+            "/\t/evil.com/x",
+            "\u200B//evil.com/x",
+            "&sol;&sol;evil.com/x",
+            "&#47;&#47;evil.com/x",
+            "&#92;&#92;evil.com/x",
+            "&#x2f;&#x5c;evil.com/x"
+          ] do
+        assert HTML.sanitize_url(bad) == nil, "Expected #{inspect(bad)} to be rejected"
+
+        assert HTML.sanitize_url(bad, allowed_schemes: ["mailto"]) == nil,
+               "Expected #{inspect(bad)} to be rejected with mailto-only allowlist"
+
+        assert HTML.sanitize_url(bad, allowed_schemes: ["https"]) == nil,
+               "Expected #{inspect(bad)} to be rejected with https-only allowlist"
+
+        assert {:ok, parsed} = HTML.parse(schema, ~s|<p><a href="#{bad}">click</a></p>|)
+        assert HTML.to_html(parsed) == "<p>click</p>"
+
+        bad_link = Schema.mark(schema, "link", %{"href" => bad})
+
+        untrusted_doc =
+          Schema.node(schema, "doc", nil, [
+            Schema.node(schema, "paragraph", nil, [Schema.text(schema, "click", [bad_link])])
+          ])
+
+        assert HTML.to_html(untrusted_doc) == "<p><a>click</a></p>"
+      end
+    end
+
+    test "validates keyword options in Sanitizer.sanitize_url/2 and HTML.sanitize_url/2" do
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        HTML.sanitize_url("https://example.com", allowed_scheme: ["https"])
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Sanitizer.sanitize_url("https://example.com", unknown_opt: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Sanitizer.sanitize_url(nil, bad_opt: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Sanitizer.safe_url?("https://example.com", bad_opt: true)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
+        Sanitizer.sanitize_url("https://example.com", :bad_opts)
       end
     end
 

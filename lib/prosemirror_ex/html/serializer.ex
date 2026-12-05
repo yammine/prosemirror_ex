@@ -480,7 +480,9 @@ defmodule ProsemirrorEx.HTML.Serializer do
 
   defp emit_sanitized_attr(key, val_str, true, opts) do
     if Sanitizer.url_attr?(key) do
-      case Sanitizer.sanitize_url(val_str, opts) do
+      url_opts = Keyword.take(opts, [:allowed_schemes, :allow_data_images])
+
+      case Sanitizer.sanitize_url(val_str, url_opts) do
         nil -> []
         safe_url -> [" ", key, "=\"", Sanitizer.escape_html_iodata(safe_url), "\""]
       end

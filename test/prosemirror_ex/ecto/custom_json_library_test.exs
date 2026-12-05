@@ -56,7 +56,12 @@ if Code.ensure_loaded?(Ecto.Changeset) do
         ])
 
       assert :ok == Validation.validate_max_bytes(doc, 10_000)
-      assert {:error, :max_bytes_exceeded, _} = Validation.validate_max_bytes(doc, 5)
+
+      assert {:error, :max_bytes_exceeded, _msg, meta} = Validation.validate_max_bytes(doc, 5)
+      assert meta[:max_bytes] == 5
+      assert is_integer(meta[:size]) and meta[:size] > 5
+
+      assert is_binary(ProsemirrorEx.Ecto.Type.form_value(doc))
 
       cs_ok =
         %CustomJsonArticle{}

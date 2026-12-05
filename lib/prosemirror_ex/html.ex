@@ -47,16 +47,34 @@ defmodule ProsemirrorEx.HTML do
   @doc """
   Serializes a `%Node{}` (or `%Fragment{}`) to HTML iodata.
 
+  Custom `toDOM` callbacks (whether defined in the schema spec or passed via
+  `:nodes` / `:marks`) must return list or tuple `DOMOutputSpec`s (for example
+  `["span", %{"class" => "mention"}, 0]` or `{"span", %{"class" => "mention"}, 0}`),
+  **not** raw HTML strings or Phoenix `~H` (`%Phoenix.LiveView.Rendered{}`)
+  structs.
+
   ## Options
-  - `:nodes` — map of node name => `toDOM` function or `DOMOutputSpec`.
-  - `:marks` — map of mark name => `toDOM` function, `DOMOutputSpec`, or `nil`
-    (to omit the mark).
+  - `:nodes` — map of node name => `toDOM` function or `DOMOutputSpec` (list or
+    tuple spec).
+  - `:marks` — map of mark name => `toDOM` function, `DOMOutputSpec` (list or
+    tuple spec), or `nil` (to omit the mark).
   - `:sanitize_urls` — enforce URL scheme allowlist (default: `true`).
   - `:allowed_schemes` — allowed URL schemes
     (default: `["http", "https", "mailto", "tel"]`).
   - `:allow_data_images` — permit `data:image/(png|jpeg|gif|webp);base64,...`
     (default: `false`).
   - `:xml_void_tags` — emit self-closing `/>` on HTML5 void tags
+    (default: `false`).
+  - `:strip_style_attr` — strip `style` attributes during serialization
+    (default: `true`). Setting `strip_style_attr: false` allows `style`
+    attributes to be emitted, but **warning**: `ProsemirrorEx.HTML` does not
+    parse or validate CSS property values, so enabling this on untrusted
+    documents risks CSS injection (such as `url(...)` exfiltration or UI
+    redressing). Prefer `data-*` attributes or allowlisted CSS classes instead,
+    or strictly validate inline CSS values in your custom `toDOM` callback.
+  - `:allow_unsafe_tags` — allow tags normally blocked by the sanitizer
+    (default: `false`).
+  - `:allow_unsafe_attrs` — allow attributes normally stripped by the sanitizer
     (default: `false`).
   """
   @spec to_iodata(Node.t() | Fragment.t(), keyword()) :: iodata()
@@ -83,6 +101,12 @@ defmodule ProsemirrorEx.HTML do
   Serializes a `%Node{}` (or `%Fragment{}`) to a `{:safe, iodata}` tuple
   compatible with Phoenix HEEx (`Phoenix.HTML.Safe`) with zero runtime
   dependencies.
+
+  Intended for read-only rendering in HEEx templates (e.g.
+  `{ProsemirrorEx.HTML.to_heex(@doc)}`). When mounting an active client-side
+  ProseMirror or Tiptap editor inside a Phoenix LiveView, always place
+  `phx-update="ignore"` on the editor container element so LiveView DOM patches
+  do not overwrite editor-managed DOM state.
   """
   @spec to_heex(Node.t() | Fragment.t(), keyword()) :: {:safe, iodata()}
   def to_heex(node_or_frag, opts \\ []) do
@@ -145,7 +169,11 @@ defmodule ProsemirrorEx.HTML do
 
   @doc """
   Sanitizes a URL against the safe scheme allowlist, returning the cleaned URL
-  or `nil` if rejected.
+  or `nil` if rejected (including protocol-relative `//...` and
+  backslash-prefixed `\\...`, `/\\...`, `\\/...` URLs).
+
+  Accepts `:allowed_schemes` and `:allow_data_images` options; raises
+  `ArgumentError` on unknown option keys.
   """
   @spec sanitize_url(term(), keyword()) :: String.t() | nil
   def sanitize_url(url, opts \\ []), do: Sanitizer.sanitize_url(url, opts)

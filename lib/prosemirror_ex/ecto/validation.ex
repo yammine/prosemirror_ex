@@ -4,7 +4,7 @@ defmodule ProsemirrorEx.Ecto.Validation do
   alias ProsemirrorEx.Model.{Fragment, Mark, MarkType, Node, NodeType, Schema}
 
   @type schema_ref :: Schema.t() | {module(), atom(), [term()]} | (-> Schema.t())
-  @type validation_error :: {:error, atom(), String.t()}
+  @type validation_error :: {:error, atom(), String.t(), keyword()}
 
   @spec validate_schema_ref!(term()) :: schema_ref()
   def validate_schema_ref!(%Schema{} = schema), do: schema
@@ -62,7 +62,7 @@ defmodule ProsemirrorEx.Ecto.Validation do
   end
 
   def decode_and_validate(_other, %Schema{}, _opts) do
-    {:error, :invalid_json, "Expected a ProseMirror JSON map"}
+    {:error, :invalid_json, "expected a ProseMirror JSON map", []}
   end
 
   @spec validate_node(term(), Schema.t(), keyword()) ::
@@ -79,7 +79,7 @@ defmodule ProsemirrorEx.Ecto.Validation do
   end
 
   def validate_node(_other, %Schema{}, _opts) do
-    {:error, :invalid_node, "Expected a ProsemirrorEx.Model.Node struct"}
+    {:error, :invalid_node, "expected a ProsemirrorEx.Model.Node struct", []}
   end
 
   @spec validate_constraints(Node.t(), keyword()) :: :ok | validation_error()
@@ -95,7 +95,7 @@ defmodule ProsemirrorEx.Ecto.Validation do
   @spec validate_not_empty(term()) :: :ok | validation_error()
   def validate_not_empty(%Node{} = node) do
     if empty_document?(node) do
-      {:error, :empty_document, "cannot be empty"}
+      {:error, :empty_document, "cannot be empty", []}
     else
       :ok
     end
@@ -104,14 +104,14 @@ defmodule ProsemirrorEx.Ecto.Validation do
   def validate_not_empty(json) when is_map(json) and not is_struct(json) do
     with :ok <- validate_json_tree(json) do
       if empty_json_document?(json) do
-        {:error, :empty_document, "cannot be empty"}
+        {:error, :empty_document, "cannot be empty", []}
       else
         :ok
       end
     end
   end
 
-  def validate_not_empty(_other), do: {:error, :invalid_document, "is invalid"}
+  def validate_not_empty(_other), do: {:error, :invalid_document, "is invalid", []}
 
   @spec validate_max_bytes(term(), pos_integer()) :: :ok | validation_error()
   def validate_max_bytes(%Node{} = node, max_bytes)
@@ -122,13 +122,14 @@ defmodule ProsemirrorEx.Ecto.Validation do
 
       if size > max_bytes do
         {:error, :max_bytes_exceeded,
-         "exceeds maximum size of #{max_bytes} bytes (got #{size} bytes)"}
+         "exceeds maximum size of %{max_bytes} bytes (got %{size} bytes)",
+         [max_bytes: max_bytes, size: size]}
       else
         :ok
       end
     else
       {:error, _} ->
-        {:error, :invalid_document, "cannot be encoded as JSON"}
+        {:error, :invalid_document, "cannot be encoded as JSON", []}
     end
   end
 
@@ -140,17 +141,18 @@ defmodule ProsemirrorEx.Ecto.Validation do
 
         if size > max_bytes do
           {:error, :max_bytes_exceeded,
-           "exceeds maximum size of #{max_bytes} bytes (got #{size} bytes)"}
+           "exceeds maximum size of %{max_bytes} bytes (got %{size} bytes)",
+           [max_bytes: max_bytes, size: size]}
         else
           :ok
         end
 
       {:error, _} ->
-        {:error, :invalid_json, "cannot be encoded as JSON"}
+        {:error, :invalid_json, "cannot be encoded as JSON", []}
     end
   end
 
-  def validate_max_bytes(_other, _max_bytes), do: {:error, :invalid_document, "is invalid"}
+  def validate_max_bytes(_other, _max_bytes), do: {:error, :invalid_document, "is invalid", []}
 
   @spec validate_max_depth(term(), pos_integer()) :: :ok | validation_error()
   def validate_max_depth(%Node{} = node, max_depth)
@@ -158,7 +160,8 @@ defmodule ProsemirrorEx.Ecto.Validation do
     depth = node_depth(node)
 
     if depth > max_depth do
-      {:error, :max_depth_exceeded, "exceeds maximum depth of #{max_depth} (got #{depth})"}
+      {:error, :max_depth_exceeded, "exceeds maximum depth of %{max_depth} (got %{depth})",
+       [max_depth: max_depth, depth: depth]}
     else
       :ok
     end
@@ -169,14 +172,15 @@ defmodule ProsemirrorEx.Ecto.Validation do
     with :ok <- validate_json_tree(json),
          {:ok, depth} <- json_depth(json) do
       if depth > max_depth do
-        {:error, :max_depth_exceeded, "exceeds maximum depth of #{max_depth} (got #{depth})"}
+        {:error, :max_depth_exceeded, "exceeds maximum depth of %{max_depth} (got %{depth})",
+         [max_depth: max_depth, depth: depth]}
       else
         :ok
       end
     end
   end
 
-  def validate_max_depth(_other, _max_depth), do: {:error, :invalid_document, "is invalid"}
+  def validate_max_depth(_other, _max_depth), do: {:error, :invalid_document, "is invalid", []}
 
   @spec validate_allowed_nodes(term(), MapSet.t(String.t()) | [String.t() | atom()]) ::
           :ok | validation_error()
@@ -188,7 +192,7 @@ defmodule ProsemirrorEx.Ecto.Validation do
         :ok
 
       bad_name ->
-        {:error, :disallowed_node, "contains disallowed node type #{inspect(bad_name)}"}
+        {:error, :disallowed_node, "contains disallowed node type %{node}", [node: bad_name]}
     end
   end
 
@@ -201,15 +205,15 @@ defmodule ProsemirrorEx.Ecto.Validation do
           :ok
 
         :invalid ->
-          {:error, :invalid_document, "is invalid"}
+          {:error, :invalid_document, "is invalid", []}
 
         bad_name ->
-          {:error, :disallowed_node, "contains disallowed node type #{inspect(bad_name)}"}
+          {:error, :disallowed_node, "contains disallowed node type %{node}", [node: bad_name]}
       end
     end
   end
 
-  def validate_allowed_nodes(_other, _allowed), do: {:error, :invalid_document, "is invalid"}
+  def validate_allowed_nodes(_other, _allowed), do: {:error, :invalid_document, "is invalid", []}
 
   @spec validate_allowed_marks(term(), MapSet.t(String.t()) | [String.t() | atom()]) ::
           :ok | validation_error()
@@ -221,7 +225,7 @@ defmodule ProsemirrorEx.Ecto.Validation do
         :ok
 
       bad_name ->
-        {:error, :disallowed_mark, "contains disallowed mark type #{inspect(bad_name)}"}
+        {:error, :disallowed_mark, "contains disallowed mark type %{mark}", [mark: bad_name]}
     end
   end
 
@@ -234,15 +238,15 @@ defmodule ProsemirrorEx.Ecto.Validation do
           :ok
 
         :invalid ->
-          {:error, :invalid_document, "is invalid"}
+          {:error, :invalid_document, "is invalid", []}
 
         bad_name ->
-          {:error, :disallowed_mark, "contains disallowed mark type #{inspect(bad_name)}"}
+          {:error, :disallowed_mark, "contains disallowed mark type %{mark}", [mark: bad_name]}
       end
     end
   end
 
-  def validate_allowed_marks(_other, _allowed), do: {:error, :invalid_document, "is invalid"}
+  def validate_allowed_marks(_other, _allowed), do: {:error, :invalid_document, "is invalid", []}
 
   @spec normalize_name_set([String.t() | atom()] | MapSet.t(String.t() | atom())) ::
           MapSet.t(String.t())
@@ -254,19 +258,39 @@ defmodule ProsemirrorEx.Ecto.Validation do
     MapSet.new(list, &to_string/1)
   end
 
+  @spec check_top_node(Node.t(), Schema.t(), keyword()) :: :ok | validation_error()
+  def check_top_node(node, schema, opts) do
+    if Keyword.get(opts, :require_top_node, true) do
+      case schema.top_node_type do
+        %NodeType{name: expected} when is_binary(expected) ->
+          if node.type.name == expected do
+            :ok
+          else
+            {:error, :invalid_top_node, "expected top node type %{expected}, got %{actual}",
+             [expected: expected, actual: node.type.name]}
+          end
+
+        _ ->
+          {:error, :invalid_schema, "schema is missing its top node type", []}
+      end
+    else
+      :ok
+    end
+  end
+
   # ── Internal helpers ─────────────────────────────────────────────────
 
   defp decode_json(schema, json) do
     case Node.decode(schema, json) do
       {:ok, node} -> {:ok, node}
-      {:error, reason} -> {:error, :invalid_document, reason}
+      {:error, reason} -> {:error, :invalid_document, reason, []}
     end
   end
 
   defp validate_basic_node(node) do
     case Node.validate(node) do
       {:ok, _} -> {:ok, node}
-      {:error, reason} -> {:error, :invalid_document, reason}
+      {:error, reason} -> {:error, :invalid_document, reason, []}
     end
   end
 
@@ -276,30 +300,11 @@ defmodule ProsemirrorEx.Ecto.Validation do
     e -> {:error, e}
   end
 
-  defp check_top_node(node, schema, opts) do
-    if Keyword.get(opts, :require_top_node, true) do
-      case schema.top_node_type do
-        %NodeType{name: expected} when is_binary(expected) ->
-          if node.type.name == expected do
-            :ok
-          else
-            {:error, :invalid_top_node,
-             "expected top node type #{inspect(expected)}, got #{inspect(node.type.name)}"}
-          end
-
-        _ ->
-          {:error, :invalid_schema, "schema is missing its top node type"}
-      end
-    else
-      :ok
-    end
-  end
-
   defp check_subtree_against_schema(node, schema, is_root?) do
     do_check_subtree(node, schema, is_root?)
     :ok
   rescue
-    e -> {:error, :schema_mismatch, Exception.message(e)}
+    e -> {:error, :schema_mismatch, Exception.message(e), []}
   end
 
   defp do_check_subtree(%Node{text: text} = node, %Schema{} = schema, _is_root?)
@@ -418,11 +423,11 @@ defmodule ProsemirrorEx.Ecto.Validation do
     end
   end
 
-  defp validate_json_tree(_other), do: {:error, :invalid_document, "is invalid"}
+  defp validate_json_tree(_other), do: {:error, :invalid_document, "is invalid", []}
 
   defp validate_json_attrs(nil), do: :ok
   defp validate_json_attrs(attrs) when is_map(attrs) and not is_struct(attrs), do: :ok
-  defp validate_json_attrs(_), do: {:error, :invalid_document, "is invalid"}
+  defp validate_json_attrs(_), do: {:error, :invalid_document, "is invalid", []}
 
   defp validate_json_marks(nil), do: :ok
 
@@ -430,11 +435,11 @@ defmodule ProsemirrorEx.Ecto.Validation do
     if Enum.all?(marks, &valid_json_mark?/1) do
       :ok
     else
-      {:error, :invalid_document, "is invalid"}
+      {:error, :invalid_document, "is invalid", []}
     end
   end
 
-  defp validate_json_marks(_), do: {:error, :invalid_document, "is invalid"}
+  defp validate_json_marks(_), do: {:error, :invalid_document, "is invalid", []}
 
   defp valid_json_mark?(%{"type" => type} = mark)
        when is_binary(type) and byte_size(type) > 0 and not is_struct(mark) do
@@ -447,7 +452,7 @@ defmodule ProsemirrorEx.Ecto.Validation do
     if is_binary(Map.get(json, "text")) and Map.get(json, "content") == nil do
       :ok
     else
-      {:error, :invalid_document, "is invalid"}
+      {:error, :invalid_document, "is invalid", []}
     end
   end
 
@@ -455,7 +460,7 @@ defmodule ProsemirrorEx.Ecto.Validation do
     case Map.get(json, "content") do
       nil -> :ok
       children when is_list(children) -> :ok
-      _ -> {:error, :invalid_document, "is invalid"}
+      _ -> {:error, :invalid_document, "is invalid", []}
     end
   end
 
@@ -465,12 +470,12 @@ defmodule ProsemirrorEx.Ecto.Validation do
     Enum.reduce_while(children, :ok, fn child, :ok ->
       case validate_json_tree(child) do
         :ok -> {:cont, :ok}
-        {:error, _, _} = err -> {:halt, err}
+        {:error, _, _, _} = err -> {:halt, err}
       end
     end)
   end
 
-  defp validate_json_children(_), do: {:error, :invalid_document, "is invalid"}
+  defp validate_json_children(_), do: {:error, :invalid_document, "is invalid", []}
 
   defp empty_json_document?(%{"type" => "text", "text" => text}) when is_binary(text) do
     String.trim(text) == ""
@@ -519,7 +524,7 @@ defmodule ProsemirrorEx.Ecto.Validation do
     Enum.reduce_while(children, {:ok, 1}, fn child, {:ok, max_depth} ->
       case json_depth(child) do
         {:ok, d} -> {:cont, {:ok, max(max_depth, 1 + d)}}
-        {:error, _, _} = err -> {:halt, err}
+        {:error, _, _, _} = err -> {:halt, err}
       end
     end)
   end
@@ -529,13 +534,13 @@ defmodule ProsemirrorEx.Ecto.Validation do
 
   defp json_depth(%{} = json) when not is_struct(json) do
     if Map.has_key?(json, "content") do
-      {:error, :invalid_document, "is invalid"}
+      {:error, :invalid_document, "is invalid", []}
     else
       {:ok, 1}
     end
   end
 
-  defp json_depth(_), do: {:error, :invalid_document, "is invalid"}
+  defp json_depth(_), do: {:error, :invalid_document, "is invalid", []}
 
   defp find_disallowed_node(%Node{type: %{name: name}} = node, allowed_set) do
     if MapSet.member?(allowed_set, name) do
