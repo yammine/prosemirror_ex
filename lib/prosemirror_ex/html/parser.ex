@@ -15,6 +15,8 @@ defmodule ProsemirrorEx.HTML.Parser do
 
   @opt_preserve_ws 1
   @opt_preserve_ws_full 2
+  @max_colspan 1000
+  @max_rowspan 1000
 
   @basic_node_parse_dom Basic.parse_dom().nodes
   @basic_mark_parse_dom Basic.parse_dom().marks
@@ -398,14 +400,14 @@ defmodule ProsemirrorEx.HTML.Parser do
     allowed = allowed_attrs || %{}
 
     %{}
-    |> maybe_put_int_attr(dom.attrs, allowed, "colspan")
-    |> maybe_put_int_attr(dom.attrs, allowed, "rowspan")
+    |> maybe_put_int_attr(dom.attrs, allowed, "colspan", @max_colspan)
+    |> maybe_put_int_attr(dom.attrs, allowed, "rowspan", @max_rowspan)
     |> maybe_put_colwidth_attr(dom.attrs, allowed)
   end
 
-  defp maybe_put_int_attr(res, attrs, allowed, key) do
+  defp maybe_put_int_attr(res, attrs, allowed, key, max_val) do
     if Map.has_key?(allowed, key) do
-      case parse_positive_int(Map.get(attrs, key)) do
+      case parse_positive_int(Map.get(attrs, key), max_val) do
         nil -> res
         n -> Map.put(res, key, n)
       end
@@ -444,14 +446,14 @@ defmodule ProsemirrorEx.HTML.Parser do
 
   defp parse_non_neg_int(_), do: nil
 
-  defp parse_positive_int(val) when is_binary(val) do
+  defp parse_positive_int(val, max_val) when is_binary(val) do
     case Integer.parse(String.trim(val)) do
-      {n, ""} when n > 0 -> n
+      {n, ""} when n > 0 -> min(n, max_val)
       _ -> nil
     end
   end
 
-  defp parse_positive_int(_), do: nil
+  defp parse_positive_int(_, _max_val), do: nil
 
   defp builtin_mark_parse_dom(name) do
     Map.get(@basic_mark_parse_dom, name) ||
@@ -1163,7 +1165,8 @@ defmodule ProsemirrorEx.HTML.Parser do
       if rule.preserve_whitespace == nil, do: local_preserve, else: rule.preserve_whitespace
 
     if node_type.is_leaf do
-      node = NodeType.create(node_type, attrs, nil, [])
+      canonical_type = Map.fetch!(state.parser.schema.nodes, node_type.name)
+      node = NodeType.create(canonical_type, attrs, nil, [])
       insert_node(state, node)
     else
       case find_place(state.stack, node_type) do
@@ -1554,7 +1557,8 @@ defmodule ProsemirrorEx.HTML.Parser do
 
   defp insert_text_with_linebreaks(state, [head | tail], lbr_type) do
     state = if head == "", do: state, else: insert_text_string(state, head)
-    state = insert_node(state, NodeType.create(lbr_type, nil, nil, []))
+    canonical_lbr = Map.fetch!(state.parser.schema.nodes, lbr_type.name)
+    state = insert_node(state, NodeType.create(canonical_lbr, nil, nil, []))
     insert_text_with_linebreaks(state, tail, lbr_type)
   end
 
@@ -1755,7 +1759,8 @@ defmodule ProsemirrorEx.HTML.Parser do
 
     frag = Fragment.from_array(Enum.reverse(content_rev))
     frag = ensure_valid_fragment(cx.type, frag, parser)
-    NodeType.create(cx.type, cx.attrs, frag, cx.marks)
+    canonical_type = Map.fetch!(parser.schema.nodes, cx.type.name)
+    NodeType.create(canonical_type, cx.attrs, frag, cx.marks)
   end
 
   defp strip_trailing_space_rev([last | rest], schema) do
@@ -1780,10 +1785,12 @@ defmodule ProsemirrorEx.HTML.Parser do
 
   defp strip_trailing_space_rev([], _schema), do: []
 
-  defp ensure_valid_fragment(type, frag, _parser) do
+  defp ensure_valid_fragment(type, frag, parser) do
     if type.content_match == nil do
       frag
     else
+      canonical_nodes = parser.schema.nodes
+
       case ContentMatch.match_fragment(type.content_match, frag) do
         %ContentMatch{valid_end: true} ->
           frag
@@ -1791,7 +1798,7 @@ defmodule ProsemirrorEx.HTML.Parser do
         %ContentMatch{} = matched ->
           case ContentMatch.fill_before(matched, Fragment.empty(), true) do
             nil -> frag
-            filled -> Fragment.append(frag, filled)
+            filled -> Fragment.append(frag, canonicalize_fragment_types(filled, canonical_nodes))
           end
 
         nil ->
@@ -1799,14 +1806,33 @@ defmodule ProsemirrorEx.HTML.Parser do
             nil ->
               case ContentMatch.fill_before(type.content_match, Fragment.empty(), true) do
                 nil -> frag
-                filled -> filled
+                filled -> canonicalize_fragment_types(filled, canonical_nodes)
               end
 
             filled ->
-              Fragment.append(filled, frag)
+              Fragment.append(canonicalize_fragment_types(filled, canonical_nodes), frag)
           end
       end
     end
+  end
+
+  defp canonicalize_fragment_types(nil, _canonical_nodes), do: nil
+  defp canonicalize_fragment_types(%Fragment{content: []}, _canonical_nodes), do: Fragment.empty()
+
+  defp canonicalize_fragment_types(%Fragment{content: children}, canonical_nodes) do
+    children
+    |> Enum.map(&canonicalize_node_types(&1, canonical_nodes))
+    |> Fragment.from_array()
+  end
+
+  defp canonicalize_node_types(%Node{text: text} = node, canonical_nodes) when is_binary(text) do
+    canonical = Map.fetch!(canonical_nodes, node.type.name)
+    if node.type == canonical, do: node, else: %{node | type: canonical}
+  end
+
+  defp canonicalize_node_types(%Node{type: type, content: content} = node, canonical_nodes) do
+    canonical = Map.fetch!(canonical_nodes, type.name)
+    %{node | type: canonical, content: canonicalize_fragment_types(content, canonical_nodes)}
   end
 
   defp allowed_mark_set(_node_type, []), do: []

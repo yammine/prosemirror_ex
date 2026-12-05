@@ -57,11 +57,17 @@ defmodule ProsemirrorEx.Markdown.SchemaMap do
   """
   @spec build(Schema.t(), keyword()) :: t()
   def build(%Schema{} = schema, opts \\ []) when is_list(opts) do
-    hydrated_types = prehydrate_schema_types(schema)
+    hydrated_types =
+      if Keyword.get(opts, :hydrate, true) do
+        prehydrate_schema_types(schema)
+      else
+        %{}
+      end
+
     node_overrides = normalize_overrides(Keyword.get(opts, :nodes))
     mark_overrides = normalize_overrides(Keyword.get(opts, :marks))
 
-    nodes = resolve_nodes(schema, hydrated_types, node_overrides)
+    nodes = resolve_nodes(schema, schema.nodes, node_overrides)
     marks = resolve_marks(schema, mark_overrides)
 
     node_roles = build_reverse_roles(nodes)

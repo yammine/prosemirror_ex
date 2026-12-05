@@ -64,7 +64,7 @@ defmodule ProsemirrorEx.Markdown.Serializer do
 
     schema_map =
       case resolved_schema do
-        %Schema{} = s -> SchemaMap.build(s, opts)
+        %Schema{} = s -> SchemaMap.build(s, Keyword.put(opts, :hydrate, false))
         _ -> nil
       end
 
@@ -81,7 +81,9 @@ defmodule ProsemirrorEx.Markdown.Serializer do
     }
   end
 
-  defp extract_schema(%Node{type: %NodeType{schema: %Schema{} = s}}), do: s
+  defp extract_schema(%Node{type: %NodeType{schema: %Schema{top_node_type: %NodeType{}} = s}}),
+    do: s
+
   defp extract_schema(_), do: nil
 
   defp normalize_opt_map(map) when is_map(map) and not is_struct(map), do: map

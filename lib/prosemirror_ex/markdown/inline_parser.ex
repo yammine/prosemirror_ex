@@ -34,7 +34,9 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
     ctx = %{
       strikethrough?: Keyword.get(opts, :strikethrough, false),
       sanitize_urls?: Keyword.get(opts, :sanitize_urls, true),
-      sanitize_opts: Keyword.take(opts, [:allowed_schemes, :allow_data_images])
+      sanitize_opts: Keyword.take(opts, [:allowed_schemes, :allow_data_images]),
+      min_rparen_tail: compute_min_rparen_tail(raw),
+      open_brackets: 0
     }
 
     tokens_rev = scan(raw, nil, 0, [], ctx)
@@ -87,17 +89,21 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
 
   defp scan(<<"![", rest::binary>>, _prev, id, acc, ctx) do
     token = {:bracket, id, :image, true}
-    scan(rest, ?[, id + 1, [token | acc], ctx)
+    scan(rest, ?[, id + 1, [token | acc], %{ctx | open_brackets: ctx.open_brackets + 1})
   end
 
   defp scan(<<"[", rest::binary>>, _prev, id, acc, ctx) do
     token = {:bracket, id, :link, true}
-    scan(rest, ?[, id + 1, [token | acc], ctx)
+    scan(rest, ?[, id + 1, [token | acc], %{ctx | open_brackets: ctx.open_brackets + 1})
+  end
+
+  defp scan(<<"]", rest::binary>>, _prev, id, acc, %{open_brackets: 0} = ctx) do
+    scan(rest, ?], id + 1, prepend_text(acc, "]"), ctx)
   end
 
   defp scan(<<"]", rest::binary>>, _prev, id, acc, ctx) do
-    {next_acc, next_rest, next_prev} = handle_close_bracket(acc, rest, ctx)
-    scan(next_rest, next_prev, id + 1, next_acc, ctx)
+    {next_acc, next_rest, next_prev, next_ctx} = handle_close_bracket(acc, rest, ctx)
+    scan(next_rest, next_prev, id + 1, next_acc, next_ctx)
   end
 
   defp scan(<<"<", _::binary>> = str, _prev, id, acc, ctx) do
@@ -162,7 +168,7 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
 
   defp take_plain_chunk(str, strike?) do
     {bytes, last_cp} = scan_plain_bytes(str, 0, nil, strike?)
-    chunk = binary_part(str, 0, bytes)
+    chunk = str |> binary_part(0, bytes) |> copy_if_pinned()
     rest = binary_part(str, bytes, byte_size(str) - bytes)
     {chunk, rest, last_cp}
   end
@@ -228,9 +234,9 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
 
     if byte_size(replaced) >= 2 and String.starts_with?(replaced, " ") and
          String.ends_with?(replaced, " ") and String.trim(replaced, " ") != "" do
-      binary_part(replaced, 1, byte_size(replaced) - 2)
+      replaced |> binary_part(1, byte_size(replaced) - 2) |> copy_if_pinned()
     else
-      replaced
+      copy_if_pinned(replaced)
     end
   end
 
@@ -262,7 +268,7 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
       end
 
     if safe_url do
-      {:ok, {:link, safe_url, nil, [{:text, display}]}, rest}
+      {:ok, {:link, copy_if_pinned(safe_url), nil, [{:text, copy_if_pinned(display)}]}, rest}
     else
       :no_match
     end
@@ -273,19 +279,20 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
   defp handle_close_bracket(acc, rest, ctx) do
     case split_at_top_bracket(acc, []) do
       :none ->
-        {prepend_text(acc, "]"), rest, ?]}
+        {prepend_text(acc, "]"), rest, ?], %{ctx | open_brackets: 0}}
 
       {:found, {:bracket, _id, type, false}, _inside_rev, _outside_rev} ->
         replaced = replace_bracket_with_text(acc, type)
-        {prepend_text(replaced, "]"), rest, ?]}
+        {prepend_text(replaced, "]"), rest, ?], %{ctx | open_brackets: ctx.open_brackets - 1}}
 
       {:found, {:bracket, _id, type, true}, inside_rev, outside_rev} ->
-        resolve_open_bracket(type, inside_rev, outside_rev, acc, rest, ctx)
+        next_ctx = %{ctx | open_brackets: ctx.open_brackets - 1}
+        resolve_open_bracket(type, inside_rev, outside_rev, acc, rest, next_ctx)
     end
   end
 
   defp resolve_open_bracket(type, inside_rev, outside_rev, acc, rest, ctx) do
-    case parse_inline_link_tail(rest) do
+    case parse_inline_link_tail(rest, ctx) do
       {:ok, dest, title, next_rest} ->
         children =
           inside_rev
@@ -297,7 +304,7 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
 
       :error ->
         replaced = replace_bracket_with_text(acc, type)
-        {prepend_text(replaced, "]"), rest, ?]}
+        {prepend_text(replaced, "]"), rest, ?], ctx}
     end
   end
 
@@ -311,17 +318,17 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
 
     if safe_href do
       deactivated_outside = deactivate_link_brackets(outside_rev)
-      node = {:link, safe_href, title, children}
-      {[node | deactivated_outside], next_rest, ?)}
+      node = {:link, copy_if_pinned(safe_href), copy_if_pinned(title), children}
+      {[node | deactivated_outside], next_rest, ?), ctx}
     else
       # XSS / unsafe URL: strip the link mark while preserving inner text
       next_acc = Enum.reverse(children) ++ outside_rev
-      {next_acc, next_rest, ?)}
+      {next_acc, next_rest, ?), ctx}
     end
   end
 
   defp finish_link_or_image(:image, dest, title, children, outside_rev, next_rest, ctx) do
-    alt = extract_plain_text(children)
+    alt = children |> extract_plain_text() |> copy_if_pinned()
 
     safe_src =
       if ctx.sanitize_urls? do
@@ -332,12 +339,17 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
 
     next_acc =
       cond do
-        safe_src != nil -> [{:image, safe_src, alt, title} | outside_rev]
-        alt != "" -> prepend_text(outside_rev, alt)
-        true -> outside_rev
+        safe_src != nil ->
+          [{:image, copy_if_pinned(safe_src), alt, copy_if_pinned(title)} | outside_rev]
+
+        alt != "" ->
+          prepend_text(outside_rev, alt)
+
+        true ->
+          outside_rev
       end
 
-    {next_acc, next_rest, ?)}
+    {next_acc, next_rest, ?), ctx}
   end
 
   defp split_at_top_bracket([], _inside_rev), do: :none
@@ -381,7 +393,8 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
 
   # ── Link Destination & Title Parser ──────────────────────────────────
 
-  defp parse_inline_link_tail("(" <> rest) do
+  defp parse_inline_link_tail("(" <> rest, %{min_rparen_tail: min_tail})
+       when byte_size(rest) >= min_tail do
     rest1 = skip_optional_link_ws(rest)
 
     with {:ok, dest, rest2} <- parse_link_dest(rest1),
@@ -393,7 +406,7 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
     end
   end
 
-  defp parse_inline_link_tail(_), do: :error
+  defp parse_inline_link_tail(_rest, _ctx), do: :error
 
   defp parse_link_dest("<" <> rest) do
     scan_angle_dest(rest, [])
@@ -451,6 +464,8 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
   defp scan_bare_dest("(" <> rest, parens, acc) when parens < 32 do
     scan_bare_dest(rest, parens + 1, ["(" | acc])
   end
+
+  defp scan_bare_dest("(" <> _rest, _parens, _acc), do: :error
 
   defp scan_bare_dest(")" <> rest, parens, acc) when parens > 0 do
     scan_bare_dest(rest, parens - 1, [")" | acc])
@@ -582,59 +597,81 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
   end
 
   defp resolve_emphasis(tokens) do
-    do_resolve_emphasis(tokens, [])
+    tokens
+    |> do_resolve_emphasis([], 1, %{})
     |> Enum.reverse()
-    |> Enum.map(&delim_to_text/1)
+    |> Enum.map(fn {_seq, token} -> delim_to_text(token) end)
   end
 
-  defp do_resolve_emphasis([], acc_rev), do: acc_rev
+  defp do_resolve_emphasis([], acc_rev, _next_seq, _openers_bottom), do: acc_rev
 
   defp do_resolve_emphasis(
          [{:delim, _id, ch, count, orig, can_open, true} = closer | rest],
-         acc_rev
+         acc_rev,
+         next_seq,
+         openers_bottom
        )
        when count > 0 do
-    case find_matching_opener(acc_rev, ch, count, orig, can_open, []) do
-      {:found, opener, between, before_rev} ->
-        apply_emphasis_match(opener, closer, between, before_rev, rest)
+    bottom_key = {ch, rem(orig, 3), can_open}
+    bottom_seq = Map.get(openers_bottom, bottom_key, 0)
+
+    case find_matching_opener(acc_rev, bottom_seq, closer, []) do
+      {:found, opener_entry, between, before_rev} ->
+        apply_emphasis_match(
+          opener_entry,
+          closer,
+          between,
+          before_rev,
+          rest,
+          next_seq,
+          openers_bottom
+        )
 
       :none ->
+        updated_bottom = Map.put(openers_bottom, bottom_key, next_seq - 1)
+
         next_acc =
           if can_open do
-            [closer | acc_rev]
+            [{next_seq, closer} | acc_rev]
           else
-            [{:text, String.duplicate(<<ch>>, count)} | acc_rev]
+            [{next_seq, {:text, String.duplicate(<<ch>>, count)}} | acc_rev]
           end
 
-        do_resolve_emphasis(rest, next_acc)
+        do_resolve_emphasis(rest, next_acc, next_seq + 1, updated_bottom)
     end
   end
 
-  defp do_resolve_emphasis([token | rest], acc_rev) do
-    do_resolve_emphasis(rest, [token | acc_rev])
+  defp do_resolve_emphasis([token | rest], acc_rev, next_seq, openers_bottom) do
+    do_resolve_emphasis(rest, [{next_seq, token} | acc_rev], next_seq + 1, openers_bottom)
   end
 
   defp apply_emphasis_match(
-         {:delim, o_id, ch, o_count, o_orig, o_open, o_close},
+         {o_seq, {:delim, o_id, ch, o_count, o_orig, o_open, o_close}},
          {:delim, c_id, ch, c_count, c_orig, c_open, c_close},
          between,
          before_rev,
-         rest
+         rest,
+         next_seq,
+         openers_bottom
        ) do
     use_n = if o_count >= 2 and c_count >= 2, do: 2, else: 1
 
     inner =
       between
-      |> Enum.map(&delim_to_text/1)
+      |> Enum.map(fn {_seq, token} -> delim_to_text(token) end)
       |> coalesce_text()
 
     wrapped = wrap_emphasis(ch, use_n, inner)
 
     updated_before_rev =
       if o_count - use_n > 0 do
-        [wrapped, {:delim, o_id, ch, o_count - use_n, o_orig, o_open, o_close} | before_rev]
+        [
+          {next_seq, wrapped},
+          {o_seq, {:delim, o_id, ch, o_count - use_n, o_orig, o_open, o_close}}
+          | before_rev
+        ]
       else
-        [wrapped | before_rev]
+        [{next_seq, wrapped} | before_rev]
       end
 
     remaining_c = c_count - use_n
@@ -646,29 +683,32 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
         rest
       end
 
-    do_resolve_emphasis(next_rest, updated_before_rev)
+    do_resolve_emphasis(next_rest, updated_before_rev, next_seq + 1, openers_bottom)
   end
 
-  defp find_matching_opener([], _ch, _c_count, _c_orig, _c_open, _between), do: :none
+  defp find_matching_opener([], _bottom_seq, _closer, _between), do: :none
+
+  defp find_matching_opener([{seq, _} | _before_rev], bottom_seq, _closer, _between)
+       when seq <= bottom_seq do
+    :none
+  end
 
   defp find_matching_opener(
-         [{:delim, _, ch, o_count, o_orig, true, o_close} = opener | before_rev],
-         ch,
-         c_count,
-         c_orig,
-         c_open,
+         [{o_seq, {:delim, _, ch, o_count, o_orig, true, o_close} = opener} | before_rev],
+         bottom_seq,
+         {:delim, _, ch, c_count, c_orig, c_open, _c_close} = closer,
          between
        )
        when o_count > 0 do
     if valid_delim_pair?(ch, o_count, o_orig, o_close, c_count, c_orig, c_open) do
-      {:found, opener, between, before_rev}
+      {:found, {o_seq, opener}, between, before_rev}
     else
-      find_matching_opener(before_rev, ch, c_count, c_orig, c_open, [opener | between])
+      find_matching_opener(before_rev, bottom_seq, closer, [{o_seq, opener} | between])
     end
   end
 
-  defp find_matching_opener([head | tail], ch, c_count, c_orig, c_open, between) do
-    find_matching_opener(tail, ch, c_count, c_orig, c_open, [head | between])
+  defp find_matching_opener([head | tail], bottom_seq, closer, between) do
+    find_matching_opener(tail, bottom_seq, closer, [head | between])
   end
 
   defp valid_delim_pair?(?~, o_count, _o_orig, _o_close, c_count, _c_orig, _c_open) do
@@ -752,4 +792,37 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
   end
 
   defp punctuation_cp?(cp), do: Regex.match?(@unicode_punct_regex, <<cp::utf8>>)
+
+  defp compute_min_rparen_tail(raw) do
+    case :binary.match(raw, ")") do
+      :nomatch ->
+        byte_size(raw) + 1
+
+      {first_pos, 1} ->
+        last_pos = find_last_byte(raw, ?), byte_size(raw) - 1, first_pos)
+        byte_size(raw) - last_pos
+    end
+  end
+
+  defp find_last_byte(_bin, _byte, idx, min_pos) when idx <= min_pos, do: min_pos
+
+  defp find_last_byte(bin, byte, idx, min_pos) do
+    if :binary.at(bin, idx) == byte do
+      idx
+    else
+      find_last_byte(bin, byte, idx - 1, min_pos)
+    end
+  end
+
+  defp copy_if_pinned(bin) when is_binary(bin) do
+    ref_size = :binary.referenced_byte_size(bin)
+
+    if ref_size > 64 and ref_size > byte_size(bin) * 2 do
+      :binary.copy(bin)
+    else
+      bin
+    end
+  end
+
+  defp copy_if_pinned(other), do: other
 end

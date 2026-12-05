@@ -136,7 +136,7 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
   @attr_name_regex ~r/\A[a-zA-Z_:][a-zA-Z0-9_.:-]*\z/
   @scheme_regex ~r/\A([a-z][a-z0-9+.-]*):(.*)\z/s
   @data_raster_regex ~r/\Aimage\/(?:png|jpeg|jpg|gif|webp);base64,[a-z0-9+\/]+=*\z/i
-  @control_ws_regex ~r/[\x00-\x20\x7F\x{00A0}\x{200B}-\x{200D}\x{FEFF}]+/u
+  @control_ws_regex ~r/[\x00-\x20\x7F\x{0085}\p{Cc}\p{Z}\p{Cf}]+/u
   @control_chars_regex ~r/[\x00-\x1F\x7F]+/
 
   @doc """
@@ -241,13 +241,17 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
   def sanitize_url(url, opts \\ [])
 
   def sanitize_url(url, opts) when is_binary(url) and is_list(opts) do
-    trimmed = url |> String.replace(@control_chars_regex, "") |> String.trim()
+    if String.valid?(url) do
+      trimmed = url |> String.replace(@control_chars_regex, "") |> String.trim()
 
-    if trimmed == "" do
-      nil
+      if trimmed == "" do
+        nil
+      else
+        canonical = canonicalize_url_for_scheme(trimmed)
+        check_url_scheme(canonical, trimmed, opts)
+      end
     else
-      canonical = canonicalize_url_for_scheme(url)
-      check_url_scheme(canonical, trimmed, opts)
+      nil
     end
   end
 
@@ -329,6 +333,7 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
   defp canonicalize_url_for_scheme(url) do
     url
     |> decode_entities_loop(3)
+    |> String.trim()
     |> String.replace(@control_ws_regex, "")
     |> String.downcase()
   end
@@ -384,6 +389,7 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
     |> decode_scheme_percent_loop(3)
     |> decode_entities_loop(3)
     |> decode_scheme_percent_loop(2)
+    |> String.trim()
     |> String.replace(@control_ws_regex, "")
     |> String.downcase()
   end
