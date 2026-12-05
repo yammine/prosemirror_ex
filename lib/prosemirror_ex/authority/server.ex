@@ -66,8 +66,9 @@ defmodule ProsemirrorEx.Authority.Server do
     returns `{:ok, state, {:continue, :hydrate}}` so supervisors (e.g. `DynamicSupervisor`)
     do not block on `Store.load/1` or document decoding during cold start.
   - `:snapshot_every` (optional) - positive integer or `nil` (default `nil`). When set to `n`,
-    calls `Store.save_snapshot/3` every `n` accepted steps and on graceful idle/normal shutdown
-    when unsnapshotted steps exist.
+    calls `Store.save_snapshot/3` every `n` accepted steps and on graceful idle, normal, or
+    supervisor shutdown when unsnapshotted steps exist (enables `:trap_exit` so `terminate/2`
+    runs on supervisor `:shutdown`).
   - `:crash_on_store_error` (optional) - boolean (default `false`). When `true`, unexpected
     exceptions, exits, or invalid returns from `Store.append_steps/5` stop the server with
     `{:store_error, detail}` so the supervisor can rehydrate from durable truth rather than
@@ -79,8 +80,9 @@ defmodule ProsemirrorEx.Authority.Server do
   - `:max_steps_per_batch` (optional) - non-negative integer batch limit
   - `:max_step_bytes` (optional) - positive integer per-step JSON byte limit
   - `:idle_timeout` (optional) - positive integer milliseconds before exiting `:normal` on inactivity
-  - `:idle_with_subscribers` (optional) - boolean (default `false`). When `false`, `:idle_timeout`
-    reschedules while live process subscribers remain attached.
+  - `:idle_with_subscribers` (optional) - boolean (default `false`). When `false`, the idle timer
+    is paused while live process subscribers remain attached (allowing `:hibernate_after` to
+    hibernate without periodic wakeups) and re-armed once all subscribers disconnect.
   - `:hibernate_after` (optional) - non-negative integer milliseconds forwarded to `GenServer.start_link/3`
   - `:name` (optional) - process name for registration
   - `:id` (optional) - child spec ID when supervised
@@ -290,11 +292,26 @@ defmodule ProsemirrorEx.Authority.Server do
   @impl true
   def init(opts) do
     case init_server(opts) do
-      {:ok, state} -> {:ok, state}
-      {:ok, state, {:continue, :hydrate}} -> {:ok, state, {:continue, :hydrate}}
-      {:error, reason} -> {:stop, reason}
+      {:ok, state} ->
+        maybe_trap_exit(state)
+        {:ok, state}
+
+      {:ok, state, {:continue, :hydrate}} ->
+        maybe_trap_exit(state)
+        {:ok, state, {:continue, :hydrate}}
+
+      {:error, reason} ->
+        {:stop, reason}
     end
   end
+
+  defp maybe_trap_exit(%{store: store, snapshot_every: snapshot_every})
+       when not is_nil(store) and not is_nil(snapshot_every) do
+    Process.flag(:trap_exit, true)
+    :ok
+  end
+
+  defp maybe_trap_exit(_state), do: :ok
 
   @impl true
   def handle_continue(:hydrate, %{pending_hydration: {schema, opts, cfg}} = state) do
@@ -369,16 +386,17 @@ defmodule ProsemirrorEx.Authority.Server do
   end
 
   def handle_call({:subscribe, pid}, _from, state) when is_pid(pid) do
-    state = schedule_idle_timeout(state)
+    state =
+      case Map.fetch(state.subscribers, pid) do
+        {:ok, _ref} ->
+          state
 
-    case Map.fetch(state.subscribers, pid) do
-      {:ok, _ref} ->
-        {:reply, :ok, state}
+        :error ->
+          ref = Process.monitor(pid)
+          %{state | subscribers: Map.put(state.subscribers, pid, ref)}
+      end
 
-      :error ->
-        ref = Process.monitor(pid)
-        {:reply, :ok, %{state | subscribers: Map.put(state.subscribers, pid, ref)}}
-    end
+    {:reply, :ok, schedule_idle_timeout(state)}
   end
 
   def handle_call({:subscribe, _non_pid}, _from, state) do
@@ -387,16 +405,17 @@ defmodule ProsemirrorEx.Authority.Server do
   end
 
   def handle_call({:unsubscribe, pid}, _from, state) do
-    state = schedule_idle_timeout(state)
+    state =
+      case Map.pop(state.subscribers, pid) do
+        {nil, _} ->
+          state
 
-    case Map.pop(state.subscribers, pid) do
-      {nil, _} ->
-        {:reply, :ok, state}
+        {ref, subscribers} ->
+          Process.demonitor(ref, [:flush])
+          %{state | subscribers: subscribers}
+      end
 
-      {ref, subscribers} ->
-        Process.demonitor(ref, [:flush])
-        {:reply, :ok, %{state | subscribers: subscribers}}
-    end
+    {:reply, :ok, schedule_idle_timeout(state)}
   end
 
   @impl true
@@ -422,9 +441,48 @@ defmodule ProsemirrorEx.Authority.Server do
     end
   end
 
+  def handle_info({:EXIT, _pid, _reason}, state) do
+    {:noreply, state}
+  end
+
   def handle_info(_msg, state) do
     {:noreply, state}
   end
+
+  @impl true
+  def format_status(%{state: state} = status) when is_map(state) do
+    %{status | state: summarize_state(state)}
+  end
+
+  def format_status(status), do: status
+
+  defp summarize_state(state) do
+    {version, first_version, steps_count, max_history} =
+      case Map.get(state, :auth) do
+        %Authority{} = auth ->
+          {auth.version, Authority.first_version(auth), auth.steps_count, auth.max_history}
+
+        _ ->
+          {nil, nil, 0, nil}
+      end
+
+    %{
+      version: version,
+      first_version: first_version,
+      steps_count: steps_count,
+      max_history: max_history,
+      subscriber_count: state |> Map.get(:subscribers, %{}) |> map_size(),
+      store: extract_module_name(Map.get(state, :store)),
+      broadcaster: extract_module_name(Map.get(state, :broadcaster)),
+      hydrating: Map.get(state, :pending_hydration) != nil,
+      snapshot_every: Map.get(state, :snapshot_every),
+      steps_since_snapshot: Map.get(state, :steps_since_snapshot, 0)
+    }
+  end
+
+  defp extract_module_name({mod, _state}), do: mod
+  defp extract_module_name({mod, _state, _flag}), do: mod
+  defp extract_module_name(_), do: nil
 
   @impl true
   def terminate(reason, state) do
@@ -1316,10 +1374,22 @@ defmodule ProsemirrorEx.Authority.Server do
 
   defp schedule_idle_timeout(%{idle_timeout: nil} = state), do: state
 
-  defp schedule_idle_timeout(%{idle_timeout: timeout, idle_timer: old_timer} = state) do
-    if old_timer != nil, do: Process.cancel_timer(old_timer)
+  defp schedule_idle_timeout(%{idle_with_subscribers: false, subscribers: subscribers} = state)
+       when map_size(subscribers) > 0 do
+    cancel_idle_timeout(state)
+  end
+
+  defp schedule_idle_timeout(%{idle_timeout: timeout} = state) do
+    state = cancel_idle_timeout(state)
     token = make_ref()
     timer = Process.send_after(self(), {:idle_timeout, token}, timeout)
     %{state | idle_timer: timer, idle_token: token}
+  end
+
+  defp cancel_idle_timeout(%{idle_timer: nil, idle_token: nil} = state), do: state
+
+  defp cancel_idle_timeout(%{idle_timer: old_timer} = state) do
+    if old_timer != nil, do: Process.cancel_timer(old_timer)
+    %{state | idle_timer: nil, idle_token: nil}
   end
 end

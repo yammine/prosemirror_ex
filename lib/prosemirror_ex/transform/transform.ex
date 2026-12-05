@@ -90,22 +90,24 @@ defmodule ProsemirrorEx.Transform.Transform do
   """
   @spec maybe_step(tr, Step.step()) :: {tr, StepResult.t()} when tr: transform_like()
   def maybe_step(%{doc: _doc, steps: _steps, docs: _docs, mapping: _mapping} = tr, step_struct) do
-    if Telemetry.enabled?() do
-      start_time = System.monotonic_time()
-      {next_tr, result} = do_maybe_step(tr, step_struct)
-      duration = System.monotonic_time() - start_time
+    case Telemetry.enabled_module() do
+      {:ok, telemetry_mod} ->
+        start_time = System.monotonic_time()
+        {next_tr, result} = do_maybe_step(tr, step_struct)
+        duration = System.monotonic_time() - start_time
 
-      meta =
-        if result.failed do
-          %{step_type: step_struct.__struct__, status: :error, reason: result.failed}
-        else
-          %{step_type: step_struct.__struct__, status: :ok}
-        end
+        meta =
+          if result.failed do
+            %{step_type: step_struct.__struct__, status: :error, reason: result.failed}
+          else
+            %{step_type: step_struct.__struct__, status: :ok}
+          end
 
-      Telemetry.execute([:prosemirror_ex, :transform, :step], %{duration: duration}, meta)
-      {next_tr, result}
-    else
-      do_maybe_step(tr, step_struct)
+        telemetry_mod.execute([:prosemirror_ex, :transform, :step], %{duration: duration}, meta)
+        {next_tr, result}
+
+      :disabled ->
+        do_maybe_step(tr, step_struct)
     end
   end
 

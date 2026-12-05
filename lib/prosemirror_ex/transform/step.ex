@@ -121,7 +121,8 @@ defmodule ProsemirrorEx.Transform.Step do
   Raises `ArgumentError` if the ID is a built-in step type or already registered.
   """
   @spec json_id(String.t(), module()) :: module()
-  def json_id(id, module) when is_binary(id) and is_atom(module) do
+  def json_id(id, module)
+      when is_binary(id) and is_atom(module) and not is_nil(module) and not is_boolean(module) do
     if id in @builtin_step_types do
       raise ArgumentError, "Duplicate use of step JSON ID #{id}"
     end
@@ -133,6 +134,11 @@ defmodule ProsemirrorEx.Transform.Step do
     else
       raise ArgumentError, "Duplicate use of step JSON ID #{id}"
     end
+  end
+
+  def json_id(id, module) when is_binary(id) do
+    raise ArgumentError,
+          "Invalid step module #{inspect(module)} for step JSON ID #{inspect(id)}"
   end
 
   def json_id(id, _module) do
@@ -314,7 +320,7 @@ defmodule ProsemirrorEx.Transform.Step do
 
   defp resolve_custom_step(step_type, custom_steps) do
     case Map.fetch(custom_steps, step_type) do
-      {:ok, module} when is_atom(module) and not is_nil(module) ->
+      {:ok, module} when is_atom(module) and not is_nil(module) and not is_boolean(module) ->
         module
 
       {:ok, invalid} ->
@@ -347,33 +353,54 @@ defmodule ProsemirrorEx.Transform.Step do
   end
 
   defp start_registry_owner do
-    parent = self()
-    ref = make_ref()
+    # Park the table owner strictly inside OTP stdlib (:timer.sleep/1) with no
+    # closure or call frame referencing ProsemirrorEx.Transform.Step so hot code
+    # reloads/purges of Step never terminate the owner or wipe registered steps.
+    owner = :erlang.spawn_opt(:timer, :sleep, [:infinity], [])
 
-    spawn(fn ->
-      created? =
-        try do
-          :ets.new(@registry_table, [:named_table, :set, :public, {:read_concurrency, true}])
-          true
-        rescue
-          ArgumentError -> false
+    case create_registry_table(owner) do
+      {:ok, table} ->
+        :ets.give_away(table, owner, :ok)
+        table
+
+      :already_exists ->
+        Process.exit(owner, :kill)
+
+        case :ets.whereis(@registry_table) do
+          :undefined -> start_registry_owner()
+          table -> table
         end
-
-      send(parent, {ref, :ready})
-
-      if created? do
-        registry_owner_loop()
-      end
-    end)
-
-    receive do
-      {^ref, :ready} -> :ets.whereis(@registry_table)
     end
   end
 
-  defp registry_owner_loop do
-    receive do
-      _ -> registry_owner_loop()
-    end
+  defp create_registry_table(owner) do
+    table =
+      :ets.new(@registry_table, [
+        :named_table,
+        :set,
+        :public,
+        {:read_concurrency, true},
+        {:heir, owner, :ok}
+      ])
+
+    {:ok, table}
+  rescue
+    e in ArgumentError ->
+      case :ets.whereis(@registry_table) do
+        :undefined ->
+          Process.exit(owner, :kill)
+          reraise e, __STACKTRACE__
+
+        _table ->
+          :already_exists
+      end
+
+    e ->
+      Process.exit(owner, :kill)
+      reraise e, __STACKTRACE__
+  catch
+    kind, reason ->
+      Process.exit(owner, :kill)
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 end

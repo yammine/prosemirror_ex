@@ -330,6 +330,54 @@ defmodule ProsemirrorEx.Transform.StepTest do
       # Invalid :custom_steps option returns clean error from decode/3
       assert {:error, _} = Step.decode(schema, json, custom_steps: :not_a_map)
       assert {:error, _} = Step.decode(schema, json, custom_steps: %{unregistered_id => "bad"})
+      assert {:error, _} = Step.decode(schema, json, custom_steps: %{unregistered_id => nil})
+      assert {:error, _} = Step.decode(schema, json, custom_steps: %{unregistered_id => true})
+    end
+
+    test "ETS registry owner lives in OTP stdlib (:timer) and survives short-lived caller exit" do
+      id = "stdlib_owner_step_#{System.unique_integer([:positive])}"
+
+      task =
+        Task.async(fn ->
+          Step.json_id(id, ConcurrentStep)
+        end)
+
+      assert ConcurrentStep == Task.await(task)
+
+      # Wait briefly for task exit to complete
+      ref = Process.monitor(task.pid)
+
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      after
+        200 -> :ok
+      end
+
+      assert %ConcurrentStep{id: ^id} = Step.from_json(nil, %{"stepType" => id})
+
+      table = :ets.whereis(:prosemirror_ex_step_registry)
+      assert table != :undefined
+      owner = :ets.info(table, :owner)
+      assert is_pid(owner)
+      assert Process.alive?(owner)
+
+      # Owner must be parked in OTP stdlib (:timer), never running Step code
+      assert {:current_function, {:timer, :sleep, 1}} = Process.info(owner, :current_function)
+      assert {:initial_call, {:timer, :sleep, 1}} = Process.info(owner, :initial_call)
+    end
+
+    test "json_id/2 rejects nil and boolean modules without poisoning the ID" do
+      id = "unpoisoned_step_#{System.unique_integer([:positive])}"
+
+      for bad_module <- [nil, true, false, "NotAModule", 123] do
+        assert_raise ArgumentError, ~r/Invalid step module/, fn ->
+          Step.json_id(id, bad_module)
+        end
+      end
+
+      # ID must not be poisoned; valid registration afterwards succeeds
+      assert FakeStep == Step.json_id(id, FakeStep)
+      assert Step.from_json(nil, %{"stepType" => id}) == %{}
     end
   end
 

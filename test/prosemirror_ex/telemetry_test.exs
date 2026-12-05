@@ -67,7 +67,7 @@ defmodule ProsemirrorEx.TelemetryTest do
                       %{tag: "ok"}}
     end
 
-    test "span/3 emits :start and :stop with merged metadata and matching :telemetry_span_context" do
+    test "span/3 emits :start and :stop with merged metadata, system_time, and matching :telemetry_span_context" do
       result =
         Telemetry.span([:prosemirror_ex, :test, :span], %{op: :work}, fn ->
           {:done, %{status: :ok}}
@@ -76,8 +76,11 @@ defmodule ProsemirrorEx.TelemetryTest do
       assert result == :done
 
       assert_receive {:telemetry_event, [:prosemirror_ex, :test, :span, :start],
-                      %{monotonic_time: _}, %{op: :work, telemetry_span_context: ctx}}
+                      %{monotonic_time: mt, system_time: st},
+                      %{op: :work, telemetry_span_context: ctx}}
 
+      assert is_integer(mt)
+      assert is_integer(st) and st > 0
       assert is_reference(ctx)
 
       assert_receive {:telemetry_event, [:prosemirror_ex, :test, :span, :stop],
@@ -127,6 +130,7 @@ defmodule ProsemirrorEx.TelemetryTest do
 
       try do
         assert Telemetry.enabled?() == false
+        assert Telemetry.enabled_module() == :disabled
         assert :ok = Telemetry.execute([:prosemirror_ex, :test, :point], %{count: 1}, %{})
         assert :ok = Telemetry.span([:prosemirror_ex, :test, :span], %{}, fn -> {:ok, %{}} end)
       after
@@ -139,6 +143,7 @@ defmodule ProsemirrorEx.TelemetryTest do
 
       Application.ensure_all_started(:telemetry)
       assert Telemetry.enabled?() == true
+      assert Telemetry.enabled_module() == {:ok, :telemetry}
     end
   end
 

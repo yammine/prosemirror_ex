@@ -817,4 +817,22 @@ defmodule ProsemirrorEx.AuthorityTest do
       end
     end
   end
+
+  describe "Inspect implementation" do
+    test "renders a concise summary without dumping schema or document internals" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["secret body text"])])
+      auth0 = Authority.new(schema, doc_node, max_history: 10)
+
+      assert inspect(auth0) == "#ProsemirrorEx.Authority<version: 0, steps: 0, max_history: 10>"
+
+      step = make_insert_step(schema, "!", 17)
+      {:ok, auth1} = Authority.receive_steps(auth0, "c1", 0, [step])
+
+      inspected = inspect(auth1, limit: :infinity)
+      assert inspected == "#ProsemirrorEx.Authority<version: 1, steps: 1, max_history: 10>"
+      refute inspected =~ "secret body text"
+      refute inspected =~ "schema_data"
+    end
+  end
 end
