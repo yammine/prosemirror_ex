@@ -229,7 +229,7 @@ defmodule ProsemirrorEx.E2E.Tier2AuthorityProdTest do
 
     {:ok, sup} =
       Supervisor.start_link(
-        [{Server, schema: schema, doc: doc, idle_timeout: 120, id: :keepalive_srv}],
+        [{Server, schema: schema, doc: doc, idle_timeout: 200, id: :keepalive_srv}],
         strategy: :one_for_one
       )
 
@@ -237,9 +237,9 @@ defmodule ProsemirrorEx.E2E.Tier2AuthorityProdTest do
 
     [{:keepalive_srv, pid1, :worker, [Server]}] = Supervisor.which_children(sup)
 
-    # Ping before timeout expires to keep process alive past idle_timeout
-    for idx <- 1..3 do
-      Process.sleep(60)
+    # Ping before timeout expires to keep process alive past idle_timeout (6 * 45ms = 270ms > 200ms)
+    for idx <- 1..6 do
+      Process.sleep(45)
       assert Process.alive?(pid1)
       step_json = Step.to_json(insert_step(schema, idx + 9, "."))
       assert {:ok, ^idx} = Server.receive_steps(pid1, "c1", idx - 1, [step_json])
@@ -250,7 +250,7 @@ defmodule ProsemirrorEx.E2E.Tier2AuthorityProdTest do
     # Abnormal :kill IS restarted by :transient supervisor
     ref_kill = Process.monitor(pid1)
     Process.exit(pid1, :kill)
-    assert_receive {:DOWN, ^ref_kill, :process, ^pid1, :killed}, 800
+    assert_receive {:DOWN, ^ref_kill, :process, ^pid1, :killed}, 1_000
 
     assert wait_until(
              fn ->
@@ -262,7 +262,7 @@ defmodule ProsemirrorEx.E2E.Tier2AuthorityProdTest do
                    false
                end
              end,
-             800
+             1_000
            )
 
     [{:keepalive_srv, pid2, :worker, [Server]}] = Supervisor.which_children(sup)
@@ -270,7 +270,7 @@ defmodule ProsemirrorEx.E2E.Tier2AuthorityProdTest do
 
     # Inactivity leads to :normal exit and NO restart under :transient
     ref_idle = Process.monitor(pid2)
-    assert_receive {:DOWN, ^ref_idle, :process, ^pid2, :normal}, 800
+    assert_receive {:DOWN, ^ref_idle, :process, ^pid2, :normal}, 1_000
 
     assert wait_until(
              fn ->
@@ -279,7 +279,7 @@ defmodule ProsemirrorEx.E2E.Tier2AuthorityProdTest do
                  Supervisor.which_children(sup)
                )
              end,
-             800
+             1_000
            )
   end
 

@@ -981,10 +981,12 @@ defmodule ProsemirrorEx.Authority.Server do
   end
 
   defp extract_transform_steps(tr) do
-    if is_map(tr) and is_list(Map.get(tr, :steps)) and match?(%Node{}, Map.get(tr, :doc)) do
+    raw_steps = if is_map(tr), do: Map.get(tr, :steps), else: nil
+
+    if is_map(tr) and proper_list?(raw_steps) and match?(%Node{}, Map.get(tr, :doc)) do
       steps = Transform.steps(tr)
 
-      if Enum.all?(steps, &is_struct/1) do
+      if Enum.all?(steps, &valid_step_struct?/1) do
         {:ok, steps}
       else
         {:error, :invalid_transform}
@@ -993,6 +995,14 @@ defmodule ProsemirrorEx.Authority.Server do
       {:error, :invalid_transform}
     end
   end
+
+  defp valid_step_struct?(%mod{}) do
+    Code.ensure_loaded?(mod) and
+      function_exported?(mod, :apply, 2) and
+      function_exported?(mod, :step_map, 1)
+  end
+
+  defp valid_step_struct?(_), do: false
 
   defp deserialize_steps(schema, steps_json) do
     steps_json
