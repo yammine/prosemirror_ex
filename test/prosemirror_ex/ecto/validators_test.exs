@@ -398,6 +398,79 @@ if Code.ensure_loaded?(Ecto.Changeset) do
         refute cs.valid?
         assert {"cannot be encoded as JSON", _} = cs.errors[:content]
       end
+
+      test "validate_document handles standalone non-top %Node{} without BadMapError" do
+        schema = list_schema()
+        para = Schema.node(schema, "paragraph", nil, [Schema.text(schema, "standalone")])
+
+        # 1. Raw :map field with no :schema opt -> clean :missing_schema error (no crash)
+        cs_no_schema =
+          %RawMapArticle{}
+          |> Changeset.change()
+          |> Changeset.put_change(:content, para)
+          |> Validators.validate_document(:content)
+
+        refute cs_no_schema.valid?
+        assert {:content, {_msg, meta}} = Elixir.List.keyfind(cs_no_schema.errors, :content, 0)
+        assert meta[:reason] == :missing_schema
+
+        # 2. Raw :map field with no :schema opt and require_top_node: false -> still :missing_schema
+        cs_no_schema_opt =
+          %RawMapArticle{}
+          |> Changeset.change()
+          |> Changeset.put_change(:content, para)
+          |> Validators.validate_document(:content, require_top_node: false)
+
+        refute cs_no_schema_opt.valid?
+
+        assert {:content, {_msg, meta2}} =
+                 Elixir.List.keyfind(cs_no_schema_opt.errors, :content, 0)
+
+        assert meta2[:reason] == :missing_schema
+
+        # 3. With explicit :schema opt and default require_top_node: true -> :invalid_top_node
+        cs_require_top =
+          %RawMapArticle{}
+          |> Changeset.change()
+          |> Changeset.put_change(:content, para)
+          |> Validators.validate_document(:content, schema: schema)
+
+        refute cs_require_top.valid?
+        assert {:content, {_msg, meta3}} = Elixir.List.keyfind(cs_require_top.errors, :content, 0)
+        assert meta3[:reason] == :invalid_top_node
+
+        # 4. With explicit :schema opt and require_top_node: false -> valid
+        cs_allow_non_top =
+          %RawMapArticle{}
+          |> Changeset.change()
+          |> Changeset.put_change(:content, para)
+          |> Validators.validate_document(:content, schema: schema, require_top_node: false)
+
+        assert cs_allow_non_top.valid?
+
+        # 5. Typed field discovers full schema automatically
+        cs_typed_require_top =
+          %TypedArticle{}
+          |> Changeset.change()
+          |> Changeset.put_change(:content, para)
+          |> Validators.validate_document(:content)
+
+        refute cs_typed_require_top.valid?
+
+        cs_typed_non_top =
+          %TypedArticle{}
+          |> Changeset.change()
+          |> Changeset.put_change(:content, para)
+          |> Validators.validate_document(:content, require_top_node: false)
+
+        assert cs_typed_non_top.valid?
+
+        # 6. Direct Validation.validate_node against a schema with nil top_node_type -> clean error
+        nil_top_schema = %{schema | top_node_type: nil}
+
+        assert {:error, :invalid_schema, _} =
+                 ProsemirrorEx.Ecto.Validation.validate_node(para, nil_top_schema)
+      end
     end
   end
 end

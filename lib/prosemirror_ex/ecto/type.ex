@@ -10,20 +10,31 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
 
     `Ecto.Schema.field/3` reserves the `:schema` option for the calling Ecto
     schema module, so pass your ProseMirror schema under `:pm_schema` (or
-    `:document_schema` / `:prosemirror_schema`). You can pass a `%Schema{}`
-    struct, a `{module, function, args}` MFA tuple, or a 0-arity function:
+    `:document_schema` / `:prosemirror_schema`).
+
+    For production apps, register your compiled schema once at application boot
+    with `ProsemirrorEx.Model.Schema.register/2` and resolve it via an MFA
+    calling `ProsemirrorEx.Model.Schema.fetch!/1` for O(1) `:persistent_term`
+    zero-copy lookups (avoiding recompiling DFAs on every row or embedding a
+    schema literal in every Ecto module):
+
+        # Once in Application.start/2:
+        ProsemirrorEx.Model.Schema.register(:article, ProsemirrorEx.Schema.Basic.schema())
+
+        defmodule MyApp.Schemas do
+          def article, do: ProsemirrorEx.Model.Schema.fetch!(:article)
+        end
 
         defmodule MyApp.Article do
           use Ecto.Schema
 
-          @pm_schema ProsemirrorEx.Schema.Basic.schema()
-
           schema "articles" do
-            field :body, ProsemirrorEx.Ecto.Type, pm_schema: @pm_schema
-            # Or avoid embedding the schema struct literal via MFA:
-            # field :body, ProsemirrorEx.Ecto.Type, pm_schema: {MyApp.Schemas, :article, []}
+            field :body, ProsemirrorEx.Ecto.Type, pm_schema: {MyApp.Schemas, :article, []}
           end
         end
+
+    You may also pass a `%Schema{}` struct (e.g. from a module attribute) or a
+    0-arity function directly under `:pm_schema`.
 
     When calling `ProsemirrorEx.Ecto.Type.init/1` directly outside
     `Ecto.Schema`, `:schema` is also accepted:

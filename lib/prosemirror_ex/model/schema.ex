@@ -588,7 +588,7 @@ defmodule ProsemirrorEx.Model.Schema do
       (nt.inline_content == nil or is_boolean(nt.inline_content)) and
       (nt.is_textblock == nil or is_boolean(nt.is_textblock)) and
       (nt.is_atom == nil or is_boolean(nt.is_atom)) and
-      valid_subschema?(nt.schema, depth, true) and
+      valid_subschema?(nt.schema, depth, true, nt.content_match) and
       is_map(nt.spec) and not is_struct(nt.spec) and
       (nt.groups == nil or valid_proper_list_of?(nt.groups, &is_binary/1)) and
       (nt.mark_set == nil or
@@ -660,43 +660,81 @@ defmodule ProsemirrorEx.Model.Schema do
 
   @max_subschema_depth 8
 
-  defp valid_subschema?(nil, _depth, _require_text?), do: true
-  defp valid_subschema?(_s, depth, _require_text?) when depth > @max_subschema_depth, do: false
+  defp valid_subschema?(s, depth, require_text?, parent_cm \\ nil)
+  defp valid_subschema?(nil, _depth, _require_text?, _parent_cm), do: true
 
-  defp valid_subschema?(%__MODULE__{} = s, depth, require_text?) do
+  defp valid_subschema?(_s, depth, _require_text?, _parent_cm)
+       when depth > @max_subschema_depth,
+       do: false
+
+  defp valid_subschema?(%__MODULE__{} = s, depth, require_text?, parent_cm) do
     is_map(s.nodes) and not is_struct(s.nodes) and
-      Enum.all?(s.nodes, fn {k, v} -> is_binary(k) and match?(%NodeType{name: ^k}, v) end) and
-      valid_subschema_text_node?(s.nodes, depth, require_text?) and
+      valid_subschema_nodes?(s.nodes, depth) and
+      valid_subschema_text_node?(s.nodes, require_text?) and
       is_map(s.marks) and not is_struct(s.marks) and
       Enum.all?(s.marks, fn {k, v} -> valid_mark_type_struct?(k, v, depth + 1) end) and
-      (s.top_node_type == nil or
-         (match?(%NodeType{name: n} when is_binary(n), s.top_node_type) and
-            Map.has_key?(s.nodes, s.top_node_type.name))) and
-      valid_subschema_lbr?(s.linebreak_replacement, s.nodes, depth)
+      valid_subschema_top_node?(s.top_node_type, s.nodes, depth, parent_cm) and
+      valid_subschema_lbr?(s.linebreak_replacement, s.nodes, depth) and
+      valid_subschema_content_matches?(s)
   end
 
-  defp valid_subschema?(_s, _depth, _require_text?), do: false
+  defp valid_subschema?(_s, _depth, _require_text?, _parent_cm), do: false
 
-  defp valid_subschema_text_node?(nodes, depth, require_text?) do
+  defp valid_subschema_nodes?(nodes, depth) do
+    Enum.all?(nodes, fn {k, v} ->
+      is_binary(k) and
+        valid_node_type_fields?(k, v, depth + 1) and
+        v.is_text == (k == "text") and
+        v.content_match != nil
+    end)
+  end
+
+  defp valid_subschema_text_node?(nodes, require_text?) do
     case Map.fetch(nodes, "text") do
       :error ->
         not require_text?
 
       {:ok, %NodeType{} = text_nt} ->
-        valid_node_type_fields?("text", text_nt, depth + 1) and
-          text_nt.is_text == true and
+        text_nt.is_text == true and
           text_nt.is_inline == true and
           text_nt.is_leaf == true and
           text_nt.is_block == false and
           text_nt.attrs == %{} and
           text_nt.default_attrs == %{} and
           text_nt.has_required_attrs == false and
-          match?(%ContentMatch{valid_end: true}, text_nt.content_match) and
-          ContentMatch.resolvable?(text_nt.content_match)
+          match?(%ContentMatch{valid_end: true}, text_nt.content_match)
 
       {:ok, _other} ->
         false
     end
+  end
+
+  defp valid_subschema_top_node?(nil, _nodes, _depth, _parent_cm), do: true
+
+  defp valid_subschema_top_node?(
+         %NodeType{name: name, is_text: false} = top_nt,
+         nodes,
+         depth,
+         parent_cm
+       )
+       when is_binary(name) do
+    Map.has_key?(nodes, name) and
+      valid_node_type_fields?(name, top_nt, depth + 1) and
+      top_nt.content_match != nil and
+      ContentMatch.edges_covered_by?(parent_cm, nodes) and
+      ContentMatch.edges_covered_by?(top_nt.content_match, nodes) and
+      Enum.all?(nodes, fn {_k, v} -> ContentMatch.edges_covered_by?(v.content_match, nodes) end)
+  end
+
+  defp valid_subschema_top_node?(_top_nt, _nodes, _depth, _parent_cm), do: false
+
+  defp valid_subschema_content_matches?(%__MODULE__{} = s) do
+    cms =
+      Enum.map(s.nodes, fn {_k, nt} -> nt.content_match end) ++
+        if(s.top_node_type != nil, do: [s.top_node_type.content_match], else: []) ++
+        if(s.linebreak_replacement != nil, do: [s.linebreak_replacement.content_match], else: [])
+
+    ContentMatch.all_resolvable?(cms)
   end
 
   defp valid_subschema_lbr?(nil, _nodes, _depth), do: true
@@ -711,7 +749,6 @@ defmodule ProsemirrorEx.Model.Schema do
     valid_node_type_fields?(n, lbr, depth + 1) and
       lbr.has_required_attrs == false and
       match?(%ContentMatch{valid_end: true}, lbr.content_match) and
-      ContentMatch.resolvable?(lbr.content_match) and
       (Map.has_key?(nodes, n) or (map_size(nodes) == 1 and Map.has_key?(nodes, "text")))
   end
 

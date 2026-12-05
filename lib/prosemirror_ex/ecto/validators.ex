@@ -12,7 +12,7 @@ if Code.ensure_loaded?(Ecto.Changeset) do
 
     alias Ecto.Changeset
     alias ProsemirrorEx.Ecto.Validation
-    alias ProsemirrorEx.Model.{Node, Schema}
+    alias ProsemirrorEx.Model.{Node, NodeType, Schema}
 
     @doc """
     Validate that `field` contains a valid ProseMirror document conforming to
@@ -219,7 +219,9 @@ if Code.ensure_loaded?(Ecto.Changeset) do
 
     defp schema_from_changeset_type(_, _), do: nil
 
-    defp schema_from_node(%Node{type: %{schema: %Schema{} = schema}}), do: schema
+    defp schema_from_node(%Node{type: %{schema: %Schema{top_node_type: %NodeType{}} = schema}}),
+      do: schema
+
     defp schema_from_node(_), do: nil
   end
 end

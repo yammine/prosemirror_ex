@@ -116,17 +116,17 @@ defmodule ProsemirrorEx.Ecto.Validation do
   @spec validate_max_bytes(term(), pos_integer()) :: :ok | validation_error()
   def validate_max_bytes(%Node{} = node, max_bytes)
       when is_integer(max_bytes) and max_bytes > 0 do
-    case ProsemirrorEx.JSON.encode_to_iodata(node) do
-      {:ok, iodata} ->
-        size = IO.iodata_length(iodata)
+    with {:ok, json} <- safe_node_to_json(node),
+         {:ok, iodata} <- ProsemirrorEx.JSON.encode_to_iodata(json) do
+      size = IO.iodata_length(iodata)
 
-        if size > max_bytes do
-          {:error, :max_bytes_exceeded,
-           "exceeds maximum size of #{max_bytes} bytes (got #{size} bytes)"}
-        else
-          :ok
-        end
-
+      if size > max_bytes do
+        {:error, :max_bytes_exceeded,
+         "exceeds maximum size of #{max_bytes} bytes (got #{size} bytes)"}
+      else
+        :ok
+      end
+    else
       {:error, _} ->
         {:error, :invalid_document, "cannot be encoded as JSON"}
     end
@@ -270,15 +270,25 @@ defmodule ProsemirrorEx.Ecto.Validation do
     end
   end
 
+  defp safe_node_to_json(%Node{} = node) do
+    {:ok, Node.to_json(node)}
+  rescue
+    e -> {:error, e}
+  end
+
   defp check_top_node(node, schema, opts) do
     if Keyword.get(opts, :require_top_node, true) do
-      expected = schema.top_node_type.name
+      case schema.top_node_type do
+        %NodeType{name: expected} when is_binary(expected) ->
+          if node.type.name == expected do
+            :ok
+          else
+            {:error, :invalid_top_node,
+             "expected top node type #{inspect(expected)}, got #{inspect(node.type.name)}"}
+          end
 
-      if node.type.name == expected do
-        :ok
-      else
-        {:error, :invalid_top_node,
-         "expected top node type #{inspect(expected)}, got #{inspect(node.type.name)}"}
+        _ ->
+          {:error, :invalid_schema, "schema is missing its top node type"}
       end
     else
       :ok
