@@ -126,6 +126,26 @@ defmodule ProsemirrorEx.TablesTest do
       assert cell_spec["content"] == "paragraph"
     end
 
+    test "table_nodes/1, add_table_nodes/2, and create_table/4 raise ArgumentError on unknown option keys" do
+      schema = table_schema(table_group: "block")
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Tables.table_nodes(table_groups: "block")
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Tables.table_nodes(%{"tableGroups" => "block"})
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Tables.add_table_nodes(Basic.nodes(), cell_contents: "paragraph+")
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Tables.create_table(schema, 2, 2, header_row: true)
+      end
+    end
+
     test "table_node_types/1 resolves both tableRole and camelCase fallback names" do
       schema = table_schema(table_group: "block")
       types = Tables.table_node_types(schema)
@@ -919,6 +939,61 @@ defmodule ProsemirrorEx.TablesTest do
 
       # Without :persistent_term sharing this blew up to ~4.12 MB; with sharing it matches from_json (~143 KB)
       assert recv_mem < 300_000
+    end
+
+    test "add_row_after/2, add_column_after/2, and fix_tables/1 preserve :persistent_term canonical NodeType references" do
+      key = {:tables_ops_pt_sharing, System.unique_integer([:positive])}
+      on_exit(fn -> Schema.unregister(key) end)
+
+      schema = table_schema(table_group: "block", cell_content: "block+")
+      :ok = Schema.register(key, schema)
+      pt_schema = Schema.fetch!(key)
+
+      table = Tables.create_table(pt_schema, 2, 2)
+      doc = Schema.node(pt_schema, "doc", nil, [table])
+      [first_cell_pos | _] = doc_cell_positions(doc)
+
+      tr_row = Tables.add_row_after!(Transform.new(doc), first_cell_pos)
+      tr_col = Tables.add_column_after!(Transform.new(tr_row.doc), first_cell_pos)
+      assert_valid_table_doc!(tr_col.doc)
+
+      # Verify every table_cell and inner paragraph node preserves canonical pt_schema.nodes[...]
+      # and shares :persistent_term content_match + schema_meta references (no hydrated heap copies)
+      Node.descendants(tr_col.doc, fn node, _pos, _parent, _idx ->
+        if node.type.name in ["table_cell", "table_header", "paragraph"] do
+          canonical = pt_schema.nodes[node.type.name]
+          assert node.type == canonical
+          assert :erts_debug.same(node.type.content_match, canonical.content_match)
+
+          assert :erts_debug.same(
+                   node.type.content_match.schema_meta,
+                   canonical.content_match.schema_meta
+                 )
+        end
+      end)
+
+      # Also verify fix_tables/1 preserves canonical :persistent_term references when filling missing cells
+      ragged_doc =
+        doc_with_table(pt_schema, [
+          row(pt_schema, [cell(pt_schema, "a"), cell(pt_schema, "b")]),
+          row(pt_schema, [cell(pt_schema, "c")])
+        ])
+
+      fixed_tr = Tables.fix_tables!(ragged_doc)
+      assert_valid_table_doc!(fixed_tr.doc)
+
+      Node.descendants(fixed_tr.doc, fn node, _pos, _parent, _idx ->
+        if node.type.name in ["table_cell", "table_header", "paragraph"] do
+          canonical = pt_schema.nodes[node.type.name]
+          assert node.type == canonical
+          assert :erts_debug.same(node.type.content_match, canonical.content_match)
+
+          assert :erts_debug.same(
+                   node.type.content_match.schema_meta,
+                   canonical.content_match.schema_meta
+                 )
+        end
+      end)
     end
 
     test "TableMap and FixTables bound extreme colspan/rowspan values to prevent amplification DoS" do

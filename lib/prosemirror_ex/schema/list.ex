@@ -102,13 +102,15 @@ defmodule ProsemirrorEx.Schema.List do
   """
   @spec nodes(String.t(), String.t() | nil, keyword()) :: [{String.t(), map()}]
   def nodes(item_content, list_group \\ nil, opts \\ []) when is_list(opts) do
+    opts = Keyword.validate!(opts, dom: false)
+
     base = [
       {"ordered_list", list_spec(ordered_list(), list_group)},
       {"bullet_list", list_spec(bullet_list(), list_group)},
       {"list_item", Map.put(list_item(), "content", item_content)}
     ]
 
-    if Keyword.get(opts, :dom, false) do
+    if Keyword.fetch!(opts, :dom) do
       dom = dom_nodes()
       Enum.map(base, fn {name, spec} -> {name, Map.merge(spec, Map.get(dom, name, %{}))} end)
     else
@@ -126,6 +128,8 @@ defmodule ProsemirrorEx.Schema.List do
           {String.t(), map()}
         ]
   def add_list_nodes(nodes, item_content, list_group \\ nil, opts \\ []) when is_list(opts) do
+    opts = Keyword.validate!(opts, dom: false)
+
     (nodes ++ nodes(item_content, list_group, opts))
     |> Enum.reverse()
     |> Enum.uniq_by(&elem(&1, 0))
@@ -777,7 +781,7 @@ defmodule ProsemirrorEx.Schema.List do
         true -> 3
       end
 
-    case NodeType.create_and_fill(item_type, item_attrs) do
+    case NodeType.create_and_fill_with_lookup(item_type, item_attrs, nil, nil, tr.doc.type.schema) do
       nil ->
         {:error, :cannot_split}
 

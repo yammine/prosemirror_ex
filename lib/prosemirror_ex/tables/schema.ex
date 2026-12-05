@@ -217,11 +217,44 @@ defmodule ProsemirrorEx.Tables.Schema do
   defp fallback_role_by_name(n) when n in ["table_header", "tableHeader"], do: "header_cell"
   defp fallback_role_by_name(_), do: nil
 
+  @valid_kw_opts [
+    :table_group,
+    :tableGroup,
+    :cell_content,
+    :cellContent,
+    :cell_attributes,
+    :cellAttributes,
+    :dom
+  ]
+
+  @valid_map_keys MapSet.new(
+                    @valid_kw_opts ++
+                      [
+                        "table_group",
+                        "tableGroup",
+                        "cell_content",
+                        "cellContent",
+                        "cell_attributes",
+                        "cellAttributes",
+                        "dom"
+                      ]
+                  )
+
   defp normalize_opts(opts) when is_list(opts) do
-    opts |> Map.new() |> normalize_opts()
+    opts
+    |> Keyword.validate!(@valid_kw_opts)
+    |> Map.new()
+    |> normalize_opts()
   end
 
-  defp normalize_opts(opts) when is_map(opts) do
+  defp normalize_opts(opts) when is_map(opts) and not is_struct(opts) do
+    unknown = Enum.reject(Map.keys(opts), &MapSet.member?(@valid_map_keys, &1))
+
+    if unknown != [] do
+      raise ArgumentError,
+            "unknown keys #{inspect(unknown)} in #{inspect(opts)}, the allowed keys are: #{inspect(MapSet.to_list(@valid_map_keys))}"
+    end
+
     %{
       table_group: fetch_opt(opts, [:table_group, "table_group", :tableGroup, "tableGroup"], nil),
       cell_content:

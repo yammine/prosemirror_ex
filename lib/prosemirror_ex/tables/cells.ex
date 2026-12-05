@@ -169,9 +169,10 @@ defmodule ProsemirrorEx.Tables.Cells do
   """
   @spec create_table(Schema.t(), pos_integer(), pos_integer(), keyword()) :: Node.t()
   def create_table(%Schema{} = schema, rows, cols, opts \\ [])
-      when is_integer(rows) and rows > 0 and is_integer(cols) and cols > 0 do
+      when is_integer(rows) and rows > 0 and is_integer(cols) and cols > 0 and is_list(opts) do
+    opts = Keyword.validate!(opts, with_header_row: false)
     types = TablesSchema.table_node_types(schema)
-    with_header? = Keyword.get(opts, :with_header_row, false)
+    with_header? = Keyword.fetch!(opts, :with_header_row)
     empty_cell = NodeType.create_and_fill_with_lookup(types["cell"], nil, nil, nil, schema)
 
     empty_header =

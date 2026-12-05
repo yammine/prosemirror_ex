@@ -293,6 +293,45 @@ defmodule ProsemirrorEx.Schema.ListTransformsTest do
       assert Node.child_count(Node.child(tr_d3.doc, 0)) == 2
     end
 
+    test "nested empty split preserves :persistent_term canonical NodeType references" do
+      key = {:list_split_pt_sharing, System.unique_integer([:positive])}
+      on_exit(fn -> Schema.unregister(key) end)
+
+      :ok = Schema.register(key, list_schema())
+      pt_schema = Schema.fetch!(key)
+      item_type = Schema.node_type(pt_schema, "list_item")
+
+      doc_d2 =
+        doc(pt_schema, [
+          ul(pt_schema, [
+            li(pt_schema, [
+              p(pt_schema, "a"),
+              ul(pt_schema, [
+                li(pt_schema, [p(pt_schema, "b")]),
+                li(pt_schema, [p(pt_schema, "")])
+              ])
+            ])
+          ])
+        ])
+
+      empty_pos_d2 = doc_d2.content.size - 5
+      assert {:ok, tr_d2} = List.split_list_item(Transform.new(doc_d2), empty_pos_d2, item_type)
+      assert :ok == Node.check(tr_d2.doc)
+
+      Node.descendants(tr_d2.doc, fn node, _pos, _parent, _idx ->
+        if node.type.name in ["list_item", "paragraph"] do
+          canonical = pt_schema.nodes[node.type.name]
+          assert node.type == canonical
+          assert :erts_debug.same(node.type.content_match, canonical.content_match)
+
+          assert :erts_debug.same(
+                   node.type.content_match.schema_meta,
+                   canonical.content_match.schema_meta
+                 )
+        end
+      end)
+    end
+
     test "exits top-level empty trailing item to paragraph, or falls back to split when doc forbids paragraphs" do
       schema = list_schema()
       item_type = Schema.node_type(schema, "list_item")

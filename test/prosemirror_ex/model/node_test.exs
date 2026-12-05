@@ -1055,6 +1055,92 @@ defmodule ProsemirrorEx.Model.NodeTest do
     end
   end
 
+  describe "check/1 and validate/1 structural text and leaf invariants" do
+    test "rejects non-text node with :text, text node with nil/invalid UTF-8/bad text_size/content, and leaf node with content" do
+      schema = ProsemirrorEx.Schema.Basic.schema()
+
+      non_text_with_text = %PmNode{
+        type: schema.nodes["paragraph"],
+        attrs: %{},
+        marks: [],
+        text: "hello"
+      }
+
+      assert {:error, msg} = PmNode.validate(non_text_with_text)
+      assert msg =~ "cannot have text"
+      assert_raise RuntimeError, ~r/cannot have text/, fn -> PmNode.check(non_text_with_text) end
+
+      nil_text = %PmNode{
+        type: schema.nodes["text"],
+        attrs: %{},
+        marks: [],
+        text: nil
+      }
+
+      assert {:error, msg} = PmNode.validate(nil_text)
+      assert msg =~ "binary text"
+      assert_raise RuntimeError, ~r/binary text/, fn -> PmNode.check(nil_text) end
+
+      invalid_utf8 = %PmNode{
+        type: schema.nodes["text"],
+        attrs: %{},
+        marks: [],
+        text: <<0xFF, 0xFE>>
+      }
+
+      assert {:error, msg} = PmNode.validate(invalid_utf8)
+      assert msg =~ "invalid UTF-8"
+      assert_raise RuntimeError, ~r/invalid UTF-8/, fn -> PmNode.check(invalid_utf8) end
+
+      bad_text_size = %PmNode{
+        type: schema.nodes["text"],
+        attrs: %{},
+        marks: [],
+        text: "😀",
+        text_size: 1
+      }
+
+      assert {:error, msg} = PmNode.validate(bad_text_size)
+      assert msg =~ "text_size"
+      assert_raise RuntimeError, ~r/text_size/, fn -> PmNode.check(bad_text_size) end
+
+      text_with_content = %PmNode{
+        type: schema.nodes["text"],
+        attrs: %{},
+        marks: [],
+        text: "hello",
+        text_size: 5,
+        content: Fragment.from(ProsemirrorEx.Model.Schema.text(schema, "nested"))
+      }
+
+      assert {:error, msg} = PmNode.validate(text_with_content)
+      assert msg =~ "cannot have content"
+
+      assert_raise RuntimeError, ~r/cannot have content/, fn ->
+        PmNode.check(text_with_content)
+      end
+
+      leaf_with_nonzero_size = %PmNode{
+        type: schema.nodes["horizontal_rule"],
+        attrs: %{},
+        marks: [],
+        content: %Fragment{content: [], size: 1}
+      }
+
+      assert {:error, msg} = PmNode.validate(leaf_with_nonzero_size)
+      assert msg =~ "cannot have content"
+
+      assert_raise RuntimeError, ~r/cannot have content/, fn ->
+        PmNode.check(leaf_with_nonzero_size)
+      end
+
+      # Valid text node with matching UTF-16 text_size passes
+      valid_emoji = ProsemirrorEx.Model.Schema.text(schema, "😀")
+      assert {:ok, ^valid_emoji} = PmNode.validate(valid_emoji)
+      assert :ok == PmNode.check(valid_emoji)
+    end
+  end
+
   # ── Helpers ──────────────────────────────────────────────────────────
 
   defp collect_nodes_between(node, from, to) do

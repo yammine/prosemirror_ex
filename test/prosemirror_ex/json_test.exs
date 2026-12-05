@@ -63,6 +63,29 @@ defmodule ProsemirrorEx.JSONTest do
         PmJSON.library()
       end
     end
+
+    test "encode/1, encode_to_iodata/1, and decode/1 raise ArgumentError on misconfigured :json_library" do
+      for bad_lib <- [ProsemirrorEx.NonExistentJsonLib, "NotAModule"] do
+        Application.put_env(:prosemirror_ex, :json_library, bad_lib)
+
+        assert_raise ArgumentError, fn -> PmJSON.encode(%{"a" => 1}) end
+        assert_raise ArgumentError, fn -> PmJSON.encode_to_iodata(%{"a" => 1}) end
+        assert_raise ArgumentError, fn -> PmJSON.decode("{}") end
+      end
+    end
+
+    test "decode/1 raises ArgumentError on invalid iodata across backends" do
+      for backend <- [:default, Elixir.JSON, MinimalJsonLib] do
+        case backend do
+          :default -> Application.delete_env(:prosemirror_ex, :json_library)
+          mod -> Application.put_env(:prosemirror_ex, :json_library, mod)
+        end
+
+        assert_raise ArgumentError, fn ->
+          PmJSON.decode([:not_iodata])
+        end
+      end
+    end
   end
 
   describe "encode/decode API across backends" do

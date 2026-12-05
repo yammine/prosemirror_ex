@@ -276,7 +276,7 @@ defmodule ProsemirrorEx.Text do
 
     words = count_words_in_text(text, word_mode)
     graphemes = String.length(text)
-    codepoints = text |> String.to_charlist() |> length()
+    codepoints = count_codepoints(text, 0)
     utf16_chars = Utf16.length(text)
     non_ws_chars = text |> strip_whitespace() |> String.length()
     minutes = compute_reading_time(words, wpm, :minutes)
@@ -407,13 +407,17 @@ defmodule ProsemirrorEx.Text do
   defp strip_whitespace(text), do: String.replace(text, ~r/\s+/u, "")
 
   defp count_chars_in_text(text, :graphemes), do: String.length(text)
-  defp count_chars_in_text(text, :codepoints), do: text |> String.to_charlist() |> length()
+  defp count_chars_in_text(text, :codepoints), do: count_codepoints(text, 0)
   defp count_chars_in_text(text, :utf16), do: Utf16.length(text)
   defp count_chars_in_text(text, :bytes), do: byte_size(text)
 
   defp count_chars_in_text(_text, unit) do
     raise ArgumentError, "Invalid char count unit: #{inspect(unit)}"
   end
+
+  defp count_codepoints(<<>>, acc), do: acc
+  defp count_codepoints(<<_::utf8, rest::binary>>, acc), do: count_codepoints(rest, acc + 1)
+  defp count_codepoints(<<_, rest::binary>>, acc), do: count_codepoints(rest, acc + 1)
 
   defp validate_wpm!(wpm) when is_number(wpm) and wpm > 0, do: wpm
 

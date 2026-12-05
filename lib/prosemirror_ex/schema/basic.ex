@@ -98,6 +98,8 @@ defmodule ProsemirrorEx.Schema.Basic do
   """
   @spec nodes(keyword()) :: [{String.t(), map()}]
   def nodes(opts \\ []) when is_list(opts) do
+    opts = Keyword.validate!(opts, dom: false)
+
     base = [
       {"doc", @doc_spec},
       {"paragraph", @paragraph_spec},
@@ -110,7 +112,7 @@ defmodule ProsemirrorEx.Schema.Basic do
       {"hard_break", @hard_break_spec}
     ]
 
-    if Keyword.get(opts, :dom, false) do
+    if Keyword.fetch!(opts, :dom) do
       dom = dom_nodes()
       Enum.map(base, fn {name, spec} -> {name, Map.merge(spec, Map.get(dom, name, %{}))} end)
     else
@@ -126,6 +128,8 @@ defmodule ProsemirrorEx.Schema.Basic do
   """
   @spec marks(keyword()) :: [{String.t(), map()}]
   def marks(opts \\ []) when is_list(opts) do
+    opts = Keyword.validate!(opts, dom: false)
+
     base = [
       {"link", @link_spec},
       {"em", @em_spec},
@@ -133,7 +137,7 @@ defmodule ProsemirrorEx.Schema.Basic do
       {"code", @code_mark_spec}
     ]
 
-    if Keyword.get(opts, :dom, false) do
+    if Keyword.fetch!(opts, :dom) do
       dom = dom_marks()
       Enum.map(base, fn {name, spec} -> {name, Map.merge(spec, Map.get(dom, name, %{}))} end)
     else
@@ -149,6 +153,7 @@ defmodule ProsemirrorEx.Schema.Basic do
   """
   @spec schema(keyword()) :: Schema.t()
   def schema(opts \\ []) when is_list(opts) do
+    opts = Keyword.validate!(opts, dom: false)
     Schema.new(%{"nodes" => nodes(opts), "marks" => marks(opts)})
   end
 

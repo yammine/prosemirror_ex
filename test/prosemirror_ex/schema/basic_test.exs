@@ -58,6 +58,20 @@ defmodule ProsemirrorEx.Schema.BasicTest do
       names = Basic.marks() |> Enum.map(&elem(&1, 0))
       assert names == ~w(link em strong code)
     end
+
+    test "nodes/1, marks/1, and schema/1 raise ArgumentError on unknown option keys" do
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Basic.nodes(include_dom: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Basic.marks(include_dom: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Basic.schema(include_dom: true)
+      end
+    end
   end
 
   describe "document construction" do

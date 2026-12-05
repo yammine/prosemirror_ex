@@ -24,7 +24,7 @@ defmodule ProsemirrorEx.JSON do
         Elixir.JSON
 
       mod when is_atom(mod) ->
-        if Code.ensure_loaded?(mod) do
+        if function_exported?(mod, :__info__, 1) or Code.ensure_loaded?(mod) do
           mod
         else
           raise ArgumentError,
@@ -47,10 +47,12 @@ defmodule ProsemirrorEx.JSON do
     if function_exported?(lib, :encode, 1) do
       lib.encode(term)
     else
-      {:ok, lib.encode!(term)}
+      try do
+        {:ok, lib.encode!(term)}
+      rescue
+        e -> {:error, e}
+      end
     end
-  rescue
-    e -> {:error, e}
   end
 
   @doc """
@@ -73,16 +75,22 @@ defmodule ProsemirrorEx.JSON do
         lib.encode_to_iodata(term)
 
       function_exported?(lib, :encode_to_iodata!, 1) ->
-        {:ok, lib.encode_to_iodata!(term)}
+        try do
+          {:ok, lib.encode_to_iodata!(term)}
+        rescue
+          e -> {:error, e}
+        end
 
       function_exported?(lib, :encode, 1) ->
         lib.encode(term)
 
       true ->
-        {:ok, lib.encode!(term)}
+        try do
+          {:ok, lib.encode!(term)}
+        rescue
+          e -> {:error, e}
+        end
     end
-  rescue
-    e -> {:error, e}
   end
 
   @doc """
@@ -111,10 +119,12 @@ defmodule ProsemirrorEx.JSON do
     if function_exported?(lib, :decode, 1) do
       lib.decode(binary)
     else
-      {:ok, lib.decode!(binary)}
+      try do
+        {:ok, lib.decode!(binary)}
+      rescue
+        e -> {:error, e}
+      end
     end
-  rescue
-    e -> {:error, e}
   end
 
   @doc """

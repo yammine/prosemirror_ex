@@ -581,6 +581,14 @@ defmodule ProsemirrorEx.MigrationTest do
       assert_raise ArgumentError, ~r/Invalid versioned migration step/, fn ->
         Migration.pipeline([:invalid], from: 1, to: 2)
       end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Migration.pipeline(steps, from: 1, target: 2)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Migration.pipeline(steps, version: 1)
+      end
     end
   end
 

@@ -597,11 +597,8 @@ defmodule ProsemirrorEx.Model.Node do
   """
   @spec check(t()) :: :ok
   def check(%__MODULE__{} = node) do
-    if is_binary(node.text) and node.text == "" do
-      raise "Empty text nodes are not allowed"
-    end
-
     content = node_content(node)
+    check_text_and_leaf_invariants(node, content)
     NodeType.check_content(node.type, content)
     NodeType.check_attrs(node.type, node.attrs || %{})
 
@@ -619,6 +616,40 @@ defmodule ProsemirrorEx.Model.Node do
     Fragment.for_each(content, fn child, _offset, _index ->
       check(child)
     end)
+  end
+
+  defp check_text_and_leaf_invariants(%__MODULE__{type: %{is_text: true}} = node, content) do
+    cond do
+      not is_binary(node.text) ->
+        raise "Text node must have binary text"
+
+      node.text == "" ->
+        raise "Empty text nodes are not allowed"
+
+      not String.valid?(node.text) ->
+        raise "Text node contains invalid UTF-8"
+
+      content.size != 0 or content.content != [] ->
+        raise "Text node cannot have content"
+
+      node.text_size != nil and node.text_size != Utf16.length(node.text) ->
+        raise "Text node text_size mismatch: expected #{Utf16.length(node.text)}, got #{inspect(node.text_size)}"
+
+      true ->
+        :ok
+    end
+  end
+
+  defp check_text_and_leaf_invariants(%__MODULE__{type: type} = node, content) do
+    if node.text != nil do
+      raise "Non-text node #{type.name} cannot have text"
+    end
+
+    if Map.get(type, :is_leaf) == true and (content.size != 0 or content.content != []) do
+      raise "Leaf node #{type.name} cannot have content"
+    end
+
+    :ok
   end
 
   # ── content_match_at ───────────────────────────────────────────────────
@@ -772,12 +803,6 @@ defmodule ProsemirrorEx.Model.Node do
   end
 
   def validate(_other), do: {:error, "Expected a ProsemirrorEx.Model.Node struct"}
-
-  @doc false
-  @spec from_json_for_slice(term(), term()) :: t()
-  def from_json_for_slice(schema, json) do
-    do_from_json(schema, json, true)
-  end
 
   @doc false
   @spec from_json_in_slice(term(), term()) :: t()

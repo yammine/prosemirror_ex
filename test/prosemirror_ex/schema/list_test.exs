@@ -32,6 +32,16 @@ defmodule ProsemirrorEx.Schema.ListTest do
       names = List.nodes("paragraph block*") |> Enum.map(&elem(&1, 0))
       assert names == ~w(ordered_list bullet_list list_item)
     end
+
+    test "nodes/3 and add_list_nodes/4 raise ArgumentError on unknown option keys" do
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        List.nodes("paragraph block*", "block", include_dom: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Basic.nodes() |> List.add_list_nodes("paragraph block*", "block", include_dom: true)
+      end
+    end
   end
 
   describe "add_list_nodes/2" do

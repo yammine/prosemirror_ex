@@ -598,16 +598,16 @@ defmodule ProsemirrorEx.Model.FromJsonTest do
     end
   end
 
-  describe "R2.6 Node.from_json_for_slice/2 and Node.parse_marks/2 validation" do
-    test "Node.from_json_for_slice/2 enforces full content check" do
+  describe "R2.6 Node.from_json/2 content and Node.parse_marks/2 validation" do
+    test "Node.from_json/2 enforces full content check" do
       schema = test_schema()
 
       assert_raise RuntimeError, ~r/Invalid content/, fn ->
-        PmNode.from_json_for_slice(schema, %{"type" => "blockquote"})
+        PmNode.from_json(schema, %{"type" => "blockquote"})
       end
 
       assert_raise RuntimeError, ~r/Invalid content/, fn ->
-        PmNode.from_json_for_slice(schema, %{
+        PmNode.from_json(schema, %{
           "type" => "paragraph",
           "content" => [%{"type" => "paragraph"}]
         })

@@ -604,17 +604,6 @@ defmodule ProsemirrorEx.Model.Fragment do
   def decode(_schema, _json), do: {:error, "Invalid schema"}
 
   @doc false
-  @spec from_json_for_slice(term(), [map()] | nil) :: t()
-  def from_json_for_slice(_schema, nil), do: empty()
-
-  def from_json_for_slice(schema, value) when is_list(value) do
-    from_array(Enum.map(value, &PmNode.from_json_for_slice(schema, &1)))
-  end
-
-  def from_json_for_slice(_schema, _),
-    do: raise(ArgumentError, "Invalid input for Slice.fromJSON")
-
-  @doc false
   @spec from_json_in_slice(term(), [map()] | nil) :: t()
   def from_json_in_slice(_schema, nil), do: empty()
 

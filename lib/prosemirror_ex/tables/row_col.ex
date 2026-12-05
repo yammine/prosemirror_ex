@@ -188,7 +188,7 @@ defmodule ProsemirrorEx.Tables.RowCol do
     else
       cell_type = pick_row_cell_type(map, table, row, col, ref_row, types)
 
-      case NodeType.create_and_fill(cell_type) do
+      case NodeType.create_and_fill_with_lookup(cell_type, nil, nil, nil, tr.doc.type.schema) do
         %Node{} = cell ->
           build_row_cells_loop(tr, rctx, col + 1, [cell | acc])
 
@@ -380,7 +380,7 @@ defmodule ProsemirrorEx.Tables.RowCol do
     else
       cell_type = pick_col_cell_type(map, table, row, col, ref_col, types)
 
-      case NodeType.create_and_fill(cell_type) do
+      case NodeType.create_and_fill_with_lookup(cell_type, nil, nil, nil, tr.doc.type.schema) do
         %Node{} = new_cell ->
           insert_rel = TableMap.position_at(map, row, col, table)
 

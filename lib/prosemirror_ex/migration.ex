@@ -648,6 +648,7 @@ defmodule ProsemirrorEx.Migration do
 
   defp resolve_version_bounds!(edges, opts) when is_list(opts) do
     if Keyword.keyword?(opts) do
+      Keyword.validate!(opts, [:from, :from_version, :to, :to_version])
       from_opt = fetch_version_opt(opts, :from, :from_version)
       to_opt = fetch_version_opt(opts, :to, :to_version)
       resolve_missing_bounds!(edges, from_opt, to_opt)

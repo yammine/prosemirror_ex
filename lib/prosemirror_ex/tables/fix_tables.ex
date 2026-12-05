@@ -274,7 +274,7 @@ defmodule ProsemirrorEx.Tables.FixTables do
           types["cell"]
         end
 
-      case build_cells(cell_type, prob.n) do
+      case build_cells(cell_type, prob.n, acc_tr.doc.type.schema) do
         {:ok, cells} ->
           {_row_start, row_end} = Util.row_bounds(cur_table, prob.row)
           row_content_end = row_end - 1
@@ -302,12 +302,12 @@ defmodule ProsemirrorEx.Tables.FixTables do
 
   defp present_header_row?(_map, _table, _row), do: false
 
-  defp build_cells(nil, _count), do: {:error, :missing_cell_type}
+  defp build_cells(nil, _count, _schema), do: {:error, :missing_cell_type}
 
-  defp build_cells(%NodeType{} = cell_type, count) do
+  defp build_cells(%NodeType{} = cell_type, count, schema) do
     cells =
       Enum.reduce_while(1..count, [], fn _idx, acc ->
-        case NodeType.create_and_fill(cell_type) do
+        case NodeType.create_and_fill_with_lookup(cell_type, nil, nil, nil, schema) do
           %Node{} = cell -> {:cont, [cell | acc]}
           nil -> {:halt, nil}
         end
