@@ -1362,4 +1362,253 @@ defmodule ProsemirrorEx.Authority.ServerTest do
       assert {:ok, 2} = GenServer.call(server, {:receive_steps, "c2", 1, [s2]})
     end
   end
+
+  describe "OTP hardening: idle_timeout, lazy doc_json cache, transform idempotency, and call timeouts" do
+    test "idle_timeout reschedules while subscribers exist and stops after unsubscribe or subscriber exit" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["sub"])])
+
+      {:ok, srv} = Server.start(schema: schema, doc: doc_node, idle_timeout: 80)
+      ref = Process.monitor(srv)
+
+      sub =
+        spawn(fn ->
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      assert :ok = Server.subscribe(srv, sub)
+
+      # Stays alive well past idle_timeout while subscriber is active
+      Process.sleep(180)
+      assert Process.alive?(srv)
+      refute_receive {:DOWN, ^ref, :process, ^srv, _}, 0
+
+      # Once subscriber dies, server stops :normal after idle_timeout
+      send(sub, :stop)
+      assert_receive {:DOWN, ^ref, :process, ^srv, :normal}, 600
+    end
+
+    test "idle_with_subscribers: true allows idle_timeout to stop even with live subscribers" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["sub"])])
+
+      {:ok, srv} =
+        Server.start(schema: schema, doc: doc_node, idle_timeout: 60, idle_with_subscribers: true)
+
+      ref = Process.monitor(srv)
+      assert :ok = Server.subscribe(srv)
+
+      assert_receive {:DOWN, ^ref, :process, ^srv, :normal}, 600
+    end
+
+    test "idle_timeout does not drop queued calls when message arrives right behind timeout" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["queue"])])
+
+      {:ok, srv} = Server.start(schema: schema, doc: doc_node, idle_timeout: 5_000)
+      %{idle_token: token} = :sys.get_state(srv)
+
+      # Suspend the GenServer so both {:idle_timeout, token} and a GenServer.call sit in mailbox
+      :sys.suspend(srv)
+      send(srv, {:idle_timeout, token})
+      caller = Task.async(fn -> Server.get_version(srv) end)
+      # Wait briefly for the call message to enter srv's mailbox
+      assert wait_until(fn -> elem(Process.info(srv, :message_queue_len), 1) >= 2 end, 200)
+      :sys.resume(srv)
+
+      # Queued call succeeds instead of crashing with :normal
+      assert Task.await(caller, 1_000) == 0
+      assert Process.alive?(srv)
+      assert :ok = GenServer.stop(srv, :normal)
+    end
+
+    test "lazily caches doc_json per version and invalidates on accepted steps" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["cache"])])
+      srv = start_server(schema: schema, doc: doc_node)
+
+      # Starts uncached (lazy)
+      assert :sys.get_state(srv).doc_json_cache == nil
+
+      # First get_doc populates cache
+      {doc_json_0, 0} = Server.get_doc(srv)
+      assert {0, ^doc_json_0} = :sys.get_state(srv).doc_json_cache
+
+      # Second get_doc hits cache at same version
+      assert {^doc_json_0, 0} = Server.get_doc(srv)
+      assert {0, ^doc_json_0} = :sys.get_state(srv).doc_json_cache
+
+      # Accepted step invalidates cache (no store -> stays lazy nil)
+      step = make_insert_step_json(schema, "!", 6)
+      assert {:ok, 1} = Server.receive_steps(srv, "c1", 0, [step])
+      assert :sys.get_state(srv).doc_json_cache == nil
+
+      # Next get_doc recomputes and caches version 1
+      {doc_json_1, 1} = Server.get_doc(srv)
+      assert {1, ^doc_json_1} = :sys.get_state(srv).doc_json_cache
+      assert Node.text_content(Node.from_json(schema, doc_json_1)) == "cache!"
+    end
+
+    test "transform/4 forwards :idempotency_key for replay, conflict detection, empty no-op, and rollback" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      srv = start_server(schema: schema, doc: doc_node)
+      assert :ok = Server.subscribe(srv)
+
+      calls = :counters.new(1, [])
+
+      # First transform executes fun and records key
+      assert {:ok, 1} =
+               Server.transform(
+                 srv,
+                 "ai-1",
+                 fn d ->
+                   :counters.add(calls, 1, 1)
+                   Transform.new(d) |> Transform.insert(6, Schema.text(schema, "!"))
+                 end,
+                 idempotency_key: "tr-key-1"
+               )
+
+      assert :counters.get(calls, 1) == 1
+      assert_receive {:authority_update, %{version: 1}}
+
+      # Advance version with another edit
+      assert {:ok, 2} =
+               Server.receive_steps(srv, "c1", 1, [make_insert_step_json(schema, "?", 7)],
+                 idempotency_key: "step-key-1"
+               )
+
+      assert_receive {:authority_update, %{version: 2}}
+
+      # Replay with same client_id & key returns original accepted version 1 WITHOUT re-running fun or broadcasting
+      assert {:ok, 1} =
+               Server.transform(
+                 srv,
+                 "ai-1",
+                 fn d ->
+                   :counters.add(calls, 1, 1)
+                   Transform.new(d) |> Transform.insert(1, Schema.text(schema, "DUP"))
+                 end,
+                 idempotency_key: "tr-key-1"
+               )
+
+      assert :counters.get(calls, 1) == 1
+      assert Server.get_version(srv) == 2
+      refute_receive {:authority_update, _}, 50
+
+      # Different client_id reusing transform key -> conflict
+      assert {:error, :idempotency_conflict} =
+               Server.transform(
+                 srv,
+                 "ai-2",
+                 fn d -> Transform.new(d) end,
+                 idempotency_key: "tr-key-1"
+               )
+
+      # Reusing a receive_steps key in transform -> conflict
+      assert {:error, :idempotency_conflict} =
+               Server.transform(
+                 srv,
+                 "c1",
+                 fn d -> Transform.new(d) end,
+                 idempotency_key: "step-key-1"
+               )
+
+      # Reusing a transform key in receive_steps -> conflict
+      assert {:error, :idempotency_conflict} =
+               Server.receive_steps(srv, "ai-1", 0, [make_insert_step_json(schema, "!", 6)],
+                 idempotency_key: "tr-key-1"
+               )
+
+      # Empty transform records key and replays cleanly
+      assert {:ok, 2} =
+               Server.transform(srv, "ai-1", fn d -> Transform.new(d) end,
+                 idempotency_key: "tr-empty"
+               )
+
+      assert {:ok, 2} =
+               Server.transform(srv, "ai-1", fn _ -> raise "must not run" end,
+                 idempotency_key: "tr-empty"
+               )
+
+      # Failing transform does NOT record key
+      assert {:error, :abort} =
+               Server.transform(srv, "ai-1", fn _ -> {:error, :abort} end,
+                 idempotency_key: "tr-retry-after-err"
+               )
+
+      assert {:ok, 3} =
+               Server.transform(
+                 srv,
+                 "ai-1",
+                 fn d -> Transform.new(d) |> Transform.insert(8, Schema.text(schema, ".")) end,
+                 idempotency_key: "tr-retry-after-err"
+               )
+    end
+
+    test "supports configurable :timeout option across GenServer.call APIs and validates new options" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["time"])])
+
+      # Option validation for new start options
+      assert {:error, {:invalid_option, :hydrate}} =
+               Server.start(schema: schema, hydrate: :invalid)
+
+      assert {:error, {:invalid_option, :snapshot_every}} =
+               Server.start(schema: schema, snapshot_every: 0)
+
+      assert {:error, {:invalid_option, :crash_on_store_error}} =
+               Server.start(schema: schema, crash_on_store_error: :yes)
+
+      assert {:error, {:invalid_option, :idle_with_subscribers}} =
+               Server.start(schema: schema, idle_with_subscribers: :yes)
+
+      srv = start_server(schema: schema, doc: doc_node)
+
+      # Normal calls accept custom :timeout
+      assert {_doc, 0} = Server.get_doc(srv, timeout: 1_000)
+      assert 0 = Server.get_version(srv, timeout: 1_000)
+      assert 0 = Server.first_version(srv, timeout: 1_000)
+      assert {:ok, [], []} = Server.steps_since(srv, 0, timeout: 1_000)
+
+      assert {:ok, 1} =
+               Server.receive_steps(srv, "c1", 0, [make_insert_step_json(schema, "!", 5)],
+                 timeout: 1_000
+               )
+
+      assert {:ok, 2} =
+               Server.transform(
+                 srv,
+                 "srv",
+                 fn d -> Transform.new(d) |> Transform.insert(6, Schema.text(schema, "?")) end,
+                 timeout: 1_000
+               )
+
+      # Short :timeout exits with :timeout when server is blocked in a slow transform
+      parent = self()
+
+      blocker =
+        Task.async(fn ->
+          Server.transform(
+            srv,
+            "slow",
+            fn d ->
+              send(parent, :in_slow_transform)
+              Process.sleep(150)
+              Transform.new(d)
+            end,
+            timeout: 2_000
+          )
+        end)
+
+      assert_receive :in_slow_transform, 500
+
+      assert {:timeout, _} = catch_exit(Server.get_doc(srv, timeout: 15))
+      assert {:timeout, _} = catch_exit(Server.steps_since(srv, 0, timeout: 15))
+
+      assert {:ok, 2} = Task.await(blocker, 2_000)
+    end
+  end
 end

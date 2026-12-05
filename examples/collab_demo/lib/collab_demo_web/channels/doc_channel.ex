@@ -60,22 +60,70 @@ defmodule CollabDemoWeb.DocChannel do
 
   @impl true
   def handle_info({tag, payload}, socket) when tag in [:authority_update, :new_steps] do
-    last_version = Map.get(socket.assigns, :last_version, -1)
+    last_version = Map.get(socket.assigns, :last_version, 0)
+    step_count = length(payload.steps)
+    expected_version = last_version + step_count
 
-    if payload.version > last_version do
-      push(socket, "steps", %{
-        "version" => payload.version,
-        "steps" => payload.steps,
-        "clientIDs" => payload.client_ids
-      })
+    cond do
+      payload.version <= last_version ->
+        {:noreply, socket}
 
-      {:noreply, assign(socket, :last_version, payload.version)}
-    else
-      {:noreply, socket}
+      payload.version == expected_version ->
+        push_steps(socket, payload.version, payload.steps, payload.client_ids)
+
+      payload.version > expected_version ->
+        catch_up_gap(socket, last_version)
+
+      true ->
+        # Partial overlap (e.g., joined mid-batch): drop already-applied prefix
+        overlap = expected_version - payload.version
+
+        push_steps(
+          socket,
+          payload.version,
+          Enum.drop(payload.steps, overlap),
+          Enum.drop(payload.client_ids, overlap)
+        )
     end
   end
 
   def handle_info(_msg, socket), do: {:noreply, socket}
+
+  defp push_steps(socket, version, steps, client_ids) do
+    push(socket, "steps", %{
+      "version" => version,
+      "steps" => steps,
+      "clientIDs" => client_ids
+    })
+
+    {:noreply, assign(socket, :last_version, version)}
+  end
+
+  defp catch_up_gap(socket, last_version) do
+    doc_server = socket.assigns[:doc_server] || CollabDemo.DocServer
+
+    case CollabDemo.DocServer.steps_since(doc_server, last_version) do
+      {:ok, [], _client_ids} ->
+        {:noreply, socket}
+
+      {:ok, missed_steps, missed_client_ids} ->
+        new_version = last_version + length(missed_steps)
+        push_steps(socket, new_version, missed_steps, missed_client_ids)
+
+      {:error, :history_unavailable} ->
+        {doc_json, current_version} = CollabDemo.DocServer.get_doc(doc_server)
+
+        push(socket, "doc_reset", %{
+          "doc" => doc_json,
+          "version" => current_version
+        })
+
+        {:noreply, assign(socket, :last_version, current_version)}
+
+      {:error, _reason} ->
+        {:noreply, socket}
+    end
+  end
 
   defp format_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp format_reason({reason, _detail}) when is_atom(reason), do: Atom.to_string(reason)

@@ -275,6 +275,62 @@ defmodule ProsemirrorEx.Transform.StepTest do
         Step.json_id("duplicate_test_id", FakeStep)
       end
     end
+
+    test "concurrent duplicate json_id/2 registrations allow exactly one winner" do
+      dup_id = "race_dup_step_#{System.unique_integer([:positive])}"
+
+      results =
+        1..10
+        |> Task.async_stream(
+          fn _ ->
+            try do
+              {:ok, Step.json_id(dup_id, ConcurrentStep)}
+            rescue
+              ArgumentError -> :duplicate
+            end
+          end,
+          max_concurrency: 10
+        )
+        |> Enum.map(fn {:ok, res} -> res end)
+
+      assert Enum.count(results, &(&1 == {:ok, ConcurrentStep})) == 1
+      assert Enum.count(results, &(&1 == :duplicate)) == 9
+    end
+
+    test "from_json/3 and decode/3 support stateless :custom_steps without global registration" do
+      schema = test_schema()
+      unregistered_id = "stateless_custom_#{System.unique_integer([:positive])}"
+      json = %{"stepType" => unregistered_id, "label" => "hi"}
+
+      # Not globally registered
+      assert {:error, _} = Step.decode(schema, json)
+
+      assert_raise ArgumentError, ~r/No step type/, fn ->
+        Step.from_json(schema, json)
+      end
+
+      # Stateless decoding via :custom_steps option
+      opts = [custom_steps: %{unregistered_id => MinimalUsingStep}]
+      assert %MinimalUsingStep{label: "hi"} = Step.from_json(schema, json, opts)
+      assert {:ok, %MinimalUsingStep{label: "hi"}} = Step.decode(schema, json, opts)
+
+      # Also supports :step_types alias
+      assert {:ok, %MinimalUsingStep{label: "hi"}} =
+               Step.decode(schema, json, step_types: %{unregistered_id => MinimalUsingStep})
+
+      # Built-in step types cannot be shadowed by :custom_steps
+      builtin_json = %{"stepType" => "replace", "from" => 1, "to" => 2}
+
+      assert {:ok, %ProsemirrorEx.Transform.ReplaceStep{}} =
+               Step.decode(schema, builtin_json, custom_steps: %{"replace" => OverrideStep})
+
+      # Still remains unregistered globally
+      assert {:error, _} = Step.decode(schema, json)
+
+      # Invalid :custom_steps option returns clean error from decode/3
+      assert {:error, _} = Step.decode(schema, json, custom_steps: :not_a_map)
+      assert {:error, _} = Step.decode(schema, json, custom_steps: %{unregistered_id => "bad"})
+    end
   end
 
   describe "use ProsemirrorEx.Transform.Step (R3.4)" do

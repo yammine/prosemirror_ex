@@ -67,6 +67,86 @@ defmodule ProsemirrorEx.Authority.StoreTest do
     def append_steps(_opts, _v, _steps, _cids, _doc), do: raise("disk failure")
   end
 
+  defmodule SlowLoadStore do
+    @behaviour Store
+
+    @impl true
+    def init(opts), do: {:ok, opts}
+
+    @impl true
+    def load(opts) do
+      parent = Keyword.fetch!(opts, :parent)
+      send(parent, {:load_started, self()})
+
+      receive do
+        {:release_load, result} -> result
+      after
+        2_000 -> {:error, :load_timeout}
+      end
+    end
+
+    @impl true
+    def append_steps(_opts, _v, _steps, _cids, _doc), do: :ok
+  end
+
+  defmodule SnapshotTrackingStore do
+    @behaviour Store
+
+    @impl true
+    def init(opts), do: {:ok, opts}
+
+    @impl true
+    def load(_opts), do: {:ok, nil}
+
+    @impl true
+    def append_steps(opts, new_version, steps_json, client_ids, doc_json) do
+      agent = Keyword.fetch!(opts, :agent)
+
+      Agent.update(agent, fn state ->
+        %{
+          state
+          | appends: state.appends ++ [{new_version, steps_json, client_ids, doc_json}]
+        }
+      end)
+
+      :ok
+    end
+
+    @impl true
+    def save_snapshot(opts, version, doc_json) do
+      agent = Keyword.fetch!(opts, :agent)
+
+      Agent.get_and_update(agent, fn state ->
+        next = %{state | snapshots: state.snapshots ++ [{version, doc_json}]}
+
+        case Map.get(state, :snapshot_error) do
+          nil -> {:ok, next}
+          :raise -> {:raise, next}
+          err -> {err, next}
+        end
+      end)
+      |> case do
+        :raise -> raise("snapshot boom")
+        other -> other
+      end
+    end
+  end
+
+  defmodule FencedStore do
+    @behaviour Store
+
+    @impl true
+    def init(opts), do: {:ok, opts}
+
+    @impl true
+    def load(_opts), do: {:ok, nil}
+
+    @impl true
+    def append_steps(opts, _new_version, _steps_json, _client_ids, _doc_json) do
+      Keyword.get(opts, :result, {:error, :stale_authority})
+    end
+  end
+
   defp make_step_json(schema, text, pos) do
     ReplaceStep.new(pos, pos, Slice.new(Fragment.from(Schema.text(schema, text)), 0, 0))
     |> Step.to_json()
@@ -170,6 +250,186 @@ defmodule ProsemirrorEx.Authority.StoreTest do
 
       assert Process.alive?(srv_raise)
       assert Server.get_version(srv_raise) == 0
+    end
+
+    test "hydrate: :async does not block start_link/1 on Store.load/1 and serves calls once hydrated" do
+      schema = test_schema()
+      doc5 = Node.to_json(elem(doc([p(["hydrated"])]), 0))
+      saved = %{doc_json: doc5, version: 5, steps: [], step_client_ids: []}
+
+      # start_link returns immediately even though SlowLoadStore blocks waiting for :release_load
+      {:ok, srv} =
+        Server.start_link(
+          schema: schema,
+          hydrate: :async,
+          store: {SlowLoadStore, parent: self()}
+        )
+
+      assert_receive {:load_started, ^srv}, 500
+
+      # Queue a get_doc call while hydration is in progress
+      caller = Task.async(fn -> Server.get_doc(srv) end)
+      send(srv, {:release_load, {:ok, saved}})
+
+      assert {^doc5, 5} = Task.await(caller, 1_000)
+      assert :ok = GenServer.stop(srv, :normal)
+    end
+
+    test "hydrate: :async stops cleanly if Store.load/1 fails during handle_continue" do
+      schema = test_schema()
+      Process.flag(:trap_exit, true)
+
+      {:ok, srv} =
+        Server.start_link(
+          schema: schema,
+          hydrate: :async,
+          store: {SlowLoadStore, parent: self()}
+        )
+
+      ref = Process.monitor(srv)
+      assert_receive {:load_started, ^srv}, 500
+      send(srv, {:release_load, {:error, :db_unreachable}})
+
+      assert_receive {:DOWN, ^ref, :process, ^srv, :db_unreachable}, 1_000
+    end
+
+    test "snapshot_every calls Store.save_snapshot/3 periodically and on graceful idle/normal shutdown" do
+      {:ok, agent} = Agent.start_link(fn -> %{appends: [], snapshots: []} end)
+      on_exit(fn -> if Process.alive?(agent), do: Agent.stop(agent) end)
+
+      schema = test_schema()
+      {doc_node, _} = doc([p(["a"])])
+
+      {:ok, srv} =
+        Server.start_link(
+          schema: schema,
+          doc: doc_node,
+          snapshot_every: 2,
+          idle_timeout: 120,
+          store: {SnapshotTrackingStore, agent: agent}
+        )
+
+      # Step 1: below threshold -> no snapshot yet
+      assert {:ok, 1} = Server.receive_steps(srv, "c1", 0, [make_step_json(schema, "b", 2)])
+      assert Agent.get(agent, & &1.snapshots) == []
+
+      # Step 2: hits snapshot_every: 2 -> snapshot saved at version 2
+      assert {:ok, 2} = Server.receive_steps(srv, "c1", 1, [make_step_json(schema, "c", 3)])
+      assert [{2, snap2}] = Agent.get(agent, & &1.snapshots)
+      assert Node.text_content(Node.from_json(schema, snap2)) == "abc"
+
+      # Step 3: unsnapshotted step pending, then let idle_timeout shut server down gracefully
+      assert {:ok, 3} = Server.receive_steps(srv, "c1", 2, [make_step_json(schema, "d", 4)])
+      assert length(Agent.get(agent, & &1.snapshots)) == 1
+
+      ref = Process.monitor(srv)
+      assert_receive {:DOWN, ^ref, :process, ^srv, :normal}, 1_000
+
+      # Graceful idle shutdown persisted final snapshot at version 3
+      assert [{2, _}, {3, snap3}] = Agent.get(agent, & &1.snapshots)
+      assert Node.text_content(Node.from_json(schema, snap3)) == "abcd"
+    end
+
+    test "snapshot_every skips cleanly when Store does not export save_snapshot/3 and survives snapshot errors" do
+      schema = test_schema()
+      {doc_node, _} = doc([p(["a"])])
+
+      # MinimalStore does not implement optional save_snapshot/3
+      srv_min =
+        start_supervised!(
+          {Server, schema: schema, doc: doc_node, snapshot_every: 1, store: {MinimalStore, []}},
+          id: :min_snap
+        )
+
+      assert {:ok, 1} = Server.receive_steps(srv_min, "c1", 0, [make_step_json(schema, "b", 2)])
+      assert Server.get_version(srv_min) == 1
+
+      # Raising save_snapshot/3 does not crash server or roll back already-appended step
+      {:ok, agent} =
+        Agent.start_link(fn -> %{appends: [], snapshots: [], snapshot_error: :raise} end)
+
+      on_exit(fn -> if Process.alive?(agent), do: Agent.stop(agent) end)
+
+      srv_boom =
+        start_supervised!(
+          {Server,
+           schema: schema,
+           doc: doc_node,
+           snapshot_every: 1,
+           store: {SnapshotTrackingStore, agent: agent}},
+          id: :boom_snap
+        )
+
+      assert {:ok, 1} = Server.receive_steps(srv_boom, "c1", 0, [make_step_json(schema, "b", 2)])
+      assert Process.alive?(srv_boom)
+      assert Server.get_version(srv_boom) == 1
+    end
+
+    test "stale_authority fencing stops the server on receive_steps and transform without broadcasting" do
+      schema = test_schema()
+      {doc_node, _} = doc([p(["fence"])])
+      step_json = make_step_json(schema, "!", 6)
+
+      # 1. receive_steps fenced out
+      {:ok, srv1} = Server.start(schema: schema, doc: doc_node, store: FencedStore)
+      assert :ok = Server.subscribe(srv1)
+      ref1 = Process.monitor(srv1)
+
+      assert {:error, :stale_authority} = Server.receive_steps(srv1, "c1", 0, [step_json])
+      assert_receive {:DOWN, ^ref1, :process, ^srv1, {:stale_authority, 0}}, 500
+      refute_receive {:authority_update, _}, 50
+
+      # 2. transform fenced out
+      {:ok, srv2} = Server.start(schema: schema, doc: doc_node, store: FencedStore)
+      assert :ok = Server.subscribe(srv2)
+      ref2 = Process.monitor(srv2)
+
+      assert {:error, :stale_authority} =
+               Server.transform(srv2, "srv", fn d ->
+                 Transform.new(d) |> Transform.insert(6, Schema.text(schema, "!"))
+               end)
+
+      assert_receive {:DOWN, ^ref2, :process, ^srv2, {:stale_authority, 0}}, 500
+      refute_receive {:authority_update, _}, 50
+    end
+
+    test "crash_on_store_error: true stops on unexpected exceptions/exits while preserving clean error rollback" do
+      schema = test_schema()
+      {doc_node, _} = doc([p(["safe"])])
+      step_json = make_step_json(schema, "!", 5)
+
+      # Explicit clean {:error, :disk_full} rolls back safely without stopping even with crash_on_store_error: true
+      srv_clean =
+        start_supervised!(
+          {Server,
+           schema: schema,
+           doc: doc_node,
+           crash_on_store_error: true,
+           store: {MinimalStore, append_result: {:error, :disk_full}}},
+          id: :clean_err
+        )
+
+      assert {:error, {:store_failed, :disk_full}} =
+               Server.receive_steps(srv_clean, "c1", 0, [step_json])
+
+      assert Process.alive?(srv_clean)
+      assert Server.get_version(srv_clean) == 0
+
+      # Unexpected raise stops the server when crash_on_store_error: true
+      {:ok, srv_crash} =
+        Server.start(
+          schema: schema,
+          doc: doc_node,
+          crash_on_store_error: true,
+          store: RaisingStore
+        )
+
+      ref = Process.monitor(srv_crash)
+
+      assert {:error, {:store_failed, "disk failure"}} =
+               Server.receive_steps(srv_crash, "c1", 0, [step_json])
+
+      assert_receive {:DOWN, ^ref, :process, ^srv_crash, {:store_error, "disk failure"}}, 500
     end
   end
 end
