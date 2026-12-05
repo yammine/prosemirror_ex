@@ -120,8 +120,8 @@ defmodule ProsemirrorEx.Telemetry do
   end
 
   defp telemetry_started? do
-    :ets.whereis(:telemetry_handler_table) != :undefined or
-      :persistent_term.get(:telemetry, nil) != nil
+    :persistent_term.get(:telemetry, nil) != nil or
+      :ets.whereis(:telemetry_handler_table) != :undefined
   end
 
   defp telemetry_mod, do: :telemetry

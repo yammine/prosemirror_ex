@@ -55,6 +55,7 @@ defmodule ProsemirrorEx.TelemetryTest do
   describe "Telemetry wrapper" do
     test "enabled?/0 is true when :telemetry is started and execute/3 delivers events" do
       assert Telemetry.enabled?() == true
+      assert :persistent_term.get(:telemetry, nil) != nil
 
       assert :ok =
                Telemetry.execute(

@@ -28,6 +28,7 @@ defmodule ProsemirrorEx.Transform.Step do
   }
 
   @registry_table :prosemirror_ex_step_registry
+  @registry_owner :prosemirror_ex_step_registry_owner
 
   @builtin_step_types ~w(
     replace
@@ -300,6 +301,8 @@ defmodule ProsemirrorEx.Transform.Step do
       raise ArgumentError, "Invalid options for Step.from_json"
     end
 
+    opts = Keyword.validate!(opts, [:custom_steps, :step_types])
+
     custom =
       case Keyword.fetch(opts, :custom_steps) do
         {:ok, val} -> val
@@ -360,6 +363,7 @@ defmodule ProsemirrorEx.Transform.Step do
 
     case create_registry_table(owner) do
       {:ok, table} ->
+        register_owner(owner)
         :ets.give_away(table, owner, :ok)
         table
 
@@ -371,6 +375,12 @@ defmodule ProsemirrorEx.Transform.Step do
           table -> table
         end
     end
+  end
+
+  defp register_owner(owner) do
+    Process.register(owner, @registry_owner)
+  rescue
+    ArgumentError -> :ok
   end
 
   defp create_registry_table(owner) do

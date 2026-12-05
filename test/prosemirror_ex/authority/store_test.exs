@@ -147,6 +147,55 @@ defmodule ProsemirrorEx.Authority.StoreTest do
     end
   end
 
+  defmodule LazyAppendStore do
+    @behaviour Store
+
+    @impl true
+    def init(opts), do: {:ok, opts}
+
+    @impl true
+    def load(opts) do
+      agent = Keyword.fetch!(opts, :agent)
+      {:ok, Agent.get(agent, &Map.get(&1, :initial))}
+    end
+
+    @impl true
+    def append_steps(opts, new_version, steps_json, client_ids) do
+      agent = Keyword.fetch!(opts, :agent)
+
+      Agent.get_and_update(agent, fn state ->
+        case Map.get(state, :append_result, :ok) do
+          :ok ->
+            next = %{
+              state
+              | appends: state.appends ++ [{new_version, steps_json, client_ids}]
+            }
+
+            {:ok, next}
+
+          err ->
+            {err, state}
+        end
+      end)
+    end
+
+    @impl true
+    def save_snapshot(opts, version, doc_json) do
+      agent = Keyword.fetch!(opts, :agent)
+
+      Agent.update(agent, fn state ->
+        %{state | snapshots: state.snapshots ++ [{version, doc_json}]}
+      end)
+
+      :ok
+    end
+  end
+
+  defmodule InvalidNoAppendStore do
+    def init(opts), do: {:ok, opts}
+    def load(_opts), do: {:ok, nil}
+  end
+
   defp make_step_json(schema, text, pos) do
     ReplaceStep.new(pos, pos, Slice.new(Fragment.from(Schema.text(schema, text)), 0, 0))
     |> Step.to_json()
@@ -275,7 +324,7 @@ defmodule ProsemirrorEx.Authority.StoreTest do
       assert :ok = GenServer.stop(srv, :normal)
     end
 
-    test "hydrate: :async stops cleanly if Store.load/1 fails during handle_continue" do
+    test "hydrate: :async stops cleanly with {:shutdown, {:hydration_failed, reason}} if Store.load/1 fails" do
       schema = test_schema()
       Process.flag(:trap_exit, true)
 
@@ -290,7 +339,52 @@ defmodule ProsemirrorEx.Authority.StoreTest do
       assert_receive {:load_started, ^srv}, 500
       send(srv, {:release_load, {:error, :db_unreachable}})
 
-      assert_receive {:DOWN, ^ref, :process, ^srv, :db_unreachable}, 1_000
+      assert_receive {:DOWN, ^ref, :process, ^srv,
+                      {:shutdown, {:hydration_failed, :db_unreachable}}},
+                     1_000
+    end
+
+    test "hydrate: :async corrupt store under DynamicSupervisor does not restart-loop or kill healthy sibling" do
+      schema = test_schema()
+      {doc_node, _} = doc([p(["healthy"])])
+
+      {:ok, sup} =
+        DynamicSupervisor.start_link(
+          strategy: :one_for_one,
+          max_restarts: 3,
+          max_seconds: 5
+        )
+
+      on_exit(fn -> if Process.alive?(sup), do: DynamicSupervisor.stop(sup) end)
+
+      {:ok, healthy} =
+        DynamicSupervisor.start_child(sup, {Server, schema: schema, doc: doc_node})
+
+      healthy_ref = Process.monitor(healthy)
+
+      corrupt_saved = %{"doc" => %{"type" => "nonexistent_node"}, "version" => 1}
+
+      {:ok, corrupt} =
+        DynamicSupervisor.start_child(
+          sup,
+          {Server, schema: schema, hydrate: :async, store: {SlowLoadStore, parent: self()}}
+        )
+
+      corrupt_ref = Process.monitor(corrupt)
+      assert_receive {:load_started, ^corrupt}, 500
+      send(corrupt, {:release_load, {:ok, corrupt_saved}})
+
+      assert_receive {:DOWN, ^corrupt_ref, :process, ^corrupt,
+                      {:shutdown, {:hydration_failed, _reason}}},
+                     1_000
+
+      # Give the supervisor time to ensure no restart storm occurs
+      Process.sleep(100)
+      assert Process.alive?(sup)
+      assert Process.alive?(healthy)
+      refute_receive {:DOWN, ^healthy_ref, :process, ^healthy, _}, 0
+      assert %{active: 1} = DynamicSupervisor.count_children(sup)
+      assert {:ok, 1} = Server.receive_steps(healthy, "c1", 0, [make_step_json(schema, "!", 8)])
     end
 
     test "snapshot_every calls Store.save_snapshot/3 periodically and on graceful idle/normal shutdown" do
@@ -330,7 +424,7 @@ defmodule ProsemirrorEx.Authority.StoreTest do
       assert Node.text_content(Node.from_json(schema, snap3)) == "abcd"
     end
 
-    test "snapshot_every persists final snapshot on DynamicSupervisor.terminate_child/2 shutdown and ignores non-parent linked exits" do
+    test "snapshot_every persists final snapshot on DynamicSupervisor.terminate_child/2 shutdown and ignores :normal non-parent exits" do
       {:ok, agent} = Agent.start_link(fn -> %{appends: [], snapshots: []} end)
       on_exit(fn -> if Process.alive?(agent), do: Agent.stop(agent) end)
 
@@ -351,15 +445,15 @@ defmodule ProsemirrorEx.Authority.StoreTest do
       assert {:ok, 1} = Server.receive_steps(srv, "c1", 0, [make_step_json(schema, "b", 2)])
       assert Agent.get(agent, & &1.snapshots) == []
 
-      # Non-parent linked process exit should not crash the trap_exit server
+      # Normal exit from a non-parent linked process leaves the trap_exit server alive
       linked =
         spawn(fn ->
           Process.link(srv)
-          exit(:non_parent_boom)
+          exit(:normal)
         end)
 
       linked_ref = Process.monitor(linked)
-      assert_receive {:DOWN, ^linked_ref, :process, ^linked, :non_parent_boom}, 500
+      assert_receive {:DOWN, ^linked_ref, :process, ^linked, :normal}, 500
       assert Process.alive?(srv)
       assert Server.get_version(srv) == 1
 
@@ -370,6 +464,76 @@ defmodule ProsemirrorEx.Authority.StoreTest do
 
       assert [{1, snap1}] = Agent.get(agent, & &1.snapshots)
       assert Node.text_content(Node.from_json(schema, snap1)) == "ab"
+    end
+
+    test "trap_exit server propagates abnormal exits from linked non-parent helpers without flushing snapshot" do
+      {:ok, agent} = Agent.start_link(fn -> %{appends: [], snapshots: []} end)
+      on_exit(fn -> if Process.alive?(agent), do: Agent.stop(agent) end)
+
+      schema = test_schema()
+      {doc_node, _} = doc([p(["a"])])
+
+      {:ok, srv} =
+        Server.start(
+          schema: schema,
+          doc: doc_node,
+          snapshot_every: 10,
+          store: {SnapshotTrackingStore, agent: agent}
+        )
+
+      assert {:ok, 1} = Server.receive_steps(srv, "c1", 0, [make_step_json(schema, "b", 2)])
+      srv_ref = Process.monitor(srv)
+
+      # Abnormal exit from a linked helper process must NOT be silently swallowed
+      spawn(fn ->
+        Process.link(srv)
+        exit(:linked_helper_crash)
+      end)
+
+      assert_receive {:DOWN, ^srv_ref, :process, ^srv, :linked_helper_crash}, 500
+      assert Agent.get(agent, & &1.snapshots) == []
+    end
+
+    test "4-arity Store.append_steps/4 skips eager Node.to_json between snapshots and still fires periodic and shutdown snapshots" do
+      {:ok, agent} = Agent.start_link(fn -> %{appends: [], snapshots: []} end)
+      on_exit(fn -> if Process.alive?(agent), do: Agent.stop(agent) end)
+
+      schema = test_schema()
+      {doc_node, _} = doc([p(["a"])])
+
+      # Store missing both append_steps/4 and append_steps/5 is rejected
+      assert {:error, {:invalid_store, InvalidNoAppendStore}} =
+               Server.start(schema: schema, doc: doc_node, store: InvalidNoAppendStore)
+
+      {:ok, srv} =
+        Server.start_link(
+          schema: schema,
+          doc: doc_node,
+          snapshot_every: 2,
+          store: {LazyAppendStore, agent: agent}
+        )
+
+      # Step 1: persisted via append_steps/4 without computing doc_json (cache stays nil)
+      s1 = make_step_json(schema, "b", 2)
+      assert {:ok, 1} = Server.receive_steps(srv, "c1", 0, [s1])
+      assert :sys.get_state(srv).doc_json_cache == nil
+      assert %{appends: [{1, [^s1], ["c1"]}], snapshots: []} = Agent.get(agent, & &1)
+
+      # Step 2: hits snapshot_every: 2 -> lazily computes doc_json and saves snapshot + populates cache
+      s2 = make_step_json(schema, "c", 3)
+      assert {:ok, 2} = Server.receive_steps(srv, "c2", 1, [s2])
+      assert {2, snap2} = :sys.get_state(srv).doc_json_cache
+      assert %{snapshots: [{2, ^snap2}]} = Agent.get(agent, & &1)
+      assert Node.text_content(Node.from_json(schema, snap2)) == "abc"
+
+      # Step 3: unsnapshotted, doc_json stays lazy nil until graceful shutdown flushes snapshot
+      s3 = make_step_json(schema, "d", 4)
+      assert {:ok, 3} = Server.receive_steps(srv, "c3", 2, [s3])
+      assert :sys.get_state(srv).doc_json_cache == nil
+
+      assert :ok = GenServer.stop(srv, :normal)
+      assert %{snapshots: [{2, _}, {3, snap3}]} = Agent.get(agent, & &1)
+      assert Node.text_content(Node.from_json(schema, snap3)) == "abcd"
     end
 
     test "snapshot_every skips cleanly when Store does not export save_snapshot/3 and survives snapshot errors" do
@@ -407,7 +571,7 @@ defmodule ProsemirrorEx.Authority.StoreTest do
       assert Server.get_version(srv_boom) == 1
     end
 
-    test "stale_authority fencing stops the server on receive_steps and transform without broadcasting" do
+    test "stale_authority fencing stops gracefully without respawning, broadcasting, or flushing snapshots" do
       schema = test_schema()
       {doc_node, _} = doc([p(["fence"])])
       step_json = make_step_json(schema, "!", 6)
@@ -418,7 +582,7 @@ defmodule ProsemirrorEx.Authority.StoreTest do
       ref1 = Process.monitor(srv1)
 
       assert {:error, :stale_authority} = Server.receive_steps(srv1, "c1", 0, [step_json])
-      assert_receive {:DOWN, ^ref1, :process, ^srv1, {:stale_authority, 0}}, 500
+      assert_receive {:DOWN, ^ref1, :process, ^srv1, {:shutdown, {:stale_authority, 0}}}, 500
       refute_receive {:authority_update, _}, 50
 
       # 2. transform fenced out
@@ -431,8 +595,38 @@ defmodule ProsemirrorEx.Authority.StoreTest do
                  Transform.new(d) |> Transform.insert(6, Schema.text(schema, "!"))
                end)
 
-      assert_receive {:DOWN, ^ref2, :process, ^srv2, {:stale_authority, 0}}, 500
+      assert_receive {:DOWN, ^ref2, :process, ^srv2, {:shutdown, {:stale_authority, 0}}}, 500
       refute_receive {:authority_update, _}, 50
+
+      # 3. Under DynamicSupervisor with restart: :transient and snapshot_every, fenced node
+      # retires cleanly without respawning and does NOT flush a stale snapshot on terminate.
+      {:ok, agent} = Agent.start_link(fn -> %{appends: [], snapshots: [], append_result: :ok} end)
+      on_exit(fn -> if Process.alive?(agent), do: Agent.stop(agent) end)
+
+      sup = start_supervised!(DynamicSupervisor, id: :fenced_sup)
+
+      {:ok, srv3} =
+        DynamicSupervisor.start_child(
+          sup,
+          {Server,
+           schema: schema,
+           doc: doc_node,
+           snapshot_every: 10,
+           store: {LazyAppendStore, agent: agent}}
+        )
+
+      assert {:ok, 1} = Server.receive_steps(srv3, "c1", 0, [step_json])
+      Agent.update(agent, &Map.put(&1, :append_result, {:error, :stale_authority}))
+
+      ref3 = Process.monitor(srv3)
+
+      assert {:error, :stale_authority} =
+               Server.receive_steps(srv3, "c1", 1, [make_step_json(schema, "?", 7)])
+
+      assert_receive {:DOWN, ^ref3, :process, ^srv3, {:shutdown, {:stale_authority, 1}}}, 500
+      Process.sleep(50)
+      assert %{active: 0} = DynamicSupervisor.count_children(sup)
+      assert Agent.get(agent, & &1.snapshots) == []
     end
 
     test "crash_on_store_error: true stops on unexpected exceptions/exits while preserving clean error rollback" do

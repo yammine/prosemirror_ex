@@ -137,27 +137,36 @@ defmodule ProsemirrorEx.Authority do
   end
 
   defp validate_authority_opts!(opts) do
-    version = Keyword.get(opts, :version, 0)
+    opts =
+      Keyword.validate!(opts,
+        version: 0,
+        max_history: nil,
+        max_idempotency_keys: @default_max_idempotency_keys,
+        steps: [],
+        step_client_ids: nil
+      )
+
+    version = Keyword.fetch!(opts, :version)
 
     if not is_integer(version) or version < 0 do
       raise ArgumentError, "version must be a non-negative integer"
     end
 
-    max_history = Keyword.get(opts, :max_history)
+    max_history = Keyword.fetch!(opts, :max_history)
 
     if max_history != nil and (not is_integer(max_history) or max_history < 1) do
       raise ArgumentError, "max_history must be a positive integer or nil"
     end
 
-    max_idempotency_keys = Keyword.get(opts, :max_idempotency_keys, @default_max_idempotency_keys)
+    max_idempotency_keys = Keyword.fetch!(opts, :max_idempotency_keys)
 
     if max_idempotency_keys != nil and
          (not is_integer(max_idempotency_keys) or max_idempotency_keys < 1) do
       raise ArgumentError, "max_idempotency_keys must be a positive integer or nil"
     end
 
-    steps = Keyword.get(opts, :steps, [])
-    raw_ids = Keyword.get(opts, :step_client_ids)
+    steps = Keyword.fetch!(opts, :steps)
+    raw_ids = Keyword.fetch!(opts, :step_client_ids)
     step_client_ids = if steps == [] and raw_ids == nil, do: [], else: raw_ids
 
     validate_history_opts!(steps, step_client_ids, version, max_history)
@@ -234,7 +243,8 @@ defmodule ProsemirrorEx.Authority do
           {:ok, t()} | receive_error()
   def receive_steps(%__MODULE__{} = auth, client_id, client_version, steps, opts \\ [])
       when is_list(opts) do
-    idempotency_key = Keyword.get(opts, :idempotency_key)
+    opts = Keyword.validate!(opts, idempotency_key: nil)
+    idempotency_key = Keyword.fetch!(opts, :idempotency_key)
 
     case Telemetry.enabled_module() do
       {:ok, telemetry_mod} ->

@@ -77,6 +77,15 @@ defmodule ProsemirrorEx.E2E.Tier1AuthorityProdTest do
     callbacks = store_mod.behaviour_info(:callbacks)
     assert callbacks != []
 
+    # When both append_steps/4 and append_steps/5 are optional callbacks, implement
+    # only append_steps/5 here so snapshot-less doc persistence is tested cleanly.
+    callbacks =
+      if {:append_steps, 5} in callbacks do
+        List.delete(callbacks, {:append_steps, 4})
+      else
+        callbacks
+      end
+
     uniq = System.unique_integer([:positive])
     mod = Module.concat([ProsemirrorEx.E2E, "TestStore#{uniq}"])
 

@@ -87,6 +87,10 @@ defmodule ProsemirrorEx.AuthorityTest do
       assert_raise ArgumentError, fn ->
         Authority.new(unfillable_schema)
       end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Authority.new(schema, nil, max_hist: 10)
+      end
     end
   end
 
@@ -361,6 +365,16 @@ defmodule ProsemirrorEx.AuthorityTest do
       auth = Authority.new(schema, doc_node)
 
       assert {:error, :step_failed, _msg} = Authority.receive_steps(auth, "c1", 0, :not_a_list)
+    end
+
+    test "rejects unknown options in receive_steps/5 via Keyword.validate!/2" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      auth = Authority.new(schema, doc_node)
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Authority.receive_steps(auth, "c1", 0, [], idemp_key: "k1")
+      end
     end
   end
 

@@ -28,6 +28,8 @@ defmodule ProsemirrorEx.Authority.Server do
   alias ProsemirrorEx.Model.{Node, Schema}
   alias ProsemirrorEx.Transform.{Step, Transform}
 
+  @default_max_id_bytes 256
+
   @doc """
   Build a child specification for supervising an `Authority.Server`.
 
@@ -64,21 +66,26 @@ defmodule ProsemirrorEx.Authority.Server do
   - `:store` (optional) - `module` or `{module, opts}` implementing `Authority.Store`
   - `:hydrate` (optional) - `:sync` (default) or `:async`. When `:async`, `init/1`
     returns `{:ok, state, {:continue, :hydrate}}` so supervisors (e.g. `DynamicSupervisor`)
-    do not block on `Store.load/1` or document decoding during cold start.
+    do not block on `Store.load/1` or document decoding during cold start. If async
+    hydration fails, the server stops gracefully with `{:shutdown, {:hydration_failed, reason}}`
+    so `restart: :transient` does not tight-loop its supervisor.
   - `:snapshot_every` (optional) - positive integer or `nil` (default `nil`). When set to `n`,
     calls `Store.save_snapshot/3` every `n` accepted steps and on graceful idle, normal, or
     supervisor shutdown when unsnapshotted steps exist (enables `:trap_exit` so `terminate/2`
     runs on supervisor `:shutdown`).
   - `:crash_on_store_error` (optional) - boolean (default `false`). When `true`, unexpected
-    exceptions, exits, or invalid returns from `Store.append_steps/5` stop the server with
-    `{:store_error, detail}` so the supervisor can rehydrate from durable truth rather than
-    risking memory/DB split-brain. Explicit `{:error, :stale_authority}` always stops the
-    server with `{:stale_authority, version}`.
+    exceptions, exits, or invalid returns from `Store.append_steps/4` or `Store.append_steps/5`
+    stop the server with `{:store_error, detail}` so the supervisor can rehydrate from durable
+    truth rather than risking memory/DB split-brain. Explicit `{:error, :stale_authority}` always
+    stops the server gracefully with `{:shutdown, {:stale_authority, version}}`.
   - `:catch_up_on_mismatch` (optional) - boolean (default `false`); when `true`, stale in-window
     versions return `{:error, {:version_mismatch, %{version, steps, client_ids}}}`
-  - `:before_receive` (optional) - `fun/1`, `fun/2`, or `{mod, fun, args}` hook run before decoding
+  - `:before_receive` (optional) - `fun/1`, `fun/2`, or `{mod, fun, args}` hook run after
+    guardrails and before idempotency checks / decoding
   - `:max_steps_per_batch` (optional) - non-negative integer batch limit
   - `:max_step_bytes` (optional) - positive integer per-step JSON byte limit
+  - `:max_id_bytes` (optional) - positive integer or `nil` (default `256`) byte limit for binary
+    `client_id` and `:idempotency_key` values
   - `:idle_timeout` (optional) - positive integer milliseconds before exiting `:normal` on inactivity
   - `:idle_with_subscribers` (optional) - boolean (default `false`). When `false`, the idle timer
     is paused while live process subscribers remain attached (allowing `:hibernate_after` to
@@ -139,9 +146,10 @@ defmodule ProsemirrorEx.Authority.Server do
   Submit steps from a client.
 
   `steps_json` is a list of step JSON maps (as would arrive from a client).
-  Hooks, batch/byte guardrails, idempotency deduplication, and version checks
-  run before deserializing new steps; valid steps are then deserialized,
-  applied, persisted (if `:store` is configured), and broadcast.
+  Batch/byte/ID guardrails run first, followed by `:before_receive` hooks,
+  idempotency deduplication, and version checks before deserializing new steps;
+  valid steps are then deserialized, applied, persisted (if `:store` is
+  configured), and broadcast.
 
   ## Options
 
@@ -158,6 +166,8 @@ defmodule ProsemirrorEx.Authority.Server do
           {:ok, non_neg_integer()}
           | {:error,
              :invalid_version
+             | :invalid_client_id
+             | :invalid_idempotency_key
              | :version_mismatch
              | :history_unavailable
              | :batch_too_large
@@ -321,7 +331,7 @@ defmodule ProsemirrorEx.Authority.Server do
         {:noreply, schedule_idle_timeout(hydrated_state)}
 
       {:error, reason} ->
-        {:stop, reason, %{state | pending_hydration: nil}}
+        {:stop, {:shutdown, {:hydration_failed, reason}}, state}
     end
   end
 
@@ -441,8 +451,12 @@ defmodule ProsemirrorEx.Authority.Server do
     end
   end
 
-  def handle_info({:EXIT, _pid, _reason}, state) do
+  def handle_info({:EXIT, _pid, :normal}, state) do
     {:noreply, state}
+  end
+
+  def handle_info({:EXIT, _pid, reason}, state) do
+    {:stop, reason, state}
   end
 
   def handle_info(_msg, state) do
@@ -482,6 +496,7 @@ defmodule ProsemirrorEx.Authority.Server do
 
   defp extract_module_name({mod, _state}), do: mod
   defp extract_module_name({mod, _state, _flag}), do: mod
+  defp extract_module_name({mod, _state, _flag, _arity}), do: mod
   defp extract_module_name(_), do: nil
 
   @impl true
@@ -500,6 +515,8 @@ defmodule ProsemirrorEx.Authority.Server do
 
   defp graceful_shutdown_reason?(:normal), do: true
   defp graceful_shutdown_reason?(:shutdown), do: true
+  defp graceful_shutdown_reason?({:shutdown, {:stale_authority, _}}), do: false
+  defp graceful_shutdown_reason?({:shutdown, {:hydration_failed, _}}), do: false
   defp graceful_shutdown_reason?({:shutdown, _}), do: true
   defp graceful_shutdown_reason?(_), do: false
 
@@ -527,7 +544,8 @@ defmodule ProsemirrorEx.Authority.Server do
         idle_token: nil,
         before_receive: cfg.before_receive,
         max_steps_per_batch: cfg.max_steps_per_batch,
-        max_step_bytes: cfg.max_step_bytes
+        max_step_bytes: cfg.max_step_bytes,
+        max_id_bytes: cfg.max_id_bytes
       }
 
       case cfg.hydrate do
@@ -561,6 +579,7 @@ defmodule ProsemirrorEx.Authority.Server do
       before_receive: Keyword.get(opts, :before_receive),
       max_steps_per_batch: Keyword.get(opts, :max_steps_per_batch),
       max_step_bytes: Keyword.get(opts, :max_step_bytes),
+      max_id_bytes: Keyword.get(opts, :max_id_bytes, @default_max_id_bytes),
       max_history: Keyword.get(opts, :max_history),
       max_idempotency_keys:
         Keyword.get(opts, :max_idempotency_keys, Authority.default_max_idempotency_keys()),
@@ -580,6 +599,7 @@ defmodule ProsemirrorEx.Authority.Server do
          :ok <- validate_before_receive(cfg.before_receive),
          :ok <- validate_non_neg_int_or_nil(cfg.max_steps_per_batch, :max_steps_per_batch),
          :ok <- validate_pos_int_or_nil(cfg.max_step_bytes, :max_step_bytes),
+         :ok <- validate_pos_int_or_nil(cfg.max_id_bytes, :max_id_bytes),
          :ok <- validate_pos_int_or_nil(cfg.max_history, :max_history),
          :ok <- validate_pos_int_or_nil(cfg.max_idempotency_keys, :max_idempotency_keys),
          :ok <- validate_non_neg_int(cfg.version, :version) do
@@ -658,18 +678,11 @@ defmodule ProsemirrorEx.Authority.Server do
   defp call_store_init(mod, s_opts) do
     has_snapshot? = function_exported?(mod, :save_snapshot, 3)
 
-    cond do
-      function_exported?(mod, :init, 1) ->
-        case mod.init(s_opts) do
-          {:ok, s_state} -> {:ok, {mod, s_state, has_snapshot?}}
-          {:error, _reason} = err -> err
-          other -> {:error, {:invalid_store_init, other}}
-        end
+    case detect_store_append_arity(mod) do
+      {:ok, append_arity} ->
+        init_store_state(mod, s_opts, has_snapshot?, append_arity)
 
-      function_exported?(mod, :load, 1) and function_exported?(mod, :append_steps, 5) ->
-        {:ok, {mod, s_opts, has_snapshot?}}
-
-      true ->
+      :error ->
         {:error, {:invalid_store, mod}}
     end
   rescue
@@ -678,11 +691,36 @@ defmodule ProsemirrorEx.Authority.Server do
     kind, reason -> {:error, {:store_init_failed, {kind, reason}}}
   end
 
+  defp detect_store_append_arity(mod) do
+    cond do
+      function_exported?(mod, :append_steps, 4) -> {:ok, 4}
+      function_exported?(mod, :append_steps, 5) -> {:ok, 5}
+      true -> :error
+    end
+  end
+
+  defp init_store_state(mod, s_opts, has_snapshot?, append_arity) do
+    cond do
+      function_exported?(mod, :init, 1) ->
+        case mod.init(s_opts) do
+          {:ok, s_state} -> {:ok, {mod, s_state, has_snapshot?, append_arity}}
+          {:error, _reason} = err -> err
+          other -> {:error, {:invalid_store_init, other}}
+        end
+
+      function_exported?(mod, :load, 1) ->
+        {:ok, {mod, s_opts, has_snapshot?, append_arity}}
+
+      true ->
+        {:error, {:invalid_store, mod}}
+    end
+  end
+
   defp init_authority(schema, nil, opts, cfg) do
     hydrate_from_opts(schema, opts, cfg)
   end
 
-  defp init_authority(schema, {mod, s_state, _has_snapshot?}, opts, cfg) do
+  defp init_authority(schema, {mod, s_state, _has_snapshot?, _append_arity}, opts, cfg) do
     case call_store_load(mod, s_state) do
       {:ok, nil} -> hydrate_from_opts(schema, opts, cfg)
       {:ok, saved} when is_map(saved) -> hydrate_from_store(schema, saved, opts, cfg)
@@ -829,8 +867,9 @@ defmodule ProsemirrorEx.Authority.Server do
     idempotency_key = Keyword.get(opts, :idempotency_key)
 
     with :ok <-
-           run_before_receive(state.before_receive, client_id, version, steps_json, state.auth),
-         :ok <- validate_receive_guardrails(state, version, steps_json) do
+           validate_receive_guardrails(state, client_id, version, steps_json, idempotency_key),
+         :ok <-
+           run_before_receive(state.before_receive, client_id, version, steps_json, state.auth) do
       case check_server_idempotency(state.auth, idempotency_key, client_id, version, steps_json) do
         {:replay, accepted_version} ->
           stop_meta = %{
@@ -846,17 +885,20 @@ defmodule ProsemirrorEx.Authority.Server do
           reply_receive_error(state, {:error, :idempotency_conflict})
 
         :miss ->
-          apply_fresh_receive_steps(state, client_id, version, steps_json, opts)
+          apply_fresh_receive_steps(state, client_id, version, steps_json, idempotency_key)
       end
     else
       err -> reply_receive_error(state, err)
     end
   end
 
-  defp apply_fresh_receive_steps(state, client_id, version, steps_json, opts) do
+  defp apply_fresh_receive_steps(state, client_id, version, steps_json, idempotency_key) do
     with :ok <- check_version(state.auth, version, state.catch_up_on_mismatch),
          {:ok, steps} <- deserialize_steps(state.auth.schema, steps_json),
-         {:ok, new_auth} <- Authority.receive_steps(state.auth, client_id, version, steps, opts),
+         {:ok, new_auth} <-
+           Authority.receive_steps(state.auth, client_id, version, steps,
+             idempotency_key: idempotency_key
+           ),
          {:ok, new_state} <- commit_steps(state, new_auth, steps, client_id) do
       stop_meta = %{status: :ok, version: new_auth.version, step_count: length(steps)}
       {{:reply, {:ok, new_auth.version}, new_state}, stop_meta}
@@ -917,22 +959,27 @@ defmodule ProsemirrorEx.Authority.Server do
   defp handle_transform(state, client_id, fun, opts) when is_function(fun, 1) do
     idempotency_key = Keyword.get(opts, :idempotency_key)
 
-    case check_transform_idempotency(state.auth, idempotency_key, client_id) do
-      {:replay, accepted_version} ->
-        stop_meta = %{
-          status: :ok,
-          version: accepted_version,
-          step_count: 0,
-          idempotent_replay: true
-        }
+    with :ok <- validate_id_bytes(client_id, state.max_id_bytes, :invalid_client_id),
+         :ok <- validate_id_bytes(idempotency_key, state.max_id_bytes, :invalid_idempotency_key) do
+      case check_transform_idempotency(state.auth, idempotency_key, client_id) do
+        {:replay, accepted_version} ->
+          stop_meta = %{
+            status: :ok,
+            version: accepted_version,
+            step_count: 0,
+            idempotent_replay: true
+          }
 
-        {{:reply, {:ok, accepted_version}, state}, stop_meta}
+          {{:reply, {:ok, accepted_version}, state}, stop_meta}
 
-      :conflict ->
-        reply_receive_error(state, {:error, :idempotency_conflict})
+        :conflict ->
+          reply_receive_error(state, {:error, :idempotency_conflict})
 
-      :miss ->
-        apply_fresh_transform(state, client_id, fun, idempotency_key)
+        :miss ->
+          apply_fresh_transform(state, client_id, fun, idempotency_key)
+      end
+    else
+      err -> reply_receive_error(state, err)
     end
   end
 
@@ -1049,13 +1096,23 @@ defmodule ProsemirrorEx.Authority.Server do
   defp normalize_hook_result({:error, _reason, _msg} = err), do: err
   defp normalize_hook_result(other), do: {:error, {:invalid_before_receive_return, other}}
 
-  defp validate_receive_guardrails(state, version, steps_json) do
-    with :ok <- validate_version_type(version),
+  defp validate_receive_guardrails(state, client_id, version, steps_json, idempotency_key) do
+    with :ok <- validate_id_bytes(client_id, state.max_id_bytes, :invalid_client_id),
+         :ok <- validate_id_bytes(idempotency_key, state.max_id_bytes, :invalid_idempotency_key),
+         :ok <- validate_version_type(version),
          :ok <- validate_steps_list(steps_json),
          :ok <- validate_batch_limits(steps_json, state) do
       check_step_bytes(steps_json, state.max_step_bytes)
     end
   end
+
+  defp validate_id_bytes(_val, nil, _err_reason), do: :ok
+
+  defp validate_id_bytes(val, max_bytes, err_reason) when is_binary(val) do
+    if byte_size(val) > max_bytes, do: {:error, err_reason}, else: :ok
+  end
+
+  defp validate_id_bytes(_val, _max_bytes, _err_reason), do: :ok
 
   defp validate_version_type(version) when is_integer(version), do: :ok
   defp validate_version_type(_version), do: {:error, :invalid_version}
@@ -1145,15 +1202,15 @@ defmodule ProsemirrorEx.Authority.Server do
     steps_json_out = Enum.map(steps, &Step.to_json/1)
     batch_len = length(steps)
     client_ids = List.duplicate(client_id, batch_len)
-    doc_json = if state.store != nil, do: Node.to_json(new_auth.doc), else: nil
+    doc_json = if match?({_, _, _, 5}, state.store), do: Node.to_json(new_auth.doc), else: nil
 
     with :ok <- persist_steps(state, new_auth, steps_json_out, client_ids, doc_json) do
-      next_since_snapshot =
+      {next_since_snapshot, final_doc_json} =
         maybe_save_periodic_snapshot(
           state.store,
           state.snapshot_every,
           state.steps_since_snapshot + batch_len,
-          new_auth.version,
+          new_auth,
           doc_json
         )
 
@@ -1171,7 +1228,7 @@ defmodule ProsemirrorEx.Authority.Server do
         safe_broadcast(state.broadcaster, payload)
       end
 
-      next_cache = if doc_json != nil, do: {new_auth.version, doc_json}, else: nil
+      next_cache = if final_doc_json != nil, do: {new_auth.version, final_doc_json}, else: nil
 
       {:ok,
        %{
@@ -1186,13 +1243,23 @@ defmodule ProsemirrorEx.Authority.Server do
   defp persist_steps(%{store: nil}, _new_auth, _steps_json, _client_ids, _doc_json), do: :ok
 
   defp persist_steps(
-         %{store: {mod, s_state, _has_snapshot?}, auth: old_auth, crash_on_store_error: crash?},
+         %{
+           store: {mod, s_state, _has_snapshot?, append_arity},
+           auth: old_auth,
+           crash_on_store_error: crash?
+         },
          new_auth,
          steps_json,
          client_ids,
          doc_json
        ) do
-    case mod.append_steps(s_state, new_auth.version, steps_json, client_ids, doc_json) do
+    result =
+      case append_arity do
+        4 -> mod.append_steps(s_state, new_auth.version, steps_json, client_ids)
+        5 -> mod.append_steps(s_state, new_auth.version, steps_json, client_ids, doc_json)
+      end
+
+    case result do
       :ok ->
         :ok
 
@@ -1201,7 +1268,7 @@ defmodule ProsemirrorEx.Authority.Server do
           "Authority store #{inspect(mod)} fenced stale authority at version #{old_auth.version}"
         )
 
-        {:stop, {:stale_authority, old_auth.version}, {:error, :stale_authority}}
+        {:stop, {:shutdown, {:stale_authority, old_auth.version}}, {:error, :stale_authority}}
 
       {:error, reason} ->
         {:error, {:store_failed, reason}}
@@ -1229,24 +1296,41 @@ defmodule ProsemirrorEx.Authority.Server do
     {:error, {:store_failed, detail}}
   end
 
-  defp maybe_save_periodic_snapshot(nil, _snapshot_every, _count, _version, _doc_json), do: 0
-  defp maybe_save_periodic_snapshot(_store, nil, _count, _version, _doc_json), do: 0
+  defp maybe_save_periodic_snapshot(nil, _snapshot_every, _count, _new_auth, doc_json),
+    do: {0, doc_json}
 
-  defp maybe_save_periodic_snapshot(store, snapshot_every, count, version, doc_json)
+  defp maybe_save_periodic_snapshot(_store, nil, _count, _new_auth, doc_json),
+    do: {0, doc_json}
+
+  defp maybe_save_periodic_snapshot(
+         {_mod, _s_state, false, _append_arity},
+         _snapshot_every,
+         _count,
+         _new_auth,
+         doc_json
+       ),
+       do: {0, doc_json}
+
+  defp maybe_save_periodic_snapshot(store, snapshot_every, count, new_auth, doc_json)
        when count >= snapshot_every do
-    case safe_save_snapshot(store, version, doc_json) do
-      :ok -> 0
-      :skipped -> 0
-      :error -> count
-    end
+    snapshot_doc_json = doc_json || Node.to_json(new_auth.doc)
+
+    next_count =
+      case safe_save_snapshot(store, new_auth.version, snapshot_doc_json) do
+        :ok -> 0
+        :error -> count
+      end
+
+    {next_count, snapshot_doc_json}
   end
 
-  defp maybe_save_periodic_snapshot(_store, _snapshot_every, count, _version, _doc_json),
-    do: count
+  defp maybe_save_periodic_snapshot(_store, _snapshot_every, count, _new_auth, doc_json),
+    do: {count, doc_json}
 
-  defp safe_save_snapshot({_mod, _s_state, false}, _version, _doc_json), do: :skipped
+  defp safe_save_snapshot({_mod, _s_state, false, _append_arity}, _version, _doc_json),
+    do: :skipped
 
-  defp safe_save_snapshot({mod, s_state, true}, version, doc_json) do
+  defp safe_save_snapshot({mod, s_state, true, _append_arity}, version, doc_json) do
     case mod.save_snapshot(s_state, version, doc_json) do
       :ok ->
         :ok

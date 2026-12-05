@@ -332,6 +332,14 @@ defmodule ProsemirrorEx.Transform.StepTest do
       assert {:error, _} = Step.decode(schema, json, custom_steps: %{unregistered_id => "bad"})
       assert {:error, _} = Step.decode(schema, json, custom_steps: %{unregistered_id => nil})
       assert {:error, _} = Step.decode(schema, json, custom_steps: %{unregistered_id => true})
+
+      # Unknown option keys raise ArgumentError in from_json/3 and return error in decode/3
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Step.from_json(schema, builtin_json, custom_step: %{})
+      end
+
+      assert {:error, msg} = Step.decode(schema, builtin_json, custom_step: %{})
+      assert msg =~ "unknown keys"
     end
 
     test "ETS registry owner lives in OTP stdlib (:timer) and survives short-lived caller exit" do
@@ -360,6 +368,10 @@ defmodule ProsemirrorEx.Transform.StepTest do
       owner = :ets.info(table, :owner)
       assert is_pid(owner)
       assert Process.alive?(owner)
+      assert Process.whereis(:prosemirror_ex_step_registry_owner) == owner
+
+      assert {:registered_name, :prosemirror_ex_step_registry_owner} =
+               Process.info(owner, :registered_name)
 
       # Owner must be parked in OTP stdlib (:timer), never running Step code
       assert {:current_function, {:timer, :sleep, 1}} = Process.info(owner, :current_function)

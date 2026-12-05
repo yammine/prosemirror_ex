@@ -166,6 +166,13 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
     callbacks = store_mod.behaviour_info(:callbacks)
     assert callbacks != []
 
+    callbacks =
+      if {:append_steps, 5} in callbacks do
+        List.delete(callbacks, {:append_steps, 4})
+      else
+        callbacks
+      end
+
     uniq = System.unique_integer([:positive])
     mod = Module.concat([ProsemirrorEx.E2E, "Tier4Store#{uniq}"])
 

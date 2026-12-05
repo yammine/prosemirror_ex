@@ -1067,6 +1067,96 @@ defmodule ProsemirrorEx.Authority.ServerTest do
       assert {:error, :step_too_large} = Server.receive_steps(server, "c1", 0, [oversized])
       assert Server.get_version(server) == 0
     end
+
+    test "runs guardrails before before_receive hook and enforces :max_id_bytes cap" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["guard"])])
+      step_json = make_insert_step_json(schema, "!", 6)
+      hook_calls = :counters.new(1, [])
+
+      # Invalid :max_id_bytes start options are rejected
+      for bad <- [0, -1, "64"] do
+        assert {:error, {:invalid_option, :max_id_bytes}} =
+                 Server.start(schema: schema, doc: doc_node, max_id_bytes: bad)
+      end
+
+      server =
+        start_server(
+          schema: schema,
+          doc: doc_node,
+          id: :guard_order,
+          max_steps_per_batch: 1,
+          max_step_bytes: 128,
+          max_id_bytes: 16,
+          before_receive: fn _ctx ->
+            :counters.add(hook_calls, 1, 1)
+            {:error, :should_not_run}
+          end
+        )
+
+      # Non-list steps, non-integer version, oversized batch, oversized step, and oversized IDs
+      # must all be rejected by guardrails BEFORE before_receive ever runs.
+      assert {:error, :invalid_step, "steps must be a list"} =
+               Server.receive_steps(server, "c1", 0, "not_a_list")
+
+      assert {:error, :invalid_version} = Server.receive_steps(server, "c1", "0", [step_json])
+
+      assert {:error, :batch_too_large} =
+               Server.receive_steps(server, "c1", 0, [step_json, step_json])
+
+      oversized = %{"stepType" => "replace", "pad" => String.duplicate("x", 300)}
+      assert {:error, :step_too_large} = Server.receive_steps(server, "c1", 0, [oversized])
+
+      assert {:error, :invalid_client_id} =
+               Server.receive_steps(server, String.duplicate("a", 17), 0, [step_json])
+
+      assert {:error, :invalid_idempotency_key} =
+               Server.receive_steps(server, "c1", 0, [step_json],
+                 idempotency_key: String.duplicate("k", 17)
+               )
+
+      assert :counters.get(hook_calls, 1) == 0
+
+      # Valid boundary-sized IDs (16 bytes) pass guardrails and reach before_receive
+      assert {:error, :should_not_run} =
+               Server.receive_steps(server, String.duplicate("a", 16), 0, [step_json],
+                 idempotency_key: String.duplicate("k", 16)
+               )
+
+      assert :counters.get(hook_calls, 1) == 1
+
+      # Default 256-byte cap and transform/4 enforcement
+      default_srv = start_server(schema: schema, doc: doc_node, id: :default_id_cap)
+
+      assert {:error, :invalid_client_id} =
+               Server.receive_steps(default_srv, String.duplicate("c", 257), 0, [step_json])
+
+      assert {:error, :invalid_idempotency_key} =
+               Server.receive_steps(default_srv, "c1", 0, [step_json],
+                 idempotency_key: String.duplicate("k", 257)
+               )
+
+      assert {:error, :invalid_client_id} =
+               Server.transform(default_srv, String.duplicate("c", 257), fn d ->
+                 Transform.new(d)
+               end)
+
+      assert {:error, :invalid_idempotency_key} =
+               Server.transform(default_srv, "srv", fn d -> Transform.new(d) end,
+                 idempotency_key: String.duplicate("k", 257)
+               )
+
+      # Exact 256-byte binary IDs and non-binary IDs (integers/tuples) are accepted
+      assert {:ok, 1} =
+               Server.receive_steps(default_srv, String.duplicate("c", 256), 0, [step_json],
+                 idempotency_key: String.duplicate("k", 256)
+               )
+
+      assert {:ok, 2} =
+               Server.receive_steps(default_srv, 42, 1, [make_insert_step_json(schema, "?", 7)],
+                 idempotency_key: {:req, 42}
+               )
+    end
   end
 
   describe "Server.transform/3,4 (R3.10)" do
