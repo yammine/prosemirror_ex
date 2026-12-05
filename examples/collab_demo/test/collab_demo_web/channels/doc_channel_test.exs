@@ -218,7 +218,13 @@ defmodule CollabDemoWeb.DocChannelTest do
           "clientID" => "c2"
         })
 
-      assert_reply ref_trimmed, :error, %{"reason" => "history_unavailable"}
+      {expected_doc, 2} = DocServer.get_doc(server)
+
+      assert_reply ref_trimmed, :error, %{
+        "reason" => "history_unavailable",
+        "doc" => ^expected_doc,
+        "version" => 2
+      }
 
       # Tuple error from before_receive hook does not crash Atom.to_string
       %{server: guarded_server, topic: guarded_topic} =
@@ -391,6 +397,173 @@ defmodule CollabDemoWeb.DocChannelTest do
 
       ref = push(socket, "steps", %{"bad" => "payload"})
       assert_reply ref, :error, %{"reason" => "invalid_payload"}
+    end
+  end
+
+  describe "idempotencyKey, steps_since catch-up, and history_unavailable recovery" do
+    test "forwards idempotencyKey and idempotency_key on steps pushes for safe retries" do
+      %{server: server, topic: topic} = setup_isolated_collab()
+      schema = DocServer.build_schema()
+      doc0 = DocServer.initial_doc(schema)
+
+      {:ok, _, socket_a} = join_client(server, topic)
+      {:ok, _, socket_b} = join_client(server, topic)
+
+      {_s1, s1_json, doc1} = insert_text_step(schema, doc0, 27, " A")
+      {_s2, s2_json, _doc2} = insert_text_step(schema, doc1, 29, " B")
+
+      ref1 =
+        push(socket_a, "steps", %{
+          "version" => 0,
+          "steps" => [s1_json],
+          "clientID" => "client-a",
+          "idempotencyKey" => "batch-key-1"
+        })
+
+      assert_reply ref1, :ok, %{"version" => 1}
+      assert_push "steps", %{"version" => 1, "steps" => [^s1_json], "clientIDs" => ["client-a"]}
+      assert_push "steps", %{"version" => 1, "steps" => [^s1_json], "clientIDs" => ["client-a"]}
+
+      # Client B advances version to 2 using snake_case idempotency_key
+      ref2 =
+        push(socket_b, "steps", %{
+          "version" => 1,
+          "steps" => [s2_json],
+          "clientID" => "client-b",
+          "idempotency_key" => "batch-key-2"
+        })
+
+      assert_reply ref2, :ok, %{"version" => 2}
+      assert_push "steps", %{"version" => 2, "steps" => [^s2_json], "clientIDs" => ["client-b"]}
+      assert_push "steps", %{"version" => 2, "steps" => [^s2_json], "clientIDs" => ["client-b"]}
+
+      # Client A retries the same batch after a simulated push timeout
+      ref1_retry =
+        push(socket_a, "steps", %{
+          "version" => 0,
+          "steps" => [s1_json],
+          "clientID" => "client-a",
+          "idempotencyKey" => "batch-key-1"
+        })
+
+      assert_reply ref1_retry, :ok, %{"version" => 1}
+      refute_push "steps", _
+      assert DocServer.get_version(server) == 2
+
+      # Conflicting reuse of an existing key returns idempotency_conflict
+      ref_conflict =
+        push(socket_b, "steps", %{
+          "version" => 0,
+          "steps" => [s1_json],
+          "clientID" => "client-b",
+          "idempotencyKey" => "batch-key-1"
+        })
+
+      assert_reply ref_conflict, :error, %{"reason" => "idempotency_conflict"}
+    end
+
+    test "handles steps_since catch-up for reconnecting clients and history_unavailable fallback" do
+      %{server: server, topic: topic} = setup_isolated_collab(max_history: 2)
+      schema = DocServer.build_schema()
+      doc0 = DocServer.initial_doc(schema)
+
+      {_s1, s1_json, doc1} = insert_text_step(schema, doc0, 27, "1")
+      {_s2, s2_json, doc2} = insert_text_step(schema, doc1, 28, "2")
+      {_s3, s3_json, _doc3} = insert_text_step(schema, doc2, 29, "3")
+
+      assert {:ok, 1} = DocServer.receive_steps(server, "c1", 0, [s1_json])
+      assert {:ok, 2} = DocServer.receive_steps(server, "c2", 1, [s2_json])
+
+      {:ok, %{"version" => 2}, socket} = join_client(server, topic)
+
+      # Reconnecting client at version 0 catches up via steps_since
+      ref_catchup = push(socket, "steps_since", %{"version" => 0})
+
+      assert_reply ref_catchup, :ok, %{
+        "version" => 2,
+        "steps" => [^s1_json, ^s2_json],
+        "clientIDs" => ["c1", "c2"]
+      }
+
+      # Already at HEAD returns empty list
+      ref_head = push(socket, "steps_since", %{"version" => 2})
+      assert_reply ref_head, :ok, %{"version" => 2, "steps" => [], "clientIDs" => []}
+
+      # Invalid payloads / out-of-range versions return clean errors
+      ref_future = push(socket, "steps_since", %{"version" => 99})
+      assert_reply ref_future, :error, %{"reason" => "invalid_version"}
+
+      ref_malformed = push(socket, "steps_since", %{})
+      assert_reply ref_malformed, :error, %{"reason" => "invalid_payload"}
+
+      # Advance one more step so version 0 is trimmed (max_history: 2 keeps versions 1..3)
+      assert {:ok, 3} = DocServer.receive_steps(server, "c3", 2, [s3_json])
+      assert_push "steps", %{"version" => 3}
+
+      ref_trimmed = push(socket, "steps_since", %{"version" => 0})
+      {expected_doc, 3} = DocServer.get_doc(server)
+
+      assert_reply ref_trimmed, :error, %{
+        "reason" => "history_unavailable",
+        "doc" => ^expected_doc,
+        "version" => 3
+      }
+    end
+
+    test "history_unavailable reply on steps push includes snapshot and advances socket last_version" do
+      id = System.unique_integer([:positive])
+      %{server: server} = setup_isolated_collab(max_history: 1)
+      schema = DocServer.build_schema()
+      doc0 = DocServer.initial_doc(schema)
+
+      {_s1, s1_json, doc1} = insert_text_step(schema, doc0, 27, "1")
+      {_s2, s2_json, doc2} = insert_text_step(schema, doc1, 28, "2")
+      {_s3, s3_json, _doc3} = insert_text_step(schema, doc2, 29, "3")
+
+      # Join on an unsubscribed topic so we can verify last_version tracking directly
+      {:ok, socket} = connect(UserSocket, %{})
+
+      socket =
+        Phoenix.Socket.assign(socket,
+          doc_server: server,
+          topic: "manual:history:#{id}"
+        )
+
+      {:ok, %{"version" => 0}, socket} = subscribe_and_join(socket, DocChannel, "doc:main")
+
+      # Advance server to version 2 so version 0 is trimmed
+      assert {:ok, 1} = DocServer.receive_steps(server, "c1", 0, [s1_json])
+      assert {:ok, 2} = DocServer.receive_steps(server, "c2", 1, [s2_json])
+
+      ref =
+        push(socket, "steps", %{
+          "version" => 0,
+          "steps" => [s1_json],
+          "clientID" => "idle-tab"
+        })
+
+      {expected_doc, 2} = DocServer.get_doc(server)
+
+      assert_reply ref, :error, %{
+        "reason" => "history_unavailable",
+        "doc" => ^expected_doc,
+        "version" => 2
+      }
+
+      # Because last_version advanced to 2, a stale v2 broadcast is ignored while v3 is pushed
+      send(
+        socket.channel_pid,
+        {:authority_update, %{version: 2, steps: [s2_json], client_ids: ["c2"]}}
+      )
+
+      refute_push "steps", _
+
+      send(
+        socket.channel_pid,
+        {:authority_update, %{version: 3, steps: [s3_json], client_ids: ["c3"]}}
+      )
+
+      assert_push "steps", %{"version" => 3, "steps" => [^s3_json], "clientIDs" => ["c3"]}
     end
   end
 end

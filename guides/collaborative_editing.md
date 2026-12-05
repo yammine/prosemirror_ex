@@ -73,9 +73,39 @@ Key production lifecycle options:
 
 - `hydrate: :async` — runs `Store.load/1` asynchronously via `handle_continue(:hydrate, state)` instead of blocking `DynamicSupervisor.start_child/2` on database I/O during cluster cold starts or deploys. (Defaults to `:sync` for backwards compatibility.)
 - `snapshot_every: N` — invokes `Store.save_snapshot/3` automatically every `N` accepted steps and on graceful shutdown (`terminate/2` / idle eviction) so future hydrations stay fast. When both `:store` and `:snapshot_every` are configured, `Authority.Server` automatically calls `Process.flag(:trap_exit, true)` so graceful supervisor shutdowns run `terminate/2` and flush unsnapshotted steps.
-- `crash_on_store_error: true` — stops the server with `{:store_error, detail}` on ambiguous `Store.append_steps/5` exceptions, exits, or invalid returns so the supervisor can rehydrate from durable storage (defaults to `false`, which catches exceptions/exits for a clean in-memory rollback).
+- `crash_on_store_error: true` — stops the server with `{:store_error, detail}` on ambiguous `Store.append_steps/5` (or `append_steps/4`) exceptions, exits, or invalid returns so the supervisor can rehydrate from durable storage (defaults to `false`, which catches exceptions/exits for a clean in-memory rollback).
 - `:idle_timeout` + `restart: :transient` — inactive documents hibernate after `:hibernate_after` and exit `:normal` after `:idle_timeout` (only when no calls are queued and no local subscribers are attached) without being restarted by the supervisor, rehydrating cleanly from `:store` on the next user visit.
 - `Schema.register/2` / `Schema.fetch!/1` — caches compiled static schemas in `:persistent_term` so passing the same schema to 10,000 `Authority.Server` processes shares one read-only copy instead of copying the schema into each process heap.
+
+#### Scaling Multi-Doc Supervisors & Idle-Shutdown Races
+
+For large multi-document deployments (thousands of active documents), place a `PartitionSupervisor` in front of `DynamicSupervisor` and route each `doc_id` to its partition so `start_child/2` traffic and supervisor restart budgets are sharded instead of bottlenecking on a single supervisor process:
+
+```elixir
+# In Application.start/2 children:
+{PartitionSupervisor, child_spec: DynamicSupervisor, name: MyApp.DocumentSupervisors}
+
+# Starting a document server in its partition:
+DynamicSupervisor.start_child(
+  {:via, PartitionSupervisor, {MyApp.DocumentSupervisors, doc_id}},
+  {ProsemirrorEx.Authority.Server, doc_server_opts(doc_id)}
+)
+```
+
+When using `:idle_timeout` alongside `:snapshot_every`, a new caller can race with an idle `Authority.Server` that has just entered `terminate/2` to flush its final snapshot. Because `GenServer.call/3` exits with `:normal` or `:noproc` if the target shuts down before replying, wrap on-demand calls in a small helper that catches `:noproc` / `:normal` exits and retries once against a freshly started authority:
+
+```elixir
+def with_doc_server(doc_id, fun, retries \\ 1) do
+  server = ensure_started!(doc_id)
+
+  try do
+    fun.(server)
+  catch
+    :exit, {reason, _call} when reason in [:noproc, :normal] and retries > 0 ->
+      with_doc_server(doc_id, fun, retries - 1)
+  end
+end
+```
 
 > #### Multi-Node Clustering Warning {: .warning}
 >
@@ -143,9 +173,10 @@ defmodule MyApp.DocumentStore do
 end
 ```
 
-Failure semantics for `append_steps/5`:
+Failure semantics for `append_steps`:
 
-- `{:error, :stale_authority}` — signals that this server was fenced out by a newer authority (e.g. after a netsplit or failover). `Authority.Server` skips broadcasting, replies `{:error, :stale_authority}`, and **stops itself** so a supervisor / router can rehydrate from durable storage.
+- **Step-log stores (`append_steps/4`)**: If your store only appends step rows on every edit and persists full snapshots periodically via `save_snapshot/3` + `snapshot_every: N`, implement the 4-arity `append_steps(state, new_version, steps_json, client_ids)` callback instead of `append_steps/5`. `Authority.Server` detects 4-arity stores automatically and skips serializing the full document via `ProsemirrorEx.Model.Node.to_json/1` on every keystroke batch between periodic snapshots.
+- `{:error, :stale_authority}` — signals that this server was fenced out by a newer authority (e.g. after a netsplit or failover). `Authority.Server` skips broadcasting, replies `{:error, :stale_authority}`, and **stops itself** cleanly so a supervisor / router can rehydrate from durable storage.
 - `{:error, reason}` — explicit clean rejection before commit; `Authority.Server` rolls back in-memory state, skips broadcasting, and returns `{:error, {:store_failed, reason}}`.
 - Ambiguous store crashes / timeouts (exceptions, exits, or invalid returns when persistence outcome is unknown) — by default (`crash_on_store_error: false`), `Authority.Server` catches store exceptions/exits, rolls back in-memory state cleanly, and returns `{:error, {:store_failed, detail}}`. In production with durable storage, configure `crash_on_store_error: true` so ambiguous DB timeouts or crashes stop the server with `{:store_error, detail}` and let your supervisor rehydrate from durable storage instead of serving potentially stale in-memory state. (Note: when both `:store` and `:snapshot_every` are configured, `Authority.Server` also automatically enables `Process.flag(:trap_exit, true)` so graceful shutdowns run `terminate/2` and flush pending snapshots.)
 
@@ -159,11 +190,11 @@ case Authority.Server.receive_steps(server, client_id, client_version, steps_jso
     {:reply, {:ok, %{version: new_version}}, socket}
 
   {:error, {:version_mismatch, %{version: head, steps: missed, client_ids: ids}}} ->
-    {:reply, {:error, %{reason: "version_mismatch", version: head, steps: missed, client_ids: ids}}, socket}
+    {:reply, {:error, %{"reason" => "version_mismatch", "version" => head, "steps" => missed, "clientIDs" => ids}}, socket}
 
   {:error, :history_unavailable} ->
     {doc_json, version} = Authority.Server.get_doc(server)
-    {:reply, {:error, %{reason: "reload", doc: doc_json, version: version}}, socket}
+    {:reply, {:error, %{"reason" => "history_unavailable", "doc" => doc_json, "version" => version}}, socket}
 end
 ```
 

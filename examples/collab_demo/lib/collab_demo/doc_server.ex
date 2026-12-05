@@ -16,11 +16,15 @@ defmodule CollabDemo.DocServer do
     :max_history,
     :max_idempotency_keys,
     :idle_timeout,
+    :idle_with_subscribers,
     :hibernate_after,
     :before_receive,
     :max_steps_per_batch,
     :max_step_bytes,
     :store,
+    :hydrate,
+    :snapshot_every,
+    :crash_on_store_error,
     :version,
     :steps,
     :step_client_ids
@@ -74,9 +78,13 @@ defmodule CollabDemo.DocServer do
 
   @doc """
   Submits client steps JSON to the authority server.
+
+  Forwards optional `opts` (such as `:idempotency_key` and `:timeout`) to
+  `ProsemirrorEx.Authority.Server.receive_steps/5`.
   """
-  def receive_steps(server \\ __MODULE__, client_id, version, steps_json) do
-    Server.receive_steps(server, client_id, version, steps_json)
+  def receive_steps(server \\ __MODULE__, client_id, version, steps_json, opts \\ [])
+      when is_list(opts) do
+    Server.receive_steps(server, client_id, version, steps_json, opts)
   end
 
   @doc """

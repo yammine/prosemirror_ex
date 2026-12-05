@@ -16,6 +16,6 @@ config :esbuild,
   ]
 
 config :logger, :default_formatter, format: "[$level] $message\n"
-config :phoenix, :json_library, Jason
+config :phoenix, :json_library, JSON
 
 import_config "#{config_env()}.exs"

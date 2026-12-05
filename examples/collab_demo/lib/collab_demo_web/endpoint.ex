@@ -12,7 +12,7 @@ defmodule CollabDemoWeb.Endpoint do
   plug Plug.Parsers,
     parsers: [:urlencoded, :multipart, :json],
     pass: ["*/*"],
-    json_decoder: Jason
+    json_decoder: Phoenix.json_library()
 
   plug Plug.Session,
     store: :cookie,

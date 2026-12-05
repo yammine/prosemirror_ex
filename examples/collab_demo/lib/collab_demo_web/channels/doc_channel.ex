@@ -23,12 +23,13 @@ defmodule CollabDemoWeb.DocChannel do
   @impl true
   def handle_in(
         "steps",
-        %{"version" => version, "steps" => steps, "clientID" => client_id},
+        %{"version" => version, "steps" => steps, "clientID" => client_id} = payload,
         socket
       ) do
     doc_server = socket.assigns[:doc_server] || CollabDemo.DocServer
+    opts = receive_steps_opts(payload)
 
-    case CollabDemo.DocServer.receive_steps(doc_server, client_id, version, steps) do
+    case CollabDemo.DocServer.receive_steps(doc_server, client_id, version, steps, opts) do
       {:ok, new_version} ->
         {:reply, {:ok, %{"version" => new_version}}, socket}
 
@@ -46,6 +47,17 @@ defmodule CollabDemoWeb.DocChannel do
       {:error, :version_mismatch} ->
         {:reply, {:error, %{"reason" => "version_mismatch"}}, socket}
 
+      {:error, :history_unavailable} ->
+        {doc_json, current_version} = CollabDemo.DocServer.get_doc(doc_server)
+
+        {:reply,
+         {:error,
+          %{
+            "reason" => "history_unavailable",
+            "doc" => doc_json,
+            "version" => current_version
+          }}, assign(socket, :last_version, current_version)}
+
       {:error, reason} ->
         {:reply, {:error, %{"reason" => format_reason(reason)}}, socket}
 
@@ -55,6 +67,42 @@ defmodule CollabDemoWeb.DocChannel do
   end
 
   def handle_in("steps", _payload, socket) do
+    {:reply, {:error, %{"reason" => "invalid_payload"}}, socket}
+  end
+
+  def handle_in("steps_since", %{"version" => version}, socket) do
+    doc_server = socket.assigns[:doc_server] || CollabDemo.DocServer
+
+    case CollabDemo.DocServer.steps_since(doc_server, version) do
+      {:ok, steps_json, client_ids} ->
+        head_version = version + length(steps_json)
+        last_version = max(Map.get(socket.assigns, :last_version, 0), head_version)
+
+        {:reply,
+         {:ok,
+          %{
+            "version" => head_version,
+            "steps" => steps_json,
+            "clientIDs" => client_ids
+          }}, assign(socket, :last_version, last_version)}
+
+      {:error, :history_unavailable} ->
+        {doc_json, current_version} = CollabDemo.DocServer.get_doc(doc_server)
+
+        {:reply,
+         {:error,
+          %{
+            "reason" => "history_unavailable",
+            "doc" => doc_json,
+            "version" => current_version
+          }}, assign(socket, :last_version, current_version)}
+
+      {:error, reason} ->
+        {:reply, {:error, %{"reason" => format_reason(reason)}}, socket}
+    end
+  end
+
+  def handle_in("steps_since", _payload, socket) do
     {:reply, {:error, %{"reason" => "invalid_payload"}}, socket}
   end
 
@@ -123,6 +171,16 @@ defmodule CollabDemoWeb.DocChannel do
       {:error, _reason} ->
         {:noreply, socket}
     end
+  end
+
+  defp receive_steps_opts(payload) do
+    key =
+      case Map.fetch(payload, "idempotencyKey") do
+        {:ok, val} when not is_nil(val) -> val
+        _ -> Map.get(payload, "idempotency_key")
+      end
+
+    if is_nil(key), do: [], else: [idempotency_key: key]
   end
 
   defp format_reason(reason) when is_atom(reason), do: Atom.to_string(reason)

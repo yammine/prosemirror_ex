@@ -147,4 +147,87 @@ end
 1. **Make upcasters idempotent**: Running the full upcaster pipeline on an already-migrated document should produce an identical document.
 2. **Preserve marks and UTF-16 text**: Transform only the targeted node/mark keys so text content (including emoji / surrogate pairs) and unrelated marks pass through untouched.
 3. **Fail safely on corrupted payloads**: `ProsemirrorEx.Migration.migrate/3` validates the final JSON against the target `Schema` and returns `{:error, reason}` without crashing when encountering `nil`, non-map inputs, unhandled unknown nodes, empty required content, or invalid attribute types.
-4. **Integrate at read boundaries**: Call `ProsemirrorEx.Migration.migrate/3` inside your `ProsemirrorEx.Authority.Store` `load/1` callback (for transparent on-read upgrades of collaborative docs) or in a background Oban/Mix batch job before tightening an `Ecto` schema constraint.
+4. **Integrate at read boundaries**: Call `ProsemirrorEx.Migration.migrate/3` inside your `ProsemirrorEx.Authority.Store` `load/1` callback (for transparent on-read upgrades of collaborative docs), configure `upcasters:` on `ProsemirrorEx.Ecto.Type`, or run a schemaless Ecto backfill job before tightening schema constraints.
+
+### Lazy JSONB Migration in `ProsemirrorEx.Ecto.Type` (`upcasters:`)
+
+For zero-downtime deploys on Ecto-backed apps, pass `upcasters:` to `ProsemirrorEx.Ecto.Type` so legacy PostgreSQL `jsonb` rows are upgraded transparently inside `load/3` before decoding and validating against the current schema. Prefer an `{Module, :function, args}` MFA (rather than inline anonymous closures) because Ecto evaluates `field/3` options at compile time:
+
+```elixir
+defmodule MyApp.ArticleMigrations do
+  alias ProsemirrorEx.Migration
+
+  def upcasters do
+    [
+      fn json ->
+        json
+        |> Migration.rename_node("callout_box", "callout")
+        |> Migration.set_default_attr("callout", "tone", "info")
+      end,
+      Migration.rename_mark("strike_through", "strike")
+    ]
+  end
+end
+
+defmodule MyApp.Article do
+  use Ecto.Schema
+
+  schema "articles" do
+    field :body, ProsemirrorEx.Ecto.Type,
+      pm_schema: {MyApp.Schemas, :article, []},
+      upcasters: {MyApp.ArticleMigrations, :upcasters, []}
+  end
+end
+```
+
+Whenever Ecto loads an older row, `ProsemirrorEx.Ecto.Type` runs the upcasters in order and returns a valid `%ProsemirrorEx.Model.Node{}` conforming to the latest schema; the next time that record is saved, `dump/3` writes back the upgraded JSONB format automatically.
+
+### Bulk Backfilling Legacy JSONB Rows (Schemaless Ecto Query)
+
+When you want to persist migrated JSONB across every existing row (for example before dropping legacy upcasters or tightening a schema constraint), query the table with a **schemaless** Ecto query rather than loading through the `Ecto.Schema` struct — that way raw legacy JSONB maps are fetched directly even if a row cannot yet load under a stricter schema:
+
+```elixir
+import Ecto.Query
+alias ProsemirrorEx.{Migration, Model.Node}
+
+def backfill_articles(batch_size \\ 500) do
+  schema = MyApp.Schemas.article()
+  upcasters = MyApp.ArticleMigrations.upcasters()
+  backfill_batch(0, batch_size, schema, upcasters)
+end
+
+defp backfill_batch(last_id, batch_size, schema, upcasters) do
+  rows =
+    from(a in "articles",
+      where: a.id > ^last_id and not is_nil(a.body),
+      order_by: [asc: a.id],
+      limit: ^batch_size,
+      select: {a.id, a.body}
+    )
+    |> MyApp.Repo.all()
+
+  case rows do
+    [] ->
+      :ok
+
+    batch ->
+      Enum.each(batch, fn {id, raw_json} ->
+        case Migration.migrate(raw_json, upcasters, schema) do
+          {:ok, migrated_doc} ->
+            migrated_json = Node.to_json(migrated_doc)
+
+            if migrated_json != raw_json do
+              from(a in "articles", where: a.id == ^id)
+              |> MyApp.Repo.update_all(set: [body: migrated_json])
+            end
+
+          {:error, reason} ->
+            Logger.error("Failed to migrate article #{id}: #{inspect(reason)}")
+        end
+      end)
+
+      {next_id, _} = List.last(batch)
+      backfill_batch(next_id, batch_size, schema, upcasters)
+  end
+end
+```

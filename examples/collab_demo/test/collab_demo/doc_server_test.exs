@@ -144,7 +144,29 @@ defmodule CollabDemo.DocServerTest do
     end
   end
 
-  describe "receive_steps/4, PhoenixPubSub broadcast, and catch_up_on_mismatch" do
+  describe "receive_steps/4-5, forwarded opts, PhoenixPubSub broadcast, and catch_up_on_mismatch" do
+    defmodule TestStore do
+      @behaviour ProsemirrorEx.Authority.Store
+
+      @impl true
+      def init(opts), do: {:ok, %{test_pid: Keyword.fetch!(opts, :test_pid)}}
+
+      @impl true
+      def load(%{test_pid: pid}) do
+        send(pid, :store_loaded)
+        {:ok, nil}
+      end
+
+      @impl true
+      def append_steps(_state, _version, _steps, _client_ids, _doc_json), do: :ok
+
+      @impl true
+      def save_snapshot(%{test_pid: pid}, version, doc_json) do
+        send(pid, {:snapshot_saved, version, doc_json})
+        :ok
+      end
+    end
+
     test "accepts valid steps, updates doc & version, and broadcasts {:authority_update, payload}" do
       topic = "collab:test:#{System.unique_integer([:positive])}"
       :ok = Phoenix.PubSub.subscribe(CollabDemo.PubSub, topic)
@@ -259,6 +281,76 @@ defmodule CollabDemo.DocServerTest do
       assert {:ok, 1} = DocServer.receive_steps(server, "tiptap-client", 0, steps_json)
       {doc_json, 1} = DocServer.get_doc(server)
       assert doc_json == Node.to_json(tr.doc)
+    end
+
+    test "receive_steps/5 forwards :idempotency_key for safe retries and conflict detection" do
+      topic = "collab:idem:#{System.unique_integer([:positive])}"
+      :ok = Phoenix.PubSub.subscribe(CollabDemo.PubSub, topic)
+
+      server =
+        start_supervised!(
+          {DocServer, name: nil, id: {:idem_srv, topic}, pubsub: CollabDemo.PubSub, topic: topic}
+        )
+
+      schema = DocServer.build_schema()
+      doc0 = DocServer.initial_doc(schema)
+      {step1_json, doc1} = insert_text_step(schema, doc0, 27, " A")
+      {step2_json, _doc2} = insert_text_step(schema, doc1, 29, " B")
+
+      assert {:ok, 1} =
+               DocServer.receive_steps(server, "client-a", 0, [step1_json],
+                 idempotency_key: "req-1"
+               )
+
+      assert_receive {:authority_update,
+                      %{version: 1, steps: [^step1_json], client_ids: ["client-a"]}}
+
+      # Another client advances the document to version 2
+      assert {:ok, 2} = DocServer.receive_steps(server, "client-b", 1, [step2_json])
+
+      assert_receive {:authority_update,
+                      %{version: 2, steps: [^step2_json], client_ids: ["client-b"]}}
+
+      # Retrying client-a's batch with the same idempotency_key returns {:ok, 1}
+      # without advancing version or re-broadcasting
+      assert {:ok, 1} =
+               DocServer.receive_steps(server, "client-a", 0, [step1_json],
+                 idempotency_key: "req-1"
+               )
+
+      assert DocServer.get_version(server) == 2
+      refute_receive {:authority_update, _}
+
+      # Reusing the key for a different client is rejected
+      assert {:error, :idempotency_conflict} =
+               DocServer.receive_steps(server, "client-c", 0, [step1_json],
+                 idempotency_key: "req-1"
+               )
+    end
+
+    test "forwards :hydrate, :snapshot_every, :crash_on_store_error, and :idle_with_subscribers" do
+      server =
+        start_isolated_server(
+          store: {TestStore, test_pid: self()},
+          hydrate: :async,
+          snapshot_every: 2,
+          crash_on_store_error: true,
+          idle_with_subscribers: true
+        )
+
+      assert_receive :store_loaded, 1_000
+
+      schema = DocServer.build_schema()
+      doc0 = DocServer.initial_doc(schema)
+      {step1_json, doc1} = insert_text_step(schema, doc0, 27, "1")
+      {step2_json, doc2} = insert_text_step(schema, doc1, 28, "2")
+
+      assert {:ok, 1} = DocServer.receive_steps(server, "c1", 0, [step1_json])
+      refute_receive {:snapshot_saved, _, _}
+
+      assert {:ok, 2} = DocServer.receive_steps(server, "c1", 1, [step2_json])
+      expected_doc_json = Node.to_json(doc2)
+      assert_receive {:snapshot_saved, 2, ^expected_doc_json}, 1_000
     end
   end
 end
