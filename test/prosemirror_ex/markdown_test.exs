@@ -1432,5 +1432,18 @@ defmodule ProsemirrorEx.MarkdownTest do
         assert Node.text_content(doc_img) == "alt"
       end
     end
+
+    test "rejects invalid UTF-8 binaries cleanly in Markdown.parse/3 and parse!/3" do
+      schema = Basic.schema()
+      invalid_bytes = <<0xFF, 0xFE>>
+      heading_invalid = <<"# hello ", 0x80>>
+
+      assert Markdown.parse(schema, invalid_bytes) == {:error, "Input must be valid UTF-8"}
+      assert Markdown.parse(schema, heading_invalid) == {:error, "Input must be valid UTF-8"}
+
+      assert_raise ArgumentError, "Input must be valid UTF-8", fn ->
+        Markdown.parse!(schema, invalid_bytes)
+      end
+    end
   end
 end

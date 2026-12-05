@@ -21,6 +21,8 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
                     "applet",
                     "noscript",
                     "template",
+                    "head",
+                    "title",
                     "base",
                     "meta",
                     "link",
@@ -32,7 +34,7 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
                     "option"
                   ])
 
-  @raw_text_tags MapSet.new(["script", "style", "textarea", "noscript"])
+  @raw_text_tags MapSet.new(["script", "style", "textarea", "title", "noscript"])
 
   @void_tags MapSet.new([
                "area",
@@ -129,11 +131,11 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
   }
 
   @entity_regex ~r/&(?:#[xX]([0-9a-fA-F]+);?|#([0-9]+);?|([a-zA-Z][a-zA-Z0-9]*);)/
-  @event_handler_regex ~r/^on[a-z0-9_-]*$/i
-  @tag_name_regex ~r/^[a-zA-Z][a-zA-Z0-9:-]*$/
-  @attr_name_regex ~r/^[a-zA-Z_:][a-zA-Z0-9_.:-]*$/
-  @scheme_regex ~r/^([a-z][a-z0-9+.-]*):(.*)$/s
-  @data_raster_regex ~r/^image\/(?:png|jpeg|jpg|gif|webp);base64,[a-z0-9+\/]+=*$/i
+  @event_handler_regex ~r/\Aon[a-z0-9_-]*\z/i
+  @tag_name_regex ~r/\A[a-zA-Z][a-zA-Z0-9:-]*\z/
+  @attr_name_regex ~r/\A[a-zA-Z_:][a-zA-Z0-9_.:-]*\z/
+  @scheme_regex ~r/\A([a-z][a-z0-9+.-]*):(.*)\z/s
+  @data_raster_regex ~r/\Aimage\/(?:png|jpeg|jpg|gif|webp);base64,[a-z0-9+\/]+=*\z/i
   @control_ws_regex ~r/[\x00-\x20\x7F\x{00A0}\x{200B}-\x{200D}\x{FEFF}]+/u
   @control_chars_regex ~r/[\x00-\x1F\x7F]+/
 
@@ -301,14 +303,14 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
   end
 
   @doc """
-  Validates an HTML element tag name against `^[a-zA-Z][a-zA-Z0-9:-]*$`.
+  Validates an HTML element tag name against `\\A[a-zA-Z][a-zA-Z0-9:-]*\\z`.
   """
   @spec valid_tag_name?(String.t()) :: boolean()
   def valid_tag_name?(tag) when is_binary(tag), do: Regex.match?(@tag_name_regex, tag)
   def valid_tag_name?(_), do: false
 
   @doc """
-  Validates an HTML attribute name against `^[a-zA-Z_:][a-zA-Z0-9_.:-]*$`.
+  Validates an HTML attribute name against `\\A[a-zA-Z_:][a-zA-Z0-9_.:-]*\\z`.
   """
   @spec valid_attr_name?(String.t()) :: boolean()
   def valid_attr_name?(attr) when is_binary(attr), do: Regex.match?(@attr_name_regex, attr)

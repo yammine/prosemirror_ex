@@ -14,6 +14,14 @@ defmodule ProsemirrorEx.Markdown.Parser do
   @spec parse(Schema.t(), String.t(), keyword()) :: {:ok, Node.t()} | {:error, term()}
   def parse(%Schema{} = schema, markdown, opts \\ [])
       when is_binary(markdown) and is_list(opts) do
+    if String.valid?(markdown) do
+      do_parse(schema, markdown, opts)
+    else
+      {:error, "Input must be valid UTF-8"}
+    end
+  end
+
+  defp do_parse(schema, markdown, opts) do
     schema_map = SchemaMap.build(schema, opts)
     ast = BlockParser.parse(markdown, opts)
     ctx = build_context(schema, schema_map, opts)

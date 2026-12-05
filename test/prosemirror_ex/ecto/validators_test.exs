@@ -264,6 +264,31 @@ if Code.ensure_loaded?(Ecto.Changeset) do
                 |> Changeset.cast(%{"content" => Node.to_json(nested_doc)}, [:content])
                 |> Validators.validate_max_depth(:content, 4)).valid?
       end
+
+      test "decode_and_validate enforces max_depth before Node.decode on raw JSON maps" do
+        schema = list_schema()
+
+        # Unknown node type nested 6 levels deep: must fail with :max_depth_exceeded,
+        # NOT :invalid_document from Node.decode
+        deep_unknown =
+          Enum.reduce(1..5, %{"type" => "unknown_leaf"}, fn _i, acc ->
+            %{"type" => "unknown_wrapper", "content" => [acc]}
+          end)
+
+        assert {:error, :max_depth_exceeded, _msg} =
+                 ProsemirrorEx.Ecto.Validation.decode_and_validate(deep_unknown, schema,
+                   max_depth: 3
+                 )
+
+        cs =
+          %RawMapArticle{}
+          |> Changeset.cast(%{"content" => deep_unknown}, [:content])
+          |> Validators.validate_document(:content, schema: schema, max_depth: 3)
+
+        refute cs.valid?
+        assert {:content, {_msg, meta}} = Elixir.List.keyfind(cs.errors, :content, 0)
+        assert meta[:reason] == :max_depth_exceeded
+      end
     end
 
     describe "validate_allowed_nodes/3-4 and validate_allowed_marks/3-4" do

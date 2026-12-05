@@ -372,6 +372,33 @@ if Code.ensure_loaded?(Ecto.Type) do
         assert PmType.cast(strong_doc, constrained) == :error
       end
 
+      test "enforces max_bytes before Jason.decode on binary input" do
+        schema = list_schema()
+
+        doc =
+          Schema.node(schema, "doc", nil, [
+            Schema.node(schema, "paragraph", nil, [Schema.text(schema, "hi")])
+          ])
+
+        compact_json = doc |> Node.to_json() |> Jason.encode!()
+        limit = byte_size(compact_json)
+
+        params = PmType.init(schema: schema, max_bytes: limit)
+
+        # Compact binary within max_bytes casts cleanly
+        assert {:ok, %Node{} = cast_doc} = PmType.cast(compact_json, params)
+        assert Node.eq(cast_doc, doc)
+
+        # Same small document padded with spaces past max_bytes is rejected before Jason.decode
+        padded_json = String.duplicate(" ", 20) <> compact_json
+        assert byte_size(padded_json) > limit
+        assert PmType.cast(padded_json, params) == :error
+
+        # Oversized malformed binary is rejected immediately before Jason.decode
+        oversized_garbage = String.duplicate("[", 10_000)
+        assert PmType.cast(oversized_garbage, params) == :error
+      end
+
       test "equal?/3 handles nil, numeric attrs (1 vs 1.0), and diffs", %{
         schema: schema,
         params: params

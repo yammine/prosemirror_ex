@@ -307,6 +307,27 @@ defmodule ProsemirrorEx.TextTest do
       assert Text.word_count(doc, mode: :alphanumeric) == 4
     end
 
+    test "does not split NFD combining-mark words in :alphanumeric mode" do
+      schema = Basic.schema()
+
+      nfd_doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [
+            Schema.text(schema, "nai\u0308ve cafe\u0301 re\u0301sume\u0301")
+          ])
+        ])
+
+      assert Text.word_count(nfd_doc, mode: :alphanumeric) == 3
+      assert Text.word_count(nfd_doc, mode: :whitespace) == 3
+
+      stray_mark_doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "a \u0308 b")])
+        ])
+
+      assert Text.word_count(stray_mark_doc, mode: :alphanumeric) == 2
+    end
+
     test "raises ArgumentError on invalid mode or non-Node" do
       schema = Basic.schema()
       doc = Schema.node(schema, "doc", nil, [Schema.node(schema, "paragraph")])

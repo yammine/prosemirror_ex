@@ -557,7 +557,7 @@ defmodule ProsemirrorEx.HTMLTest do
       assert :ok == Node.check(doc3)
 
       assert HTML.to_html(doc3) ==
-               "<pre><code></code></pre><p><img src=\"https://ok.com/a.png\">hello world</p>"
+               "<pre><code></code></pre><p><img src=\"https://ok.com/a.png\"> hello world</p>"
 
       assert {:ok, doc4} = HTML.parse(schema, "<pre>code<hr>\n  after\n  hr</pre>")
       assert :ok == Node.check(doc4)
@@ -661,6 +661,173 @@ defmodule ProsemirrorEx.HTMLTest do
         assert :ok == Node.check(doc)
         assert HTML.to_html(doc) == expected
       end
+    end
+
+    test "rejects trailing newlines in Sanitizer tag/attr/event regexes and schema font-weight regexes" do
+      assert Sanitizer.valid_tag_name?("div") == true
+      assert Sanitizer.valid_tag_name?("div\n") == false
+      assert Sanitizer.valid_tag_name?("\ndiv") == false
+
+      assert Sanitizer.valid_attr_name?("id") == true
+      assert Sanitizer.valid_attr_name?("id\n") == false
+      assert Sanitizer.valid_attr_name?("\nid") == false
+
+      assert Sanitizer.dangerous_attr?("onclick") == true
+      assert Sanitizer.dangerous_attr?("onclick\n") == false
+
+      assert Basic.bold_font_weight_attrs("bold") == nil
+      assert Basic.bold_font_weight_attrs("700") == nil
+      assert Basic.bold_font_weight_attrs("bold\nfoo") == false
+
+      assert Tiptap.bold_font_weight_attrs("bold") == nil
+      assert Tiptap.bold_font_weight_attrs("700") == nil
+      assert Tiptap.bold_font_weight_attrs("bold\nfoo") == false
+
+      newline_schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"bad_tag", %{"group" => "block", "toDOM" => ["div\n", 0]}},
+            {"bad_attr",
+             %{
+               "content" => "text*",
+               "group" => "block",
+               "toDOM" => ["div", %{"id\n" => "x", "data-ok" => "1"}, 0]
+             }},
+            {"text", %{"group" => "inline"}}
+          ],
+          "marks" => []
+        })
+
+      bad_tag_doc =
+        Schema.node(newline_schema, "doc", nil, [Schema.node(newline_schema, "bad_tag")])
+
+      assert_raise ArgumentError, ~r/Invalid HTML tag name/, fn -> HTML.to_html(bad_tag_doc) end
+
+      bad_attr_doc =
+        Schema.node(newline_schema, "doc", nil, [
+          Schema.node(newline_schema, "bad_attr", nil, [Schema.text(newline_schema, "hi")])
+        ])
+
+      assert HTML.to_html(bad_attr_doc) == "<div data-ok=\"1\">hi</div>"
+    end
+
+    test "drops <head> and <title> subtrees as raw text and never parses tags inside <title>" do
+      schema = Basic.schema()
+
+      assert Sanitizer.raw_text_tag?("title") == true
+      assert Sanitizer.raw_text_tag?("TITLE") == true
+      assert Sanitizer.dangerous_tag?("title") == true
+      assert Sanitizer.dangerous_tag?("head") == true
+
+      full_doc_html =
+        "<!DOCTYPE html><html><head><title>Page Title</title>" <>
+          "<meta charset=\"utf-8\"><style>p{color:red}</style></head>" <>
+          "<body><p>Hello</p></body></html>"
+
+      assert {:ok, doc} = HTML.parse(schema, full_doc_html)
+      assert :ok == Node.check(doc)
+      assert HTML.to_html(doc) == "<p>Hello</p>"
+
+      # Unclosed <head> before <body> (valid HTML5)
+      assert {:ok, no_close_head} =
+               HTML.parse(
+                 schema,
+                 "<html><head><title>Hidden</title><body><p>Visible</p></body></html>"
+               )
+
+      assert HTML.to_html(no_close_head) == "<p>Visible</p>"
+
+      # <body> inside <iframe> must not escape iframe isolation
+      assert {:ok, iframe_doc} =
+               HTML.parse(
+                 schema,
+                 "<iframe><head><title>x</title><body><p>leaked</p></body></iframe><p>safe</p>"
+               )
+
+      assert HTML.to_html(iframe_doc) == "<p>safe</p>"
+
+      # Tags inside <title> must not be parsed as nodes
+      assert {:ok, title_img} =
+               HTML.parse(schema, ~s(<title><img src="https://evil.test/x.png"></title>))
+
+      assert :ok == Node.check(title_img)
+      assert HTML.to_html(title_img) == "<p></p>"
+
+      assert {:ok, title_then_p} =
+               HTML.parse(
+                 schema,
+                 ~s(<title><img src="https://evil.test/x.png"></title><p>Clean</p>)
+               )
+
+      assert HTML.to_html(title_then_p) == "<p>Clean</p>"
+    end
+
+    test "rejects invalid UTF-8 binaries cleanly in HTML.parse/3, parse!/3, and Parser.parse_with/3" do
+      schema = Basic.schema()
+      invalid_bytes = <<0xFF, 0xFE>>
+      wrapped_invalid = <<"<p>", 0xFF, "</p>">>
+
+      assert HTML.parse(schema, invalid_bytes) == {:error, "Input must be valid UTF-8"}
+      assert HTML.parse(schema, wrapped_invalid) == {:error, "Input must be valid UTF-8"}
+
+      parser = HTML.Parser.from_schema(schema)
+
+      assert HTML.Parser.parse_with(parser, invalid_bytes) ==
+               {:error, "Input must be valid UTF-8"}
+
+      assert_raise ArgumentError, "Input must be valid UTF-8", fn ->
+        HTML.parse!(schema, invalid_bytes)
+      end
+    end
+
+    test "preserves space after non-linebreak inline leaf nodes while stripping after linebreaks" do
+      basic = Basic.schema()
+
+      img_html = ~s(<p><img src="https://example.com/a.png"> hello</p>)
+      assert {:ok, img_doc} = HTML.parse(basic, img_html)
+      assert :ok == Node.check(img_doc)
+      assert HTML.to_html(img_doc) == img_html
+
+      mention_schema = custom_mention_schema()
+      mention_html = ~s(<p><span class="mention" data-mention-id="u1">@alice</span> hello</p>)
+      assert {:ok, mention_doc} = HTML.parse(mention_schema, mention_html)
+      assert :ok == Node.check(mention_doc)
+      assert HTML.to_html(mention_doc) == mention_html
+
+      # Linebreak leaf nodes still strip following collapsed space
+      assert {:ok, br_basic} = HTML.parse(basic, "<p>line1<br> line2</p>")
+      assert HTML.to_html(br_basic) == "<p>line1<br>line2</p>"
+
+      tiptap = Tiptap.schema()
+      assert {:ok, br_tiptap} = HTML.parse(tiptap, "<p>line1<br> line2</p>")
+      assert HTML.to_html(br_tiptap) == "<p>line1<br>line2</p>"
+
+      # Custom linebreakReplacement node also strips following collapsed space
+      custom_lbr_schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"paragraph", %{"content" => "inline*", "group" => "block"}},
+            {"text", %{"group" => "inline"}},
+            {"custom_br",
+             %{
+               "inline" => true,
+               "group" => "inline",
+               "linebreakReplacement" => true,
+               "parseDOM" => [%{"tag" => "br"}],
+               "toDOM" => ["br"]
+             }}
+          ],
+          "marks" => []
+        })
+
+      assert {:ok, br_custom} = HTML.parse(custom_lbr_schema, "<p>a<br> b</p>")
+      assert HTML.to_html(br_custom) == "<p>a<br>b</p>"
+
+      # Block leaf <hr> still strips leading space of following text
+      assert {:ok, hr_doc} = HTML.parse(basic, "<hr> hello")
+      assert HTML.to_html(hr_doc) == "<hr><p>hello</p>"
     end
   end
 end

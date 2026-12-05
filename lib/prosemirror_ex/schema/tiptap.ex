@@ -374,7 +374,7 @@ defmodule ProsemirrorEx.Schema.Tiptap do
   @doc false
   @spec bold_font_weight_attrs(term()) :: nil | false
   def bold_font_weight_attrs(value) when is_binary(value) do
-    if Regex.match?(~r/^(bold(er)?|[5-9]\d{2,})$/i, String.trim(value)), do: nil, else: false
+    if Regex.match?(~r/\A(bold(er)?|[5-9]\d{2,})\z/i, String.trim(value)), do: nil, else: false
   end
 
   def bold_font_weight_attrs(_), do: false

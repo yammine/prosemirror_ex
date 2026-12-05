@@ -358,7 +358,7 @@ defmodule ProsemirrorEx.Text do
   end
 
   defp do_count_words(text, :alphanumeric) do
-    ~r/[\p{L}\p{N}]+/u
+    ~r/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/u
     |> Regex.scan(text)
     |> length()
   end
