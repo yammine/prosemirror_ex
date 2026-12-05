@@ -10,11 +10,11 @@ defmodule ProsemirrorEx.Search.Query do
   @default_match_limit_recursion 10_000
 
   # Explicit Unicode word-character class used for `:whole_word` boundaries.
-  # PCRE1 (OTP 25-27) excludes combining marks (`\p{M}`) and non-ASCII connector
-  # punctuation (`\p{Pc}`) from `\w` even under `[:unicode, :ucp]`, and PCRE2
-  # (OTP 28+) omits `\p{Mc}`, `\p{Me}`, and ZWJ (`\x{200D}`). Using an explicit
-  # single character class ensures identical fixed-length lookbehind/lookahead
-  # semantics across PCRE1 and PCRE2.
+  # Across OTP 27+ (PCRE1 and PCRE2), PCRE1 (OTP 27) excludes combining marks
+  # (`\p{M}`) and non-ASCII connector punctuation (`\p{Pc}`) from `\w` even under
+  # `[:unicode, :ucp]`, while PCRE2 (OTP 28+) omits `\p{Mc}`, `\p{Me}`, and ZWJ
+  # (`\x{200D}`). Using an explicit single character class ensures identical
+  # fixed-length lookbehind/lookahead semantics across OTP 27+ (PCRE1 and PCRE2).
   @word_char_class "[\\p{L}\\p{N}\\p{M}\\p{Pc}\\x{200D}]"
 
   defstruct [
@@ -55,7 +55,7 @@ defmodule ProsemirrorEx.Search.Query do
   - `:whole_word` — defaults to `false`. When `true`, wraps the pattern with
     explicit Unicode word-character lookaround boundaries
     (`(?<![\\p{L}\\p{N}\\p{M}\\p{Pc}\\x{200D}])(?:...)(?![\\p{L}\\p{N}\\p{M}\\p{Pc}\\x{200D}])`)
-    so behavior is identical across OTP 25–29 (PCRE1 and PCRE2).
+    so behavior is identical across OTP 27+ (PCRE1 and PCRE2).
   - `:literal` — defaults to `false`. When `true`, disables `$&`/`$0`/`$1`/`$$`
     expansion in regex replacements.
   - `:match_limit` — PCRE backtrack limit (default `1_000_000`).

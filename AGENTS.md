@@ -53,7 +53,7 @@ Document transformation via invertible, mappable, JSON-serializable steps.
 
 | Module | Purpose |
 |--------|---------|
-| `Schema.Basic` | `nodes/0`, `marks/0`, `schema/0`, plus separate `to_dom/0`, `parse_dom/0`, `dom_nodes/0`, `dom_marks/0` |
+| `Schema.Basic` | `nodes/0-1`, `marks/0-1`, `schema/0-1`, plus separate `to_dom/0`, `parse_dom/0`, `dom_nodes/0`, `dom_marks/0` |
 | `Schema.List` | `add_list_nodes/2-4`, DOM rules, plus server-side list transforms (`wrap_in_list`, `split_list_item`, `lift_list_item`, `sink_list_item`) |
 | `Schema.Tiptap` | StarterKit v2 preset with camelCase wire names (`bulletList`, `orderedList`, `listItem`, `codeBlock`, `hardBreak`, `horizontalRule`, `bold`, `italic`, `strike`, `code`) and per-extension options |
 | `Schema.OrderedMap` | Persistent ordered key-value map (`Access` + `Enumerable`) for positional schema composition |

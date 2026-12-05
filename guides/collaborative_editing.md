@@ -56,6 +56,7 @@ DynamicSupervisor.start_child(
    store: {MyApp.DocumentStore, doc_id: doc_id},
    hydrate: :async,
    snapshot_every: 200,
+   crash_on_store_error: true,
    broadcaster:
      {ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub,
       pubsub: MyApp.PubSub, topic: "doc:#{doc_id}"},
@@ -71,7 +72,8 @@ DynamicSupervisor.start_child(
 Key production lifecycle options:
 
 - `hydrate: :async` — runs `Store.load/1` asynchronously via `handle_continue(:hydrate, state)` instead of blocking `DynamicSupervisor.start_child/2` on database I/O during cluster cold starts or deploys. (Defaults to `:sync` for backwards compatibility.)
-- `snapshot_every: N` — invokes `Store.save_snapshot/3` automatically every `N` accepted steps and on graceful shutdown (`terminate/2` / idle eviction) so future hydrations stay fast.
+- `snapshot_every: N` — invokes `Store.save_snapshot/3` automatically every `N` accepted steps and on graceful shutdown (`terminate/2` / idle eviction) so future hydrations stay fast. When both `:store` and `:snapshot_every` are configured, `Authority.Server` automatically calls `Process.flag(:trap_exit, true)` so graceful supervisor shutdowns run `terminate/2` and flush unsnapshotted steps.
+- `crash_on_store_error: true` — stops the server with `{:store_error, detail}` on ambiguous `Store.append_steps/5` exceptions, exits, or invalid returns so the supervisor can rehydrate from durable storage (defaults to `false`, which catches exceptions/exits for a clean in-memory rollback).
 - `:idle_timeout` + `restart: :transient` — inactive documents hibernate after `:hibernate_after` and exit `:normal` after `:idle_timeout` (only when no calls are queued and no local subscribers are attached) without being restarted by the supervisor, rehydrating cleanly from `:store` on the next user visit.
 - `Schema.register/2` / `Schema.fetch!/1` — caches compiled static schemas in `:persistent_term` so passing the same schema to 10,000 `Authority.Server` processes shares one read-only copy instead of copying the schema into each process heap.
 
@@ -145,7 +147,7 @@ Failure semantics for `append_steps/5`:
 
 - `{:error, :stale_authority}` — signals that this server was fenced out by a newer authority (e.g. after a netsplit or failover). `Authority.Server` skips broadcasting, replies `{:error, :stale_authority}`, and **stops itself** so a supervisor / router can rehydrate from durable storage.
 - `{:error, reason}` — explicit clean rejection before commit; `Authority.Server` rolls back in-memory state, skips broadcasting, and returns `{:error, {:store_failed, reason}}`.
-- Ambiguous store crashes / timeouts (exceptions or exits when persistence outcome is unknown) — do not silently continue serving stale in-memory state if your database may have committed the batch; let the process exit and rehydrate from durable storage.
+- Ambiguous store crashes / timeouts (exceptions, exits, or invalid returns when persistence outcome is unknown) — by default (`crash_on_store_error: false`), `Authority.Server` catches store exceptions/exits, rolls back in-memory state cleanly, and returns `{:error, {:store_failed, detail}}`. In production with durable storage, configure `crash_on_store_error: true` so ambiguous DB timeouts or crashes stop the server with `{:store_error, detail}` and let your supervisor rehydrate from durable storage instead of serving potentially stale in-memory state. (Note: when both `:store` and `:snapshot_every` are configured, `Authority.Server` also automatically enables `Process.flag(:trap_exit, true)` so graceful shutdowns run `terminate/2` and flush pending snapshots.)
 
 ### Atomic Catch-Up on Version Mismatch
 

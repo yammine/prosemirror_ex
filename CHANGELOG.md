@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CommonMark Markdown (`ProsemirrorEx.Markdown`)**
   - Zero-dependency CommonMark-aligned parser (`parse/3`, `parse!/3`) and serializer (`serialize/1-3`, `to_iodata/1-3`) with automatic schema role mapping across `Schema.Basic`, `Schema.List`, `Schema.Tiptap`, and custom schemas.
 - **Plain Text & Structured Extraction (`ProsemirrorEx.Text`, `ProsemirrorEx.Extract`)**
-  - `Text`: `to_text/2`, `text_between/4-5`, `word_count/2`, `char_count/2`, `reading_time/2`, and `stats/2` with UTF-16 position consistency and `leafText` support.
+  - `Text`: `to_text/2`, `text_between/3-5`, `word_count/2`, `char_count/2`, `reading_time/2`, and `stats/2` with UTF-16 position consistency and `leafText` support.
   - `Extract`: `headings/2`, nested `toc/2` with unique slugs, `links/2`, `mentions/2`, `marks/3`, `nodes/3`, and `nodes_by_type/3`.
 - **Tables (`ProsemirrorEx.Tables`)**
   - Server-side port of `prosemirror-tables`: `add_table_nodes/1-2`, `create_table/3-4`, `TableMap`, `fix_tables/1-2`, row/column insertion & deletion, cell merge/split, `set_cell_attr/4`, and header toggles.
@@ -32,8 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `ProsemirrorEx.Transform.Diff` / `Transform.diff/2` computing minimal, valid, invertible `Transform` step sequences between two documents.
   - `ProsemirrorEx.Changeset.StreamCursor` for streaming token-by-token AI/LLM insertions that rebase safely across concurrent collaborative edits, returning consistent tagged `{:ok, tr, cursor} | {:error, reason}` tuples from `insert/3`, `replace/3`, and `cancel/2`.
 - **Builder & Testing DSL (`ProsemirrorEx.Builder`, `ProsemirrorEx.Testing`)**
-  - Schema-agnostic document builder with `"<a>"` / `"<b>"` UTF-16 position tag tracking (`Builder.node/2-5`, `Builder.mark/2-4`, `Builder.builders/2`).
-  - Public structural testing helpers (`assert_eq/2`, `assert_valid/1`, `assert_transform/3-4`, `ist/2-3`, `tag/2`) usable inside or outside `ExUnit`.
+  - Schema-agnostic document builder with `"<a>"` / `"<b>"` UTF-16 position tag tracking (`Builder.node/2-5`, `Builder.mark/3-4`, `Builder.builders/2`).
+  - Public structural testing helpers (`assert_eq/2`, `assert_valid/1`, `assert_transform/2-3`, `ist/2-3`, `tag/2`) usable inside or outside `ExUnit`.
 - **Schema Enhancements (`ProsemirrorEx.Schema.Tiptap`, `ProsemirrorEx.Schema.OrderedMap`, `ProsemirrorEx.Schema.List`)**
   - `Schema.Tiptap` StarterKit v2 preset with camelCase wire names and customizable extension options.
   - `Schema.OrderedMap` persistent ordered map implementing `Access` and `Enumerable` for schema composition.

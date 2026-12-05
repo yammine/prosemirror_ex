@@ -75,7 +75,6 @@ defmodule ProsemirrorEx.MixProject do
           ProsemirrorEx.Model.NodeRange,
           ProsemirrorEx.Model.Replace,
           ProsemirrorEx.Model.Diff,
-          ProsemirrorEx.Model.CompareDeep,
           ProsemirrorEx.Model.Utf16,
           ProsemirrorEx.Model.RangeError,
           ProsemirrorEx.Model.ReplaceError
@@ -101,7 +100,6 @@ defmodule ProsemirrorEx.MixProject do
           ProsemirrorEx.Transform.Structure,
           ProsemirrorEx.Transform.Mark,
           ProsemirrorEx.Transform.Diff,
-          ProsemirrorEx.Transform.StepRegistry,
           ProsemirrorEx.Transform.TransformError
         ],
         Schemas: [

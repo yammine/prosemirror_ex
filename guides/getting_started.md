@@ -44,7 +44,7 @@ prose_schema =
 tiptap_schema = Tiptap.schema()
 ```
 
-See the [Custom Schemas & Migrations](custom_schemas_and_migrations.html) guide for customizing specs with `ProsemirrorEx.Schema.OrderedMap` and writing custom node/mark definitions.
+See the [Custom Schemas & Migrations](custom_schemas_and_migrations.md) guide for customizing specs with `ProsemirrorEx.Schema.OrderedMap` and writing custom node/mark definitions.
 
 ## Building Documents with `ProsemirrorEx.Builder`
 
