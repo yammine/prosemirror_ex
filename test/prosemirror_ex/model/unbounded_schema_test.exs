@@ -150,9 +150,16 @@ defmodule ProsemirrorEx.Model.UnboundedSchemaTest do
       assert :erlang.external_size(tiptap, minor_version: 1) < 160_000
 
       assert basic.nodes["hard_break"] == basic.linebreak_replacement
-      assert Map.has_key?(list.nodes["paragraph"].schema.nodes, "doc")
-      assert Map.has_key?(list.nodes["paragraph"].schema.nodes, "list_item")
-      assert list.nodes["paragraph"].schema.nodes["heading"].default_attrs == %{"level" => 1}
+      assert Map.has_key?(list.top_node_type.schema.nodes, "doc")
+      assert Map.has_key?(list.top_node_type.schema.nodes, "list_item")
+      assert list.top_node_type.schema.nodes["heading"].default_attrs == %{"level" => 1}
+      assert Map.has_key?(list.nodes["paragraph"].schema.nodes, "text")
+
+      # No {:packed, _} binary blobs anywhere in compiled schemas
+      for schema <- [basic, list, tiptap, basic_dom, tiptap_dom],
+          {_name, nt} <- schema.nodes do
+        refute match?({:packed, _}, nt.content_match.schema_meta)
+      end
     end
 
     test "2-char Basic, Basic+List, and Tiptap documents stay well under 150 KB" do

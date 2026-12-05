@@ -13,6 +13,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
   """
 
   alias ProsemirrorEx.Model.Fragment
+  alias ProsemirrorEx.Model.MarkType
   alias ProsemirrorEx.Model.NodeType
   alias ProsemirrorEx.Model.Schema
 
@@ -25,6 +26,9 @@ defmodule ProsemirrorEx.Model.ContentMatch do
           wrap_cache: %{String.t() => [NodeType.t() | String.t()]} | nil
         }
 
+  @type schema_data ::
+          {:schema_data, tuple(), tuple(), list(), String.t() | nil, String.t() | nil}
+
   @type t :: %__MODULE__{
           valid_end: boolean(),
           next: [{NodeType.t(), t()}],
@@ -32,7 +36,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
           states: %{state_id() => dfa_state()} | nil,
           state_id: state_id(),
           node_types: %{String.t() => NodeType.t()} | nil,
-          schema_meta: map() | {:packed, binary()} | nil
+          schema_meta: map() | schema_data() | nil
         }
 
   defstruct valid_end: true,
@@ -617,7 +621,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
   @spec to_schema_match(
           t(),
           %{String.t() => NodeType.t()} | nil,
-          map() | {:packed, binary()} | nil
+          map() | schema_data() | nil
         ) :: t()
   def to_schema_match(%__MODULE__{states: nil} = cm, _node_types, _schema_meta), do: cm
 
@@ -640,50 +644,208 @@ defmodule ProsemirrorEx.Model.ContentMatch do
   end
 
   @doc false
-  @spec pack_schema_bundle(list(), list(), String.t(), map()) :: binary()
-  def pack_schema_bundle(nodes_list, marks_list, top_node_name, content_expr_by_node) do
-    node_idx_map =
-      nodes_list
+  @spec build_schema_data(
+          %{String.t() => NodeType.t()},
+          %{String.t() => MarkType.t()},
+          String.t() | nil,
+          String.t() | nil
+        ) :: schema_data()
+  def build_schema_data(nodes, marks, top_node_name, lbr_name) do
+    do_build_schema_data(nodes, marks, top_node_name, lbr_name, :all)
+  end
+
+  @doc false
+  @spec schema_data_for_match(
+          t(),
+          %{String.t() => NodeType.t()},
+          %{String.t() => MarkType.t()},
+          String.t(),
+          String.t() | nil,
+          schema_data()
+        ) :: schema_data()
+  def schema_data_for_match(cm, nodes, marks, top_node_name, lbr_name, full_schema_data) do
+    reachable = reachable_node_names(cm, nodes)
+
+    if Enum.all?(Map.keys(reachable), fn name -> Map.fetch!(nodes, name).is_leaf end) do
+      subset =
+        reachable
+        |> Map.put("text", true)
+        |> then(fn s -> if lbr_name, do: Map.put(s, lbr_name, true), else: s end)
+
+      if map_size(subset) < map_size(nodes) do
+        do_build_schema_data(nodes, marks, top_node_name, lbr_name, subset)
+      else
+        full_schema_data
+      end
+    else
+      full_schema_data
+    end
+  end
+
+  defp do_build_schema_data(nodes, marks, top_node_name, lbr_name, subset_names) do
+    nodes_sorted =
+      nodes
+      |> Enum.filter(fn {name, _nt} ->
+        subset_names == :all or Map.has_key?(subset_names, name)
+      end)
+      |> Enum.sort_by(&elem(&1, 0))
+
+    idx_map =
+      nodes_sorted
       |> Enum.with_index()
-      |> Map.new(fn {{name, _spec}, idx} -> {name, idx} end)
+      |> Map.new(fn {{name, _nt}, idx} -> {name, idx} end)
 
-    {rev_cms, expr_to_idx, _next_idx} =
-      Enum.reduce(content_expr_by_node, {[], %{}, 0}, fn {expr, cm}, {cms_acc, map_acc, idx} ->
-        if cm.states == nil do
-          {cms_acc, Map.put(map_acc, expr, nil), idx}
-        else
-          compact_states =
-            Enum.map(cm.states, fn {sid, state} ->
-              compact_edges =
-                Enum.map(state.edges, fn {type_or_name, tid} ->
-                  {Map.fetch!(node_idx_map, edge_name(type_or_name)), tid}
-                end)
+    {cms_tuple, cm_idx_map} = compact_cms_tuple(nodes_sorted, idx_map)
+    nodes_tuple = encode_nodes_tuple(nodes_sorted, cm_idx_map)
+    marks_list = if subset_names == :all, do: encode_marks_list(marks), else: []
 
-              {sid, state.valid_end, compact_edges}
-            end)
+    effective_top = if Map.has_key?(idx_map, top_node_name), do: top_node_name, else: nil
+    effective_lbr = if Map.has_key?(idx_map, lbr_name), do: lbr_name, else: nil
 
-          {[{cm.state_id, compact_states} | cms_acc], Map.put(map_acc, expr, idx), idx + 1}
+    {:schema_data, nodes_tuple, cms_tuple, marks_list, effective_top, effective_lbr}
+  end
+
+  defp compact_cms_tuple(nodes_sorted, idx_map) do
+    {rev_cms, cm_idx_map, _next_idx} =
+      Enum.reduce(nodes_sorted, {[], %{}, 0}, fn {_name, nt}, {cms, cmap, next_i} ->
+        case nt.content_match do
+          %__MODULE__{states: states, state_id: sid} when is_map(states) ->
+            key = {sid, states}
+
+            if Map.has_key?(cmap, key) do
+              {cms, cmap, next_i}
+            else
+              compact_states = compact_dfa_states(states, idx_map)
+              {[{sid, compact_states} | cms], Map.put(cmap, key, next_i), next_i + 1}
+            end
+
+          _ ->
+            {cms, cmap, next_i}
         end
       end)
 
-    cms_tuple = rev_cms |> Enum.reverse() |> List.to_tuple()
+    {rev_cms |> Enum.reverse() |> List.to_tuple(), cm_idx_map}
+  end
 
-    node_cm_idx =
-      Enum.map(nodes_list, fn {_name, node_spec} ->
-        expr = Map.get(node_spec, "content") || ""
-        Map.fetch!(expr_to_idx, expr)
-      end)
+  defp compact_dfa_states(states, idx_map) do
+    Enum.map(states, fn {id, st} ->
+      compact_edges =
+        Enum.map(st.edges, fn {edge_ref, tid} ->
+          {Map.fetch!(idx_map, edge_name(edge_ref)), tid}
+        end)
 
-    spec_base = %{"nodes" => nodes_list, "marks" => marks_list}
+      {id, st.valid_end, compact_edges}
+    end)
+  end
 
-    deduped_spec =
-      if top_node_name == "doc" do
-        spec_base
-      else
-        Map.put(spec_base, "topNode", top_node_name)
-      end
+  defp encode_nodes_tuple(nodes_sorted, cm_idx_map) do
+    nodes_sorted
+    |> Enum.map(fn {name, nt} ->
+      cm_idx =
+        case nt.content_match do
+          %__MODULE__{states: nil} -> nil
+          %__MODULE__{states: states, state_id: sid} -> Map.fetch!(cm_idx_map, {sid, states})
+        end
 
-    :erlang.term_to_binary({cms_tuple, node_cm_idx, deduped_spec}, [{:compressed, 9}])
+      mark_set_compact =
+        case nt.mark_set do
+          nil -> :all
+          [] -> nil
+          list -> Enum.map(list, & &1.name)
+        end
+
+      {name, nt.spec, encode_attrs(nt.attrs), mark_set_compact, encode_node_flags(nt), cm_idx}
+    end)
+    |> List.to_tuple()
+  end
+
+  defp encode_marks_list(marks) do
+    marks
+    |> Enum.sort_by(fn {_name, mt} -> mt.rank end)
+    |> Enum.map(fn {name, mt} ->
+      excl =
+        case mt.excluded_names do
+          nil ->
+            nil
+
+          set ->
+            case MapSet.to_list(set) do
+              [^name] -> :self
+              list -> list
+            end
+        end
+
+      {name, mt.rank, mt.spec, encode_attrs(mt.attrs), excl}
+    end)
+  end
+
+  defp reachable_node_names(%__MODULE__{states: nil}, _nodes), do: %{}
+
+  defp reachable_node_names(%__MODULE__{states: states}, nodes) do
+    do_reachable_node_names(edge_names_in_states(states), nodes, %{})
+  end
+
+  defp do_reachable_node_names([], _nodes, seen), do: seen
+
+  defp do_reachable_node_names([name | rest], nodes, seen) do
+    if Map.has_key?(seen, name) do
+      do_reachable_node_names(rest, nodes, seen)
+    else
+      nexts =
+        case Map.fetch!(nodes, name).content_match do
+          %__MODULE__{states: states} when is_map(states) -> edge_names_in_states(states)
+          _ -> []
+        end
+
+      do_reachable_node_names(nexts ++ rest, nodes, Map.put(seen, name, true))
+    end
+  end
+
+  defp edge_names_in_states(states) do
+    Enum.flat_map(states, fn {_id, st} ->
+      Enum.map(st.edges, fn {edge_ref, _tid} -> edge_name(edge_ref) end)
+    end)
+  end
+
+  defp encode_node_flags(%NodeType{} = nt) do
+    import Bitwise
+
+    [
+      {nt.is_block, 1},
+      {nt.is_text, 2},
+      {nt.is_inline, 4},
+      {nt.inline_content, 8},
+      {nt.is_textblock, 16},
+      {nt.is_leaf, 32},
+      {nt.is_atom, 64},
+      {nt.has_required_attrs, 128}
+    ]
+    |> Enum.reduce(0, fn {flag, bit}, acc -> if flag == true, do: bor(acc, bit), else: acc end)
+  end
+
+  defp encode_attrs(attrs) when map_size(attrs) == 0, do: nil
+
+  defp encode_attrs(attrs) do
+    Enum.map(attrs, fn {k, attr} ->
+      {k, attr.has_default, Map.get(attr, :default), Map.get(attr, :validate)}
+    end)
+  end
+
+  defp decode_attrs(nil), do: %{}
+
+  defp decode_attrs(attrs_list) do
+    Map.new(attrs_list, fn {k, has_default, default_val, validate} ->
+      {k, %{has_default: has_default, default: default_val, validate: validate}}
+    end)
+  end
+
+  defp decode_default_attrs(true, _attrs_list), do: nil
+  defp decode_default_attrs(false, nil), do: %{}
+
+  defp decode_default_attrs(false, attrs_list) do
+    Map.new(attrs_list, fn {k, _has_default, default_val, _validate} ->
+      {k, default_val}
+    end)
   end
 
   @doc false
@@ -693,6 +855,24 @@ defmodule ProsemirrorEx.Model.ContentMatch do
         %Schema{} = schema
       )
       when is_map(states) do
+    attach_schema_lookup(cm, schema)
+  end
+
+  def with_schema(
+        %__MODULE__{
+          states: states,
+          node_types: nil,
+          schema_meta: {:schema_data, _, _, _, _, _}
+        } = cm,
+        %Schema{nodes: nodes, top_node_type: %NodeType{}} = schema
+      )
+      when is_map(states) and is_map(nodes) do
+    attach_schema_lookup(cm, schema)
+  end
+
+  def with_schema(cm, _schema), do: cm
+
+  defp attach_schema_lookup(%__MODULE__{} = cm, %Schema{} = schema) do
     lbr_name = schema.linebreak_replacement && schema.linebreak_replacement.name
     top_name = schema.top_node_type && schema.top_node_type.name
 
@@ -705,15 +885,13 @@ defmodule ProsemirrorEx.Model.ContentMatch do
     %{cm | node_types: schema.nodes, schema_meta: meta}
   end
 
-  def with_schema(cm, _schema), do: cm
-
   @doc false
   @spec hydrate_self(t() | nil, NodeType.t()) :: NodeType.t()
   def hydrate_self(
-        %__MODULE__{schema_meta: {:packed, bin}},
+        %__MODULE__{schema_meta: {:schema_data, _, _, _, _, _} = data},
         %NodeType{schema: nil, name: name} = type
       ) do
-    {hydrated_nodes, _hydrated_schema} = unpack_schema_bundle(bin)
+    {hydrated_nodes, _hydrated_schema} = hydrate_schema_data(data)
     Map.get(hydrated_nodes, name, type)
   end
 
@@ -734,7 +912,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
   @doc false
   @spec all_resolvable?([term()]) :: boolean()
   def all_resolvable?(cms) when is_list(cms) do
-    acc = %{cms: MapSet.new(), packed: %{}}
+    acc = %{cms: MapSet.new(), schema_data: %{}}
 
     Enum.reduce_while(cms, acc, fn cm, cur_acc ->
       case do_resolvable?(cm, cur_acc) do
@@ -747,7 +925,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
   @doc false
   @spec resolvable?(term()) :: boolean()
   def resolvable?(cm) do
-    elem(do_resolvable?(cm, %{cms: MapSet.new(), packed: %{}}), 0)
+    elem(do_resolvable?(cm, %{cms: MapSet.new(), schema_data: %{}}), 0)
   end
 
   defp do_resolvable?(
@@ -830,15 +1008,17 @@ defmodule ProsemirrorEx.Model.ContentMatch do
 
   # ── State helpers ──────────────────────────────────────────────────
 
-  defp ensure_resolved(%__MODULE__{node_types: nil, schema_meta: {:packed, bin}} = cm) do
-    {hydrated_nodes, _hydrated_schema} = unpack_schema_bundle(bin)
+  defp ensure_resolved(
+         %__MODULE__{node_types: nil, schema_meta: {:schema_data, _, _, _, _, _} = data} = cm
+       ) do
+    {hydrated_nodes, _hydrated_schema} = hydrate_schema_data(data)
     %{cm | node_types: hydrated_nodes, schema_meta: nil}
   end
 
   defp ensure_resolved(cm), do: cm
 
   defp maybe_share_nodes(
-         %__MODULE__{node_types: nil, schema_meta: {:packed, _}} = inner,
+         %__MODULE__{node_types: nil, schema_meta: {:schema_data, _, _, _, _, _}} = inner,
          %__MODULE__{node_types: node_types, schema_meta: nil}
        )
        when is_map(node_types) do
@@ -847,14 +1027,31 @@ defmodule ProsemirrorEx.Model.ContentMatch do
 
   defp maybe_share_nodes(inner, _match), do: ensure_resolved(inner)
 
-  defp unpack_schema_bundle(bin) when is_binary(bin) do
-    {cms_tuple, node_cm_idx, deduped_spec} = :erlang.binary_to_term(bin)
-    nodes_list = Map.fetch!(deduped_spec, "nodes")
-    marks_list = Map.get(deduped_spec, "marks", [])
-    top_node_name = Map.get(deduped_spec, "topNode", "doc")
+  defp hydrate_schema_data(
+         {:schema_data, nodes_tuple, cms_tuple, marks_list, top_node_name, lbr_name} = data
+       ) do
+    bare_marks =
+      Map.new(marks_list, fn {name, rank, spec, attrs_list, excl_spec} ->
+        excluded_names =
+          case excl_spec do
+            :self -> MapSet.new([name])
+            nil -> nil
+            list -> MapSet.new(list)
+          end
 
-    node_names_tuple = nodes_list |> Enum.map(&elem(&1, 0)) |> List.to_tuple()
-    packed_meta = {:packed, bin}
+        mt = %MarkType{
+          name: name,
+          rank: rank,
+          schema: nil,
+          spec: spec,
+          attrs: decode_attrs(attrs_list),
+          excluded: [],
+          excluded_names: excluded_names,
+          instance: nil
+        }
+
+        {name, mt}
+      end)
 
     cm_tuple =
       cms_tuple
@@ -864,7 +1061,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
           Map.new(compact_states, fn {sid, valid_end, compact_edges} ->
             edges =
               Enum.map(compact_edges, fn {n_idx, tid} ->
-                {elem(node_names_tuple, n_idx), tid}
+                {elem(elem(nodes_tuple, n_idx), 0), tid}
               end)
 
             base = %{valid_end: valid_end, edges: edges}
@@ -875,18 +1072,97 @@ defmodule ProsemirrorEx.Model.ContentMatch do
             {sid, entry}
           end)
 
-        build_state(states, start_id, nil, packed_meta)
+        build_state(states, start_id, nil, data)
       end)
       |> List.to_tuple()
 
-    cm_by_node =
-      Enum.zip(nodes_list, node_cm_idx)
-      |> Map.new(fn {{name, _spec}, idx} ->
-        cm = if idx == nil, do: empty(), else: elem(cm_tuple, idx)
-        {name, cm}
+    raw_nodes =
+      nodes_tuple
+      |> Tuple.to_list()
+      |> Map.new(fn {name, spec, attrs_list, mark_set_spec, flags, cm_idx} ->
+        cm = if cm_idx == nil, do: empty(), else: elem(cm_tuple, cm_idx)
+        nt = decode_node_type(name, spec, attrs_list, mark_set_spec, flags, cm, bare_marks)
+        {name, nt}
       end)
 
-    Schema.hydrate_packed_bundle(nodes_list, marks_list, top_node_name, cm_by_node)
+    lbr_node = build_hydrated_lbr_node(lbr_name, raw_nodes)
+
+    hydrated_schema = %Schema{
+      spec: %{},
+      nodes: raw_nodes,
+      marks: bare_marks,
+      top_node_type: top_node_name && Map.fetch!(raw_nodes, top_node_name),
+      linebreak_replacement: lbr_node,
+      cached: %{}
+    }
+
+    hydrated_nodes =
+      Map.new(raw_nodes, fn {name, nt} ->
+        {name, %{nt | schema: hydrated_schema}}
+      end)
+
+    {hydrated_nodes, hydrated_schema}
+  end
+
+  defp decode_node_type(name, spec, attrs_list, mark_set_spec, flags, cm, bare_marks) do
+    import Bitwise
+
+    has_required = band(flags, 128) != 0
+
+    groups =
+      case Map.get(spec, "group") do
+        g when is_binary(g) and g != "" -> String.split(g, " ", trim: true)
+        _ -> []
+      end
+
+    {mark_set, mark_set_names} =
+      case mark_set_spec do
+        :all ->
+          {nil, nil}
+
+        nil ->
+          {[], nil}
+
+        names ->
+          {Enum.map(names, &Map.fetch!(bare_marks, &1)), MapSet.new(names)}
+      end
+
+    %NodeType{
+      name: name,
+      schema: nil,
+      spec: spec,
+      groups: groups,
+      content_match: cm,
+      mark_set: mark_set,
+      mark_set_names: mark_set_names,
+      is_block: band(flags, 1) != 0,
+      is_text: band(flags, 2) != 0,
+      is_inline: band(flags, 4) != 0,
+      inline_content: band(flags, 8) != 0,
+      is_textblock: band(flags, 16) != 0,
+      is_leaf: band(flags, 32) != 0,
+      is_atom: band(flags, 64) != 0,
+      has_required_attrs: has_required,
+      attrs: decode_attrs(attrs_list),
+      default_attrs: decode_default_attrs(has_required, attrs_list)
+    }
+  end
+
+  defp build_hydrated_lbr_node(nil, _raw_nodes), do: nil
+
+  defp build_hydrated_lbr_node(lbr_name, raw_nodes) do
+    lbr = Map.fetch!(raw_nodes, lbr_name)
+
+    min_lbr_schema = %Schema{
+      spec: %{},
+      nodes: %{"text" => Map.fetch!(raw_nodes, "text")},
+      marks: %{},
+      top_node_type: nil,
+      linebreak_replacement: nil,
+      cached: %{}
+    }
+
+    %{lbr | schema: min_lbr_schema}
   end
 
   defp proper_list?([]), do: true
@@ -1037,8 +1313,8 @@ defmodule ProsemirrorEx.Model.ContentMatch do
     {MapSet.size(binary_names) == 0, acc}
   end
 
-  defp names_resolvable?(binary_names, nil, {:packed, bin}, acc) when is_binary(bin) do
-    valid_packed_bundle?(binary_names, bin, acc)
+  defp names_resolvable?(binary_names, nil, {:schema_data, _, _, _, _, _} = data, acc) do
+    valid_schema_data?(binary_names, data, acc)
   end
 
   defp names_resolvable?(binary_names, node_types, schema_meta, acc)
@@ -1049,8 +1325,8 @@ defmodule ProsemirrorEx.Model.ContentMatch do
         nil ->
           {true, next_acc}
 
-        {:packed, bin} when is_binary(bin) ->
-          valid_packed_bundle?(binary_names, bin, next_acc)
+        {:schema_data, _, _, _, _, _} = data ->
+          valid_schema_data?(binary_names, data, next_acc)
 
         meta when is_map(meta) and not is_struct(meta) ->
           {valid_schema_meta_map?(meta, node_types), next_acc}
@@ -1102,24 +1378,8 @@ defmodule ProsemirrorEx.Model.ContentMatch do
 
   defp valid_marks_map?(_), do: false
 
-  defp valid_attrs_spec?(nil), do: true
-
-  defp valid_attrs_spec?(attrs_spec) when is_map(attrs_spec) and not is_struct(attrs_spec) do
-    Enum.all?(attrs_spec, fn
-      {attr_name, attr_spec}
-      when is_binary(attr_name) and is_map(attr_spec) and not is_struct(attr_spec) ->
-        validate = Map.get(attr_spec, "validate")
-        validate == nil or is_binary(validate) or is_function(validate, 1)
-
-      _ ->
-        false
-    end)
-  end
-
-  defp valid_attrs_spec?(_), do: false
-
-  defp valid_packed_bundle?(binary_names, bin, acc) when is_binary(bin) do
-    case Map.get(acc.packed, bin) do
+  defp valid_schema_data?(binary_names, data, acc) do
+    case Map.get(acc.schema_data, data) do
       :invalid ->
         {false, acc}
 
@@ -1127,125 +1387,163 @@ defmodule ProsemirrorEx.Model.ContentMatch do
         {MapSet.subset?(binary_names, available_names), acc}
 
       nil ->
-        case validate_packed_bundle_uncached(bin) do
+        case validate_schema_data_uncached(data) do
           {:ok, available_names} ->
-            next_acc = %{acc | packed: Map.put(acc.packed, bin, {:ok, available_names})}
+            next_acc = %{
+              acc
+              | schema_data: Map.put(acc.schema_data, data, {:ok, available_names})
+            }
+
             {MapSet.subset?(binary_names, available_names), next_acc}
 
           :error ->
-            next_acc = %{acc | packed: Map.put(acc.packed, bin, :invalid)}
+            next_acc = %{acc | schema_data: Map.put(acc.schema_data, data, :invalid)}
             {false, next_acc}
         end
     end
   end
 
-  defp validate_packed_bundle_uncached(bin) when is_binary(bin) do
-    case :erlang.binary_to_term(bin) do
-      {cms_tuple, node_cm_idx, %{"nodes" => nodes_list} = spec}
-      when is_tuple(cms_tuple) and is_map(spec) and not is_struct(spec) ->
-        validate_decoded_packed_bundle(bin, cms_tuple, node_cm_idx, nodes_list, spec)
-
-      _ ->
-        :error
-    end
-  rescue
-    _ -> :error
-  catch
-    _, _ -> :error
-  end
-
-  defp validate_decoded_packed_bundle(bin, cms_tuple, node_cm_idx, nodes_list, spec) do
-    marks_list = Map.get(spec, "marks", [])
-    top_name = Map.get(spec, "topNode", "doc")
+  defp validate_schema_data_uncached(
+         {:schema_data, nodes_tuple, cms_tuple, marks_list, top_name, lbr_name}
+       )
+       when is_tuple(nodes_tuple) and is_tuple(cms_tuple) and
+              (top_name == nil or is_binary(top_name)) and
+              (lbr_name == nil or is_binary(lbr_name)) do
+    node_count = tuple_size(nodes_tuple)
     cm_count = tuple_size(cms_tuple)
 
-    if proper_list?(node_cm_idx) and proper_list?(nodes_list) and
-         proper_list?(marks_list) and is_binary(top_name) do
-      node_count = length(nodes_list)
-
-      if valid_packed_indices?(node_cm_idx, node_count, cm_count) and
-           valid_packed_nodes?(nodes_list) and
-           valid_packed_marks?(marks_list) and
-           valid_packed_cms?(cms_tuple, node_count) do
-        validate_packed_lbr_and_hydrate(bin, nodes_list, node_cm_idx, top_name)
-      else
-        :error
-      end
+    if node_count > 0 and proper_list?(marks_list) and valid_encoded_marks?(marks_list) and
+         valid_compact_cms?(cms_tuple, node_count) do
+      mark_names = MapSet.new(marks_list, &elem(&1, 0))
+      nodes_list = Tuple.to_list(nodes_tuple)
+      validate_encoded_nodes_and_refs(nodes_list, cm_count, mark_names, top_name, lbr_name)
     else
       :error
     end
   end
 
-  defp valid_packed_indices?(node_cm_idx, node_count, cm_count) do
-    length(node_cm_idx) == node_count and
-      Enum.all?(node_cm_idx, fn idx ->
-        idx == nil or (is_integer(idx) and idx >= 0 and idx < cm_count)
-      end)
+  defp validate_schema_data_uncached(_), do: :error
+
+  defp validate_encoded_nodes_and_refs(nodes_list, cm_count, mark_names, top_name, lbr_name) do
+    if Enum.all?(nodes_list, &valid_encoded_node?(&1, cm_count, mark_names)) do
+      by_name = Map.new(nodes_list, fn entry -> {elem(entry, 0), entry} end)
+      available_names = MapSet.new(Map.keys(by_name))
+
+      valid_refs? =
+        map_size(by_name) == length(nodes_list) and
+          Map.has_key?(by_name, "text") and
+          (top_name == nil or (top_name != "text" and Map.has_key?(by_name, top_name))) and
+          valid_encoded_lbr_ref?(lbr_name, by_name)
+
+      if valid_refs?, do: {:ok, available_names}, else: :error
+    else
+      :error
+    end
   end
 
-  defp valid_packed_nodes?(nodes_list) do
-    Enum.all?(nodes_list, fn
-      {n, s} when is_binary(n) and is_map(s) and not is_struct(s) ->
-        marks_expr = Map.get(s, "marks")
-        attrs_spec = Map.get(s, "attrs")
+  defp valid_encoded_node?(
+         {name, spec, attrs_list, mark_set_spec, flags, cm_idx},
+         cm_count,
+         mark_names
+       )
+       when is_binary(name) and is_map(spec) and not is_struct(spec) and
+              is_integer(flags) and flags >= 0 and flags <= 255 do
+    import Bitwise
 
-        (marks_expr == nil or is_binary(marks_expr)) and
-          valid_attrs_spec?(attrs_spec) and
-          (n != "text" or attrs_spec in [nil, %{}])
+    is_leaf = band(flags, 32) != 0
+    has_req = band(flags, 128) != 0
+
+    valid_encoded_cm_idx?(cm_idx, is_leaf, cm_count) and
+      valid_encoded_text_flags?(name, flags, attrs_list) and
+      valid_encoded_mark_set?(mark_set_spec, mark_names) and
+      valid_encoded_attrs?(attrs_list, has_req)
+  end
+
+  defp valid_encoded_node?(_, _cm_count, _mark_names), do: false
+
+  defp valid_encoded_cm_idx?(nil, true, _cm_count), do: true
+
+  defp valid_encoded_cm_idx?(idx, false, cm_count),
+    do: is_integer(idx) and idx >= 0 and idx < cm_count
+
+  defp valid_encoded_cm_idx?(_, _, _), do: false
+
+  defp valid_encoded_text_flags?("text", flags, attrs_list) do
+    import Bitwise
+
+    band(flags, 1) == 0 and band(flags, 2) != 0 and band(flags, 4) != 0 and
+      band(flags, 32) != 0 and band(flags, 128) == 0 and attrs_list == nil
+  end
+
+  defp valid_encoded_text_flags?(_name, flags, _attrs_list) do
+    import Bitwise
+    band(flags, 2) == 0
+  end
+
+  defp valid_encoded_mark_set?(:all, _mark_names), do: true
+  defp valid_encoded_mark_set?(nil, _mark_names), do: true
+
+  defp valid_encoded_mark_set?(names, mark_names) do
+    proper_list?(names) and Enum.all?(names, &(is_binary(&1) and MapSet.member?(mark_names, &1)))
+  end
+
+  defp valid_encoded_lbr_ref?(nil, _by_name), do: true
+  defp valid_encoded_lbr_ref?("text", _by_name), do: false
+
+  defp valid_encoded_lbr_ref?(lbr_name, by_name) do
+    import Bitwise
+
+    case Map.get(by_name, lbr_name) do
+      {_name, _spec, _attrs, _ms, flags, nil} ->
+        band(flags, 1) == 0 and band(flags, 2) == 0 and band(flags, 4) != 0 and
+          band(flags, 32) != 0 and band(flags, 128) == 0
 
       _ ->
         false
-    end)
+    end
   end
 
-  defp valid_packed_marks?(marks_list) do
+  defp valid_encoded_marks?(marks_list) do
     Enum.all?(marks_list, fn
-      {m, s} when is_binary(m) and is_map(s) and not is_struct(s) ->
-        excl_expr = Map.get(s, "excludes")
-        attrs_spec = Map.get(s, "attrs")
+      {name, rank, spec, attrs_list, excl_spec}
+      when is_binary(name) and is_integer(rank) and is_map(spec) and not is_struct(spec) ->
+        excl_ok? =
+          excl_spec == nil or excl_spec == :self or
+            (proper_list?(excl_spec) and Enum.all?(excl_spec, &is_binary/1))
 
-        (excl_expr == nil or is_binary(excl_expr)) and
-          valid_attrs_spec?(attrs_spec)
+        excl_ok? and valid_encoded_attrs?(attrs_list, :any)
 
       _ ->
         false
     end)
   end
 
-  defp validate_packed_lbr_and_hydrate(bin, nodes_list, node_cm_idx, top_name) do
-    available_names = MapSet.new(nodes_list, &elem(&1, 0))
+  defp valid_encoded_attrs?(nil, true), do: false
+  defp valid_encoded_attrs?(nil, _has_req), do: true
 
-    lbr_entries =
-      nodes_list
-      |> Enum.zip(node_cm_idx)
-      |> Enum.filter(fn {{_n, s}, _idx} ->
-        Map.get(s, "linebreakReplacement", false)
-      end)
+  defp valid_encoded_attrs?(attrs_list, expected_req) when is_list(attrs_list) do
+    if proper_list?(attrs_list) and attrs_list != [] and
+         Enum.all?(attrs_list, fn
+           {k, has_default, _default_val, validate}
+           when is_binary(k) and is_boolean(has_default) ->
+             validate == nil or is_binary(validate) or is_function(validate, 1)
 
-    valid_lbr? =
-      case lbr_entries do
-        [] ->
-          true
-
-        [{{n, s}, idx}] ->
-          Map.get(s, "inline") == true and n != "text" and idx == nil
-
-        _ ->
-          false
+           _ ->
+             false
+         end) do
+      case expected_req do
+        :any -> true
+        true -> Enum.any?(attrs_list, fn {_k, has_def, _d, _v} -> not has_def end)
+        false -> Enum.all?(attrs_list, fn {_k, has_def, _d, _v} -> has_def end)
       end
-
-    if valid_lbr? and
-         MapSet.member?(available_names, "text") and
-         top_name != "text" and
-         MapSet.member?(available_names, top_name) do
-      {_hydrated_nodes, _hydrated_schema} = unpack_schema_bundle(bin)
-      {:ok, available_names}
     else
-      :error
+      false
     end
   end
 
-  defp valid_packed_cms?(cms_tuple, node_count) do
+  defp valid_encoded_attrs?(_, _), do: false
+
+  defp valid_compact_cms?(cms_tuple, node_count) do
     cms_tuple
     |> Tuple.to_list()
     |> Enum.all?(fn
@@ -1338,7 +1636,10 @@ defmodule ProsemirrorEx.Model.ContentMatch do
     hydrate_node_type(cm, name)
   end
 
-  defp resolve_edge_type(%__MODULE__{node_types: nil, schema_meta: {:packed, _}} = cm, name)
+  defp resolve_edge_type(
+         %__MODULE__{node_types: nil, schema_meta: {:schema_data, _, _, _, _, _}} = cm,
+         name
+       )
        when is_binary(name) do
     cm
     |> ensure_resolved()
@@ -1349,7 +1650,10 @@ defmodule ProsemirrorEx.Model.ContentMatch do
     Map.fetch!(node_types, name)
   end
 
-  defp hydrate_node_type(%__MODULE__{node_types: node_types, schema_meta: {:packed, _}}, name) do
+  defp hydrate_node_type(
+         %__MODULE__{node_types: node_types, schema_meta: {:schema_data, _, _, _, _, _}},
+         name
+       ) do
     Map.fetch!(node_types, name)
   end
 
@@ -1363,12 +1667,15 @@ defmodule ProsemirrorEx.Model.ContentMatch do
           nil
 
         lbr ->
+          text_nt = Map.get(node_types, "text")
+          bare_text = text_nt && %{text_nt | schema: nil}
+
           min_lbr_schema = %Schema{
             spec: %{},
-            nodes: %{"text" => Map.get(node_types, "text")},
+            nodes: %{"text" => bare_text},
             marks: %{},
             top_node_type: nil,
-            linebreak_replacement: lbr,
+            linebreak_replacement: nil,
             cached: %{}
           }
 

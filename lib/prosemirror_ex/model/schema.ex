@@ -138,84 +138,31 @@ defmodule ProsemirrorEx.Model.Schema do
     marks = resolve_mark_exclusions(marks_list, marks)
 
     # Step 6: Finalize MarkTypes, NodeTypes, ContentMatches, and back-references
-    # using name-keyed ContentMatch DFAs backed by a compact compressed schema
-    # bundle so nesting depth is unbounded and ETF size stays compact.
+    # using name-keyed ContentMatch DFAs backed by a plain-Elixir compiled schema
+    # table (`:schema_data`) so nesting depth is unbounded, ETF size stays
+    # compact, and zero binary packing / binary_to_term is needed.
     #
-    # Subschema hierarchy attached to top-level `schema.nodes`:
+    # Subschema structure attached to top-level `schema.nodes`:
     # - `top_node_name` (and `schema.top_node_type`): carries `core_schema` (all
-    #   nodes with packed ContentMatch DFAs, marks, top_node_type, and lbr) so
-    #   `doc.type.schema` is a full valid Schema.
-    # - non-leaf non-top nodes: carry `node_ref_schema` (all node names mapped
-    #   to lightweight `leaf_nodes` without DFA payloads, plus valid `"text"`
-    #   and `linebreak_replacement`) to avoid O(N^2) duplication of `core_schema`
-    #   in ETF serialization.
-    # - `lbr_name` (and `schema.linebreak_replacement`): carries `bare_schema`
-    #   (with `min_lbr_schema` on its lbr) so 2-hop lbr schema access works.
-    # - other leaf nodes (`text`, `image`, etc.): carry `leaf_bare_schema`
-    #   (`"text"` + `linebreak_replacement`), keeping document text nodes small.
-    leaf_nodes =
-      Map.new(nodes, fn {name, type} ->
-        mark_set = if type.mark_set == [], do: [], else: nil
-        cm = if name == "text" or name == lbr_name, do: ContentMatch.empty(), else: nil
-        {name, %{type | schema: nil, content_match: cm, mark_set: mark_set}}
-      end)
-
-    min_lbr_schema = %__MODULE__{
-      spec: %{},
-      nodes: %{"text" => leaf_nodes["text"]},
-      marks: %{},
-      top_node_type: nil,
-      linebreak_replacement: nil,
-      cached: %{}
-    }
-
-    bare_schema = %__MODULE__{
-      spec: %{},
-      nodes: %{"text" => leaf_nodes["text"]},
-      marks: %{},
-      top_node_type: nil,
-      linebreak_replacement: lbr_name && %{leaf_nodes[lbr_name] | schema: min_lbr_schema},
-      cached: %{}
-    }
-
-    leaf_bare_schema = %__MODULE__{
-      spec: %{},
-      nodes: %{"text" => leaf_nodes["text"]},
-      marks: %{},
-      top_node_type: nil,
-      linebreak_replacement: lbr_name && leaf_nodes[lbr_name],
-      cached: %{}
-    }
-
-    node_ref_schema = %__MODULE__{
-      spec: %{},
-      nodes: leaf_nodes,
-      marks: %{},
-      top_node_type: nil,
-      linebreak_replacement: lbr_name && leaf_nodes[lbr_name],
-      cached: %{}
-    }
-
+    #   nodes with resolvable ContentMatch DFAs, marks, top_node_type, and lbr)
+    #   so `doc.type.schema` is a full valid Schema.
+    # - all other nodes: share a single minimal `node_schema` (`"text"` +
+    #   `linebreak_replacement`), avoiding O(N^2) duplication in ETF serialization.
     bare_marks =
       Map.new(marks, fn {name, type} ->
         {name, %{type | schema: nil, excluded: [], instance: nil}}
       end)
 
-    bin =
-      ContentMatch.pack_schema_bundle(nodes_list, marks_list, top_node_name, content_expr_by_node)
-
-    packed_meta = {:packed, bin}
-
-    core_cms =
+    raw_cms =
       Map.new(content_expr_by_node, fn {expr, cm} ->
-        {expr, ContentMatch.to_schema_match(cm, nil, packed_meta)}
+        {expr, ContentMatch.to_schema_match(cm, nil, nil)}
       end)
 
-    core_nodes =
+    compiled_nodes =
       Enum.reduce(nodes_list, nodes, fn {name, node_spec}, ns ->
         type = ns[name]
         expr = Map.get(node_spec, "content") || ""
-        cm = Map.fetch!(core_cms, expr)
+        cm = Map.fetch!(raw_cms, expr)
 
         updated_mark_set =
           case type.mark_set do
@@ -234,34 +181,80 @@ defmodule ProsemirrorEx.Model.Schema do
         })
       end)
 
-    core_marks = bare_marks
+    full_schema_data =
+      ContentMatch.build_schema_data(compiled_nodes, bare_marks, top_node_name, lbr_name)
+
+    core_nodes =
+      Map.new(compiled_nodes, fn {name, type} ->
+        cm =
+          case type.content_match do
+            %ContentMatch{states: nil} = leaf_cm ->
+              leaf_cm
+
+            %ContentMatch{} = dfa_cm ->
+              meta =
+                if name == top_node_name do
+                  full_schema_data
+                else
+                  ContentMatch.schema_data_for_match(
+                    dfa_cm,
+                    compiled_nodes,
+                    bare_marks,
+                    top_node_name,
+                    lbr_name,
+                    full_schema_data
+                  )
+                end
+
+              %{dfa_cm | schema_meta: meta}
+          end
+
+        {name, %{type | content_match: cm}}
+      end)
+
+    bare_text = %{core_nodes["text"] | schema: nil, content_match: ContentMatch.empty()}
+
+    min_text_schema = %__MODULE__{
+      spec: %{},
+      nodes: %{"text" => bare_text},
+      marks: %{},
+      top_node_type: nil,
+      linebreak_replacement: nil,
+      cached: %{}
+    }
+
+    lbr_node =
+      lbr_name &&
+        %{core_nodes[lbr_name] | schema: min_text_schema, content_match: ContentMatch.empty()}
+
+    node_schema = %__MODULE__{
+      spec: %{},
+      nodes: %{"text" => bare_text},
+      marks: %{},
+      top_node_type: nil,
+      linebreak_replacement: lbr_node,
+      cached: %{}
+    }
 
     core_schema = %__MODULE__{
       spec: %{},
       nodes: core_nodes,
-      marks: core_marks,
+      marks: bare_marks,
       top_node_type: core_nodes[top_node_name],
-      linebreak_replacement: lbr_name && leaf_nodes[lbr_name],
+      linebreak_replacement: lbr_node,
       cached: %{}
     }
 
     top_nodes =
       Map.new(core_nodes, fn {name, core_type} ->
-        node_schema =
-          cond do
-            name == top_node_name -> core_schema
-            name == lbr_name -> bare_schema
-            core_type.is_leaf -> leaf_bare_schema
-            true -> node_ref_schema
-          end
-
-        {name, %{core_type | schema: node_schema}}
+        attached_schema = if name == top_node_name, do: core_schema, else: node_schema
+        {name, %{core_type | schema: attached_schema}}
       end)
 
     mark_schema = %__MODULE__{
       spec: %{},
       nodes: %{},
-      marks: core_marks,
+      marks: bare_marks,
       top_node_type: nil,
       linebreak_replacement: nil,
       cached: %{}
@@ -303,105 +296,68 @@ defmodule ProsemirrorEx.Model.Schema do
     }
   end
 
-  @doc false
-  @spec hydrate_packed_bundle(list(), list(), String.t(), %{String.t() => ContentMatch.t()}) ::
-          {%{String.t() => NodeType.t()}, t()}
-  def hydrate_packed_bundle(nodes_list, marks_list, top_node_name, cm_by_node) do
-    nodes = compile_node_types(nodes_list)
-    marks = resolve_mark_exclusions(marks_list, compile_mark_types(marks_list))
+  @not_found {__MODULE__, :not_found}
 
-    bare_marks =
-      Map.new(marks, fn {name, type} ->
-        {name, %{type | schema: nil, excluded: [], instance: nil}}
-      end)
+  @doc """
+  Store a compiled `%Schema{}` in `:persistent_term` under `key` for zero-copy
+  cross-process sharing.
 
-    {raw_nodes, lbr_name} =
-      Enum.reduce(nodes_list, {nodes, nil}, fn {name, node_spec}, {ns, lbr} ->
-        type = ns[name]
-        cm = Map.fetch!(cm_by_node, name)
-        inline_content = inline_content_from_nodes(cm, nodes)
-        is_leaf = cm.states == nil
-        is_textblock = type.is_block && inline_content
-        is_atom_val = is_leaf || Map.get(node_spec, "atom", false) == true
-        mark_set = resolve_mark_set(node_spec, inline_content, bare_marks)
+  Call this once at application boot for static schemas shared across many
+  `ProsemirrorEx.Authority.Server` processes or `ProsemirrorEx.Ecto.Type`
+  resolvers. Avoid registering dynamic per-request schemas, as `:persistent_term`
+  updates trigger a global GC scan of processes referencing replaced entries.
 
-        mark_set_names =
-          if is_list(mark_set) and mark_set != [],
-            do: MapSet.new(mark_set, & &1.name),
-            else: nil
-
-        lbr =
-          if Map.get(node_spec, "linebreakReplacement", false),
-            do: name,
-            else: lbr
-
-        updated_type = %{
-          type
-          | content_match: cm,
-            inline_content: inline_content,
-            is_leaf: is_leaf,
-            is_textblock: is_textblock,
-            is_atom: is_atom_val,
-            mark_set: mark_set,
-            mark_set_names: mark_set_names,
-            schema: nil
-        }
-
-        {Map.put(ns, name, updated_type), lbr}
-      end)
-
-    lbr_node =
-      if lbr_name do
-        lbr = Map.fetch!(raw_nodes, lbr_name)
-
-        min_lbr_schema = %__MODULE__{
-          spec: %{},
-          nodes: %{"text" => Map.fetch!(raw_nodes, "text")},
-          marks: %{},
-          top_node_type: nil,
-          linebreak_replacement: nil,
-          cached: %{}
-        }
-
-        %{lbr | schema: min_lbr_schema}
-      else
-        nil
-      end
-
-    hydrated_schema = %__MODULE__{
-      spec: %{},
-      nodes: raw_nodes,
-      marks: bare_marks,
-      top_node_type: Map.fetch!(raw_nodes, top_node_name),
-      linebreak_replacement: lbr_node,
-      cached: %{}
-    }
-
-    hydrated_nodes =
-      Map.new(raw_nodes, fn {name, nt} ->
-        {name, %{nt | schema: hydrated_schema}}
-      end)
-
-    {hydrated_nodes, hydrated_schema}
+  `Schema.new/1` remains completely pure and never writes to `:persistent_term`.
+  """
+  @spec register(term(), t()) :: :ok
+  def register(key, %__MODULE__{} = schema) do
+    :persistent_term.put(registry_key(key), schema)
   end
 
-  defp inline_content_from_nodes(%ContentMatch{states: nil}, _nodes), do: false
+  @doc """
+  Fetch a schema previously stored with `register/2`.
 
-  defp inline_content_from_nodes(%ContentMatch{states: states, state_id: id}, nodes) do
-    case Map.fetch!(states, id).edges do
-      [] ->
-        false
-
-      [{type_ref, _} | _] ->
-        name =
-          case type_ref do
-            %NodeType{name: n} -> n
-            n when is_binary(n) -> n
-          end
-
-        Map.fetch!(nodes, name).is_inline == true
+  Returns `{:ok, schema}` if found, or `:error` if no schema is registered
+  under `key`.
+  """
+  @spec fetch(term()) :: {:ok, t()} | :error
+  def fetch(key) do
+    case :persistent_term.get(registry_key(key), @not_found) do
+      @not_found -> :error
+      %__MODULE__{} = schema -> {:ok, schema}
     end
   end
+
+  @doc """
+  Fetch a schema previously stored with `register/2`, raising `KeyError` if
+  `key` is not registered.
+  """
+  @spec fetch!(term()) :: t()
+  def fetch!(key) do
+    case fetch(key) do
+      {:ok, schema} ->
+        schema
+
+      :error ->
+        raise KeyError,
+          key: key,
+          term: __MODULE__,
+          message: "no schema registered under key #{inspect(key)}"
+    end
+  end
+
+  @doc """
+  Remove a registered schema from `:persistent_term`.
+
+  Returns `:ok` whether or not `key` was present.
+  """
+  @spec unregister(term()) :: :ok
+  def unregister(key) do
+    _ = :persistent_term.erase(registry_key(key))
+    :ok
+  end
+
+  defp registry_key(key), do: {__MODULE__, :registered, key}
 
   defp resolve_mark_set(node_spec, inline_content, marks) do
     case Map.get(node_spec, "marks") do
