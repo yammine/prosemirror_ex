@@ -206,7 +206,7 @@ if Code.ensure_loaded?(Ecto.Changeset) do
       test "enforces exact JSON byte limit on %Node{} and raw JSON maps" do
         schema = list_schema()
         doc = p_doc(schema, "hello 🚀")
-        exact_bytes = doc |> Jason.encode!() |> byte_size()
+        exact_bytes = doc |> ProsemirrorEx.JSON.encode!() |> byte_size()
 
         cs_ok =
           %TypedArticle{}

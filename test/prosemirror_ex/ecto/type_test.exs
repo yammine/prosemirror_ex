@@ -134,7 +134,7 @@ if Code.ensure_loaded?(Ecto.Type) do
       test "casts %Node{}, JSON map, and JSON binary string", %{schema: schema, params: params} do
         doc = sample_doc(schema)
         json = Node.to_json(doc)
-        json_str = Jason.encode!(json)
+        json_str = ProsemirrorEx.JSON.encode!(json)
 
         assert {:ok, %Node{} = from_node} = PmType.cast(doc, params)
         assert {:ok, %Node{} = from_map} = PmType.cast(json, params)
@@ -372,7 +372,7 @@ if Code.ensure_loaded?(Ecto.Type) do
         assert PmType.cast(strong_doc, constrained) == :error
       end
 
-      test "enforces max_bytes before Jason.decode on binary input" do
+      test "enforces max_bytes before JSON decode on binary input" do
         schema = list_schema()
 
         doc =
@@ -380,7 +380,7 @@ if Code.ensure_loaded?(Ecto.Type) do
             Schema.node(schema, "paragraph", nil, [Schema.text(schema, "hi")])
           ])
 
-        compact_json = doc |> Node.to_json() |> Jason.encode!()
+        compact_json = doc |> Node.to_json() |> ProsemirrorEx.JSON.encode!()
         limit = byte_size(compact_json)
 
         params = PmType.init(schema: schema, max_bytes: limit)
@@ -389,12 +389,12 @@ if Code.ensure_loaded?(Ecto.Type) do
         assert {:ok, %Node{} = cast_doc} = PmType.cast(compact_json, params)
         assert Node.eq(cast_doc, doc)
 
-        # Same small document padded with spaces past max_bytes is rejected before Jason.decode
+        # Same small document padded with spaces past max_bytes is rejected before JSON decode
         padded_json = String.duplicate(" ", 20) <> compact_json
         assert byte_size(padded_json) > limit
         assert PmType.cast(padded_json, params) == :error
 
-        # Oversized malformed binary is rejected immediately before Jason.decode
+        # Oversized malformed binary is rejected immediately before JSON decode
         oversized_garbage = String.duplicate("[", 10_000)
         assert PmType.cast(oversized_garbage, params) == :error
       end
@@ -468,7 +468,7 @@ if Code.ensure_loaded?(Ecto.Type) do
               "article" => %{
                 "title" => "Hello",
                 "body" => json,
-                "summary" => Jason.encode!(json)
+                "summary" => ProsemirrorEx.JSON.encode!(json)
               }
             },
             []
@@ -513,7 +513,7 @@ if Code.ensure_loaded?(Ecto.Type) do
     end
 
     describe "property tests" do
-      property "cast -> dump -> Jason -> load -> equal? roundtrips arbitrary text and marks" do
+      property "cast -> dump -> JSON -> load -> equal? roundtrips arbitrary text and marks" do
         schema = list_schema()
         params = PmType.init(schema: schema)
 
@@ -535,9 +535,69 @@ if Code.ensure_loaded?(Ecto.Type) do
           json = Node.to_json(doc)
           assert {:ok, cast_doc} = PmType.cast(json, params)
           assert {:ok, dumped} = PmType.dump(cast_doc, nil, params)
-          wire = dumped |> Jason.encode!() |> Jason.decode!()
+          wire = dumped |> ProsemirrorEx.JSON.encode!() |> ProsemirrorEx.JSON.decode!()
           assert {:ok, loaded} = PmType.load(wire, nil, params)
           assert PmType.equal?(doc, loaded, params)
+        end
+      end
+    end
+  end
+
+  defmodule ProsemirrorEx.Ecto.TypeNoDoubleEncodeTest do
+    use ExUnit.Case, async: false
+
+    alias ProsemirrorEx.Ecto.Type, as: PmType
+    alias ProsemirrorEx.Model.{Node, Schema}
+    alias ProsemirrorEx.Schema.Basic
+
+    defmodule DecodeOnlyJsonLib do
+      def decode(binary) do
+        if Code.ensure_loaded?(Elixir.JSON) do
+          Elixir.JSON.decode(binary)
+        else
+          Jason.decode(binary)
+        end
+      end
+
+      def decode!(binary) do
+        if Code.ensure_loaded?(Elixir.JSON) do
+          Elixir.JSON.decode!(binary)
+        else
+          Jason.decode!(binary)
+        end
+      end
+
+      def encode_to_iodata(_term) do
+        raise "unexpected re-encoding during Ecto.Type.cast/2 of binary input"
+      end
+
+      def encode!(_term) do
+        raise "unexpected re-encoding during Ecto.Type.cast/2 of binary input"
+      end
+    end
+
+    test "casting a JSON binary with max_bytes does not re-encode the decoded Node back to JSON" do
+      schema = Basic.schema()
+
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "no double encode")])
+        ])
+
+      json_str = ProsemirrorEx.JSON.encode!(doc)
+      params = PmType.init(schema: schema, max_bytes: byte_size(json_str) + 16)
+
+      prev = Application.get_env(:prosemirror_ex, :json_library)
+      Application.put_env(:prosemirror_ex, :json_library, DecodeOnlyJsonLib)
+
+      try do
+        assert {:ok, %Node{} = cast_doc} = PmType.cast(json_str, params)
+        assert Node.eq(cast_doc, doc)
+      after
+        if is_nil(prev) do
+          Application.delete_env(:prosemirror_ex, :json_library)
+        else
+          Application.put_env(:prosemirror_ex, :json_library, prev)
         end
       end
     end

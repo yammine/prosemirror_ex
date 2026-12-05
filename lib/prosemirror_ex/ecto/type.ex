@@ -136,8 +136,8 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
       if params.max_bytes != nil and byte_size(data) > params.max_bytes do
         :error
       else
-        case Jason.decode(data) do
-          {:ok, decoded} when is_map(decoded) -> cast(decoded, params)
+        case ProsemirrorEx.JSON.decode(data) do
+          {:ok, decoded} when is_map(decoded) -> cast(decoded, %{params | max_bytes: nil})
           _ -> :error
         end
       end

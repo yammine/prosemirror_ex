@@ -116,7 +116,7 @@ defmodule ProsemirrorEx.Ecto.Validation do
   @spec validate_max_bytes(term(), pos_integer()) :: :ok | validation_error()
   def validate_max_bytes(%Node{} = node, max_bytes)
       when is_integer(max_bytes) and max_bytes > 0 do
-    case Jason.encode_to_iodata(node) do
+    case ProsemirrorEx.JSON.encode_to_iodata(node) do
       {:ok, iodata} ->
         size = IO.iodata_length(iodata)
 
@@ -134,7 +134,7 @@ defmodule ProsemirrorEx.Ecto.Validation do
 
   def validate_max_bytes(json, max_bytes)
       when is_map(json) and not is_struct(json) and is_integer(max_bytes) and max_bytes > 0 do
-    case Jason.encode_to_iodata(json) do
+    case ProsemirrorEx.JSON.encode_to_iodata(json) do
       {:ok, iodata} ->
         size = IO.iodata_length(iodata)
 

@@ -36,7 +36,7 @@ defmodule ProsemirrorEx.E2E.Tier1PackagingCiTest do
     prod_included and not optional and runtime != false
   end
 
-  test "R1.1: mix.exs declares :jason as the only required runtime dep and marks ecosystem deps optional" do
+  test "R1.1: mix.exs declares zero required runtime deps and marks ecosystem deps optional" do
     deps = Mix.Project.config()[:deps]
     assert is_list(deps)
 
@@ -45,22 +45,17 @@ defmodule ProsemirrorEx.E2E.Tier1PackagingCiTest do
       |> Enum.filter(&required_runtime_dep?/1)
       |> Enum.map(&dep_name/1)
 
-    assert required_runtime == [:jason]
+    assert required_runtime == []
 
     deps_by_name = Map.new(deps, &{dep_name(&1), dep_opts(&1)})
 
-    # M2 adds :phoenix_pubsub and :telemetry as optional: true
-    for optional_dep <- [:phoenix_pubsub, :telemetry] do
+    # All external ecosystem integrations are optional: true
+    for optional_dep <- [:jason, :ecto, :phoenix_pubsub, :telemetry] do
       assert Map.has_key?(deps_by_name, optional_dep),
              "Expected #{inspect(optional_dep)} to be declared in mix.exs deps"
 
       assert Keyword.get(deps_by_name[optional_dep], :optional, false) == true,
              "Expected #{inspect(optional_dep)} to have optional: true"
-    end
-
-    # If :ecto is present, it must also be optional: true
-    if Map.has_key?(deps_by_name, :ecto) do
-      assert Keyword.get(deps_by_name[:ecto], :optional, false) == true
     end
 
     # Dev/test tools must never be required at runtime in prod
@@ -198,7 +193,8 @@ defmodule ProsemirrorEx.E2E.Tier1PackagingCiTest do
 
     {output, status} =
       cond do
-        File.exists?(pkg_json) and Jason.decode!(File.read!(pkg_json))["scripts"]["test"] != nil ->
+        File.exists?(pkg_json) and
+            ProsemirrorEx.JSON.decode!(File.read!(pkg_json))["scripts"]["test"] != nil ->
           System.cmd("npm", ["test"], cd: conformance_dir, stderr_to_stdout: true)
 
         Enum.any?(
@@ -291,6 +287,7 @@ defmodule ProsemirrorEx.E2E.Tier1PackagingCiTest do
       |> Enum.flat_map(fn {_group, mods} -> mods end)
 
     for expected_mod <- [
+          ProsemirrorEx.JSON,
           ProsemirrorEx.HTML,
           ProsemirrorEx.Markdown,
           ProsemirrorEx.Tables,

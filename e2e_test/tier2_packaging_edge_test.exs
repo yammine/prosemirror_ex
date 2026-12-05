@@ -14,11 +14,16 @@ defmodule ProsemirrorEx.E2E.Tier2PackagingEdgeTest do
 
   defp repo_root, do: Path.expand("..", __DIR__)
 
-  defp compile_lib_with_only_jason! do
-    jason_ebin = Application.app_dir(:jason, "ebin")
+  defp compile_lib_isolated! do
+    extra_pa =
+      if Code.ensure_loaded?(Elixir.JSON) do
+        []
+      else
+        ["-pa", Application.app_dir(:jason, "ebin")]
+      end
 
     out_dir =
-      Path.join(System.tmp_dir!(), "pm_e2e_only_jason_#{System.unique_integer([:positive])}")
+      Path.join(System.tmp_dir!(), "pm_e2e_isolated_#{System.unique_integer([:positive])}")
 
     File.mkdir_p!(out_dir)
 
@@ -30,21 +35,34 @@ defmodule ProsemirrorEx.E2E.Tier2PackagingEdgeTest do
     {output, status} =
       System.cmd(
         "elixirc",
-        ["--warnings-as-errors", "-pa", jason_ebin, "-o", out_dir | lib_files],
+        ["--warnings-as-errors"] ++ extra_pa ++ ["-o", out_dir | lib_files],
         stderr_to_stdout: true
       )
 
-    {jason_ebin, out_dir, output, status}
+    {extra_pa, out_dir, output, status}
   end
 
-  test "R1.1: entire lib/ compiles with --warnings-as-errors and runs Authority.Server with only :jason" do
-    {jason_ebin, out_dir, output, status} = compile_lib_with_only_jason!()
+  test "R1.1: entire lib/ compiles with --warnings-as-errors and runs with zero external deps on Elixir 1.18+" do
+    {extra_pa, out_dir, output, status} = compile_lib_isolated!()
 
     try do
       assert status == 0, "Expected clean elixirc compile without optional deps, got:\n#{output}"
       assert output == "", "Expected zero compiler warnings, got:\n#{output}"
 
+      json_guard =
+        if Code.ensure_loaded?(Elixir.JSON) do
+          """
+          if Code.ensure_loaded?(Jason), do: raise("Jason should not be loaded on Elixir 1.18+")
+          unless ProsemirrorEx.JSON.library() == Elixir.JSON, do: raise("Expected stdlib JSON")
+          """
+        else
+          """
+          unless ProsemirrorEx.JSON.library() == Jason, do: raise("Expected Jason fallback on Elixir 1.17")
+          """
+        end
+
       script = """
+      #{json_guard}
       if Code.ensure_loaded?(Phoenix.PubSub), do: raise("Phoenix.PubSub should not be loaded")
       if Code.ensure_loaded?(:telemetry), do: raise(":telemetry should not be loaded")
       if Code.ensure_loaded?(Ecto.Type), do: raise("Ecto.Type should not be loaded")
@@ -62,17 +80,19 @@ defmodule ProsemirrorEx.E2E.Tier2PackagingEdgeTest do
           ])
         ])
 
-      {:ok, pid} = ProsemirrorEx.Authority.Server.start_link(schema: schema, doc: doc)
+      {:ok, pid} = ProsemirrorEx.Authority.Server.start_link(schema: schema, doc: doc, max_step_bytes: 1024)
       step = ProsemirrorEx.Transform.ReplaceStep.new(9, 9, ProsemirrorEx.Model.Slice.new(ProsemirrorEx.Model.Fragment.from(ProsemirrorEx.Model.Schema.text(schema, "!")), 0, 0))
-      {:ok, 1} = ProsemirrorEx.Authority.Server.receive_steps(pid, "c1", 0, [ProsemirrorEx.Transform.Step.to_json(step)])
+      step_json = ProsemirrorEx.Transform.Step.to_json(step)
+      ^step_json = ProsemirrorEx.JSON.decode!(ProsemirrorEx.JSON.encode!(step))
+      {:ok, 1} = ProsemirrorEx.Authority.Server.receive_steps(pid, "c1", 0, [step_json])
       {doc_json, 1} = ProsemirrorEx.Authority.Server.get_doc(pid)
-      ^doc_json = Jason.decode!(Jason.encode!(doc_json))
+      ^doc_json = ProsemirrorEx.JSON.decode!(ProsemirrorEx.JSON.encode!(doc_json))
+      "null" = ProsemirrorEx.JSON.encode!(ProsemirrorEx.Model.Fragment.empty())
+      "null" = ProsemirrorEx.JSON.encode!(ProsemirrorEx.Model.Slice.empty())
       """
 
       {run_out, run_status} =
-        System.cmd("elixir", ["-pa", jason_ebin, "-pa", out_dir, "-e", script],
-          stderr_to_stdout: true
-        )
+        System.cmd("elixir", extra_pa ++ ["-pa", out_dir, "-e", script], stderr_to_stdout: true)
 
       assert run_status == 0, "Isolated runtime failed:\n#{run_out}"
     after
@@ -108,7 +128,7 @@ defmodule ProsemirrorEx.E2E.Tier2PackagingEdgeTest do
     E2EHelper.require_module!(ProsemirrorEx.Authority.Broadcaster)
     E2EHelper.require_module!(ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub)
 
-    {jason_ebin, out_dir, output, status} = compile_lib_with_only_jason!()
+    {extra_pa, out_dir, output, status} = compile_lib_isolated!()
 
     try do
       assert status == 0, "Expected clean elixirc compile, got:\n#{output}"
@@ -149,9 +169,7 @@ defmodule ProsemirrorEx.E2E.Tier2PackagingEdgeTest do
       """
 
       {run_out, run_status} =
-        System.cmd("elixir", ["-pa", jason_ebin, "-pa", out_dir, "-e", script],
-          stderr_to_stdout: true
-        )
+        System.cmd("elixir", extra_pa ++ ["-pa", out_dir, "-e", script], stderr_to_stdout: true)
 
       assert run_status == 0,
              "Expected explicit PhoenixPubSub error handling without Phoenix.PubSub, got:\n#{run_out}"

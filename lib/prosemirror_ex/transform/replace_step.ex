@@ -400,19 +400,3 @@ defmodule ProsemirrorEx.Transform.ReplaceAroundStep do
     new(from, to, gap_from, gap_to, slice, insert, structure)
   end
 end
-
-defimpl Jason.Encoder, for: ProsemirrorEx.Transform.ReplaceStep do
-  def encode(step, opts) do
-    step
-    |> ProsemirrorEx.Transform.ReplaceStep.to_json()
-    |> Jason.Encode.map(opts)
-  end
-end
-
-defimpl Jason.Encoder, for: ProsemirrorEx.Transform.ReplaceAroundStep do
-  def encode(step, opts) do
-    step
-    |> ProsemirrorEx.Transform.ReplaceAroundStep.to_json()
-    |> Jason.Encode.map(opts)
-  end
-end
