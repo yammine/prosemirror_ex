@@ -15,6 +15,12 @@ defmodule ProsemirrorEx.Telemetry do
     telemetry_started?() and Code.ensure_loaded?(telemetry_mod())
   end
 
+  @doc false
+  @spec enabled_module() :: {:ok, module()} | :disabled
+  def enabled_module do
+    enabled_mod()
+  end
+
   @doc """
   Emit a `:telemetry` event when `:telemetry` is loaded and started.
   """
@@ -53,7 +59,11 @@ defmodule ProsemirrorEx.Telemetry do
   end
 
   defp do_span(mod, event_prefix, start_meta, fun, start_time) do
-    mod.execute(event_prefix ++ [:start], %{monotonic_time: start_time}, start_meta)
+    mod.execute(
+      event_prefix ++ [:start],
+      %{monotonic_time: start_time, system_time: System.system_time()},
+      start_meta
+    )
 
     {result, stop_metadata} = fun.()
     stop_time = System.monotonic_time()

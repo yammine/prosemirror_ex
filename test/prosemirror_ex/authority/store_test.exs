@@ -330,6 +330,48 @@ defmodule ProsemirrorEx.Authority.StoreTest do
       assert Node.text_content(Node.from_json(schema, snap3)) == "abcd"
     end
 
+    test "snapshot_every persists final snapshot on DynamicSupervisor.terminate_child/2 shutdown and ignores non-parent linked exits" do
+      {:ok, agent} = Agent.start_link(fn -> %{appends: [], snapshots: []} end)
+      on_exit(fn -> if Process.alive?(agent), do: Agent.stop(agent) end)
+
+      sup = start_supervised!(DynamicSupervisor)
+      schema = test_schema()
+      {doc_node, _} = doc([p(["a"])])
+
+      {:ok, srv} =
+        DynamicSupervisor.start_child(
+          sup,
+          {Server,
+           schema: schema,
+           doc: doc_node,
+           snapshot_every: 10,
+           store: {SnapshotTrackingStore, agent: agent}}
+        )
+
+      assert {:ok, 1} = Server.receive_steps(srv, "c1", 0, [make_step_json(schema, "b", 2)])
+      assert Agent.get(agent, & &1.snapshots) == []
+
+      # Non-parent linked process exit should not crash the trap_exit server
+      linked =
+        spawn(fn ->
+          Process.link(srv)
+          exit(:non_parent_boom)
+        end)
+
+      linked_ref = Process.monitor(linked)
+      assert_receive {:DOWN, ^linked_ref, :process, ^linked, :non_parent_boom}, 500
+      assert Process.alive?(srv)
+      assert Server.get_version(srv) == 1
+
+      # Supervisor shutdown triggers terminate/2 and flushes unsnapshotted steps
+      srv_ref = Process.monitor(srv)
+      assert :ok = DynamicSupervisor.terminate_child(sup, srv)
+      assert_receive {:DOWN, ^srv_ref, :process, ^srv, :shutdown}, 500
+
+      assert [{1, snap1}] = Agent.get(agent, & &1.snapshots)
+      assert Node.text_content(Node.from_json(schema, snap1)) == "ab"
+    end
+
     test "snapshot_every skips cleanly when Store does not export save_snapshot/3 and survives snapshot errors" do
       schema = test_schema()
       {doc_node, _} = doc([p(["a"])])

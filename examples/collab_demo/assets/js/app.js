@@ -27,28 +27,48 @@ function createEditor(elementId, statusId, clientID) {
   let editor = null
   let sending = false
 
+  function mountEditor(doc, version) {
+    const wasFocused = Boolean(editor && editor.isFocused)
+
+    if (editor) {
+      editor.destroy()
+      editor = null
+    }
+
+    sending = false
+    editor = new Editor({
+      element: document.getElementById(elementId),
+      extensions: [
+        StarterKit.configure({ history: false }),
+        Collaboration.configure({ version, clientID }),
+      ],
+      content: doc,
+      onTransaction: ({ transaction }) => {
+        if (transaction.docChanged) trySend()
+      },
+    })
+
+    if (wasFocused) {
+      editor.commands.focus("end")
+    }
+  }
+
   channel.join()
     .receive("ok", (data) => {
       statusEl.textContent = "connected"
       statusEl.style.color = "#22c55e"
-
-      editor = new Editor({
-        element: document.getElementById(elementId),
-        extensions: [
-          StarterKit.configure({ history: false }),
-          Collaboration.configure({ version: data.version, clientID }),
-        ],
-        content: data.doc,
-        onTransaction: ({ transaction }) => {
-          if (transaction.docChanged) trySend()
-        },
-      })
+      mountEditor(data.doc, data.version)
     })
     .receive("error", (err) => {
       statusEl.textContent = "error"
       statusEl.style.color = "#ef4444"
       console.error("Join error:", err)
     })
+
+  channel.on("doc_reset", (data) => {
+    if (!data || !data.doc || typeof data.version !== "number") return
+    mountEditor(data.doc, data.version)
+  })
 
   channel.on("steps", (data) => {
     if (!editor) return

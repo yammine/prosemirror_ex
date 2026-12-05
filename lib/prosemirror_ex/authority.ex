@@ -236,20 +236,22 @@ defmodule ProsemirrorEx.Authority do
       when is_list(opts) do
     idempotency_key = Keyword.get(opts, :idempotency_key)
 
-    if Telemetry.enabled?() do
-      start_time = System.monotonic_time()
+    case Telemetry.enabled_module() do
+      {:ok, telemetry_mod} ->
+        start_time = System.monotonic_time()
 
-      {result, replayed?} =
-        do_receive_steps(auth, client_id, client_version, steps, idempotency_key)
+        {result, replayed?} =
+          do_receive_steps(auth, client_id, client_version, steps, idempotency_key)
 
-      duration = System.monotonic_time() - start_time
-      emit_receive_telemetry(auth, client_id, steps, result, replayed?, duration)
-      result
-    else
-      {result, _replayed?} =
-        do_receive_steps(auth, client_id, client_version, steps, idempotency_key)
+        duration = System.monotonic_time() - start_time
+        emit_receive_telemetry(telemetry_mod, auth, client_id, steps, result, replayed?, duration)
+        result
 
-      result
+      :disabled ->
+        {result, _replayed?} =
+          do_receive_steps(auth, client_id, client_version, steps, idempotency_key)
+
+        result
     end
   end
 
@@ -305,7 +307,7 @@ defmodule ProsemirrorEx.Authority do
     end
   end
 
-  defp emit_receive_telemetry(auth, client_id, steps, result, replayed?, duration) do
+  defp emit_receive_telemetry(telemetry_mod, auth, client_id, steps, result, replayed?, duration) do
     step_count =
       cond do
         replayed? -> 0
@@ -328,7 +330,7 @@ defmodule ProsemirrorEx.Authority do
           %{client_id: client_id, version: auth.version, status: :error, reason: reason}
       end
 
-    Telemetry.execute(
+    telemetry_mod.execute(
       [:prosemirror_ex, :authority, :receive_steps],
       %{duration: duration, step_count: step_count},
       meta
@@ -389,14 +391,16 @@ defmodule ProsemirrorEx.Authority do
   @spec steps_since(t(), integer()) ::
           {:ok, [struct()], [term()]} | {:error, :invalid_version | :history_unavailable}
   def steps_since(%__MODULE__{} = auth, since) do
-    if Telemetry.enabled?() do
-      start_time = System.monotonic_time()
-      result = do_steps_since(auth, since)
-      duration = System.monotonic_time() - start_time
-      emit_steps_since_telemetry(since, result, duration)
-      result
-    else
-      do_steps_since(auth, since)
+    case Telemetry.enabled_module() do
+      {:ok, telemetry_mod} ->
+        start_time = System.monotonic_time()
+        result = do_steps_since(auth, since)
+        duration = System.monotonic_time() - start_time
+        emit_steps_since_telemetry(telemetry_mod, since, result, duration)
+        result
+
+      :disabled ->
+        do_steps_since(auth, since)
     end
   end
 
@@ -425,7 +429,7 @@ defmodule ProsemirrorEx.Authority do
     end
   end
 
-  defp emit_steps_since_telemetry(since, result, duration) do
+  defp emit_steps_since_telemetry(telemetry_mod, since, result, duration) do
     {step_count, meta} =
       case result do
         {:ok, steps, _client_ids} ->
@@ -435,7 +439,7 @@ defmodule ProsemirrorEx.Authority do
           {0, %{since: since, status: :error, reason: reason}}
       end
 
-    Telemetry.execute(
+    telemetry_mod.execute(
       [:prosemirror_ex, :authority, :steps_since],
       %{duration: duration, step_count: step_count},
       meta
@@ -765,5 +769,21 @@ defmodule ProsemirrorEx.Authority do
     end
   rescue
     e -> {:error, Exception.message(e)}
+  end
+end
+
+defimpl Inspect, for: ProsemirrorEx.Authority do
+  import Inspect.Algebra
+
+  def inspect(auth, opts) do
+    concat([
+      "#ProsemirrorEx.Authority<version: ",
+      to_doc(auth.version, opts),
+      ", steps: ",
+      to_doc(auth.steps_count, opts),
+      ", max_history: ",
+      to_doc(auth.max_history, opts),
+      ">"
+    ])
   end
 end

@@ -1610,5 +1610,128 @@ defmodule ProsemirrorEx.Authority.ServerTest do
 
       assert {:ok, 2} = Task.await(blocker, 2_000)
     end
+
+    test "idle_timeout pauses while live subscribers exist so hibernate_after hibernates uninterrupted" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hib"])])
+
+      {:ok, srv} =
+        Server.start(schema: schema, doc: doc_node, idle_timeout: 50, hibernate_after: 80)
+
+      ref = Process.monitor(srv)
+
+      sub1 =
+        spawn(fn ->
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      sub2 =
+        spawn(fn ->
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      on_exit(fn ->
+        send(sub1, :stop)
+        send(sub2, :stop)
+      end)
+
+      assert :ok = Server.subscribe(srv, sub1)
+      assert :sys.get_state(srv).idle_timer == nil
+
+      # Wait for GenServer to enter hibernation via :hibernate_after
+      assert wait_until(fn -> hibernated?(srv) end, 500)
+
+      # Stays hibernated well past idle_timeout (50ms) because no idle timer is armed
+      Process.sleep(130)
+      assert Process.alive?(srv)
+      assert hibernated?(srv)
+      refute_receive {:DOWN, ^ref, :process, ^srv, _}, 0
+
+      # With 2 subscribers, unsubscribing 1 keeps idle_timer paused
+      assert :ok = Server.subscribe(srv, sub2)
+      assert :ok = Server.unsubscribe(srv, sub1)
+      assert :sys.get_state(srv).idle_timer == nil
+
+      Process.sleep(100)
+      assert Process.alive?(srv)
+
+      # Once the final subscriber disconnects, idle_timeout re-arms and stops :normal
+      assert :ok = Server.unsubscribe(srv, sub2)
+      assert_receive {:DOWN, ^ref, :process, ^srv, :normal}, 600
+    end
+
+    test "format_status/1 redacts doc, schema, and cache in :sys.get_status and crash logs" do
+      schema = make_schema()
+      secret = "TOP_SECRET_PII_TOKEN_#{System.unique_integer([:positive])}"
+      {doc_node, _} = doc([p([secret])])
+
+      srv = start_server(schema: schema, doc: doc_node, max_history: 25)
+      assert :ok = Server.subscribe(srv)
+      assert {_doc_json, 0} = Server.get_doc(srv)
+
+      assert {:ok, 1} =
+               Server.receive_steps(srv, "c1", 0, [make_insert_step_json(schema, "!", 1)])
+
+      status_str = inspect(:sys.get_status(srv), limit: :infinity)
+      refute status_str =~ secret
+      refute status_str =~ "ProsemirrorEx.Model.Schema"
+      refute status_str =~ "doc_json_cache"
+      assert status_str =~ "version: 1"
+      assert status_str =~ "first_version: 0"
+      assert status_str =~ "subscriber_count: 1"
+
+      # Also handles unhydrated / pending_hydration state cleanly
+      redacted =
+        Server.format_status(%{
+          state: %{
+            auth: nil,
+            pending_hydration: {schema, [doc: doc_node], %{}},
+            subscribers: %{},
+            store: {SomeStore, %{secret: secret}, true},
+            broadcaster: {SomeBroadcaster, %{token: secret}},
+            snapshot_every: 5,
+            steps_since_snapshot: 0
+          }
+        })
+
+      assert redacted.state == %{
+               version: nil,
+               first_version: nil,
+               steps_count: 0,
+               max_history: nil,
+               subscriber_count: 0,
+               store: SomeStore,
+               broadcaster: SomeBroadcaster,
+               hydrating: true,
+               snapshot_every: 5,
+               steps_since_snapshot: 0
+             }
+
+      # Abnormal stop error log must not leak document contents or full schema
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          {:ok, crash_srv} = Server.start(schema: schema, doc: doc_node)
+          ref = Process.monitor(crash_srv)
+          assert {_doc_json, 0} = Server.get_doc(crash_srv)
+          GenServer.stop(crash_srv, {:stale_authority, 0})
+          assert_receive {:DOWN, ^ref, :process, ^crash_srv, {:stale_authority, 0}}, 500
+        end)
+
+      refute log =~ secret
+      refute log =~ "ProsemirrorEx.Model.Schema"
+    end
+  end
+
+  defp hibernated?(pid) do
+    case Process.info(pid, :current_function) do
+      {:current_function, {:erlang, :hibernate, 3}} -> true
+      {:current_function, {:proc_lib, :hibernate, 3}} -> true
+      {:current_function, {:gen_server, :loop_hibernate, _}} -> true
+      _ -> false
+    end
   end
 end
