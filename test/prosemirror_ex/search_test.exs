@@ -1185,4 +1185,58 @@ defmodule ProsemirrorEx.SearchTest do
       assert [%Result{from: 2, to: 3, text: "\x03"}] = Search.find(ctrl_doc, ~r/\cC/)
     end
   end
+
+  describe "refc binary leak prevention and option validation" do
+    test "Search.find/3 detaches Result.text and regex captures from large block binaries" do
+      schema = base_schema()
+      padding = String.duplicate("a", 100_000)
+      doc = Schema.node(schema, "doc", nil, [p(schema, padding <> " needle_42 " <> padding)])
+
+      [lit_res] = Search.find(doc, "needle_42")
+      assert lit_res.text == "needle_42"
+      assert :binary.referenced_byte_size(lit_res.text) <= 64
+
+      [rx_res] = Search.find(doc, ~r/(needle)_(\d+)/)
+      assert rx_res.text == "needle_42"
+      assert rx_res.match == ["needle_42", "needle", "42"]
+      assert :binary.referenced_byte_size(rx_res.text) <= 64
+
+      for cap <- rx_res.match do
+        assert :binary.referenced_byte_size(cap) <= 64
+      end
+    end
+
+    test "fails fast with ArgumentError on unknown keyword options" do
+      schema = base_schema()
+      doc = Schema.node(schema, "doc", nil, [p(schema, "hello world")])
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Search.find(doc, "hello", case_sensitve: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Search.find_next(doc, "hello", 0, wrap_around: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Search.find_prev(doc, "hello", nil, unknown_opt: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Search.replace(doc, {1, 6}, "hi", unknown_opt: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Search.replace_next(doc, "hello", "hi", unknown_opt: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Search.replace_all(doc, "hello", "hi", case_sensitve: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Search.map_results([], Mapping.new(), unknown_opt: true)
+      end
+    end
+  end
 end

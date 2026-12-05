@@ -158,13 +158,16 @@ defmodule ProsemirrorEx.Markdown.Serializer do
   end
 
   defp serialize_paragraph(node, ctx) do
-    raw =
+    inline_io =
       node.content
       |> fragment_children()
       |> serialize_inline_list(ctx)
-      |> IO.iodata_to_binary()
 
-    escape_paragraph_line_starts(raw)
+    if needs_paragraph_line_escape?(inline_io) do
+      inline_io |> IO.iodata_to_binary() |> escape_paragraph_line_starts()
+    else
+      inline_io
+    end
   end
 
   defp serialize_heading(node, ctx) do
@@ -172,57 +175,58 @@ defmodule ProsemirrorEx.Markdown.Serializer do
     prefix = String.duplicate("#", level)
     heading_ctx = %{ctx | in_heading?: true}
 
-    inline =
+    inline_io =
       node.content
       |> fragment_children()
       |> serialize_inline_list(heading_ctx)
-      |> IO.iodata_to_binary()
-      |> String.replace("\r\n", " ")
-      |> String.replace(["\r", "\n"], " ")
-      |> escape_heading_trailing_hashes()
 
-    if inline == "", do: prefix, else: [prefix, " ", inline]
+    case iodata_first_byte(inline_io) do
+      nil ->
+        prefix
+
+      _ ->
+        if needs_heading_cleanup?(inline_io) do
+          inline =
+            inline_io
+            |> IO.iodata_to_binary()
+            |> String.replace("\r\n", " ")
+            |> String.replace(["\r", "\n"], " ")
+            |> escape_heading_trailing_hashes()
+
+          if inline == "", do: prefix, else: [prefix, " ", inline]
+        else
+          [prefix, " ", inline_io]
+        end
+    end
   end
 
   defp serialize_blockquote(node, ctx) do
-    inner =
-      node.content
-      |> serialize_blocks(ctx)
-      |> IO.iodata_to_binary()
-
-    if inner == "" do
-      ">"
-    else
-      inner
-      |> String.split("\n")
-      |> Enum.map_join("\n", fn
-        "" -> ">"
-        line -> "> " <> line
-      end)
-    end
+    node.content
+    |> serialize_blocks(ctx)
+    |> prefix_blockquote_iodata()
   end
 
   defp serialize_code_block(node) do
     attrs = node.attrs || %{}
 
-    info =
+    info_base =
       attrs
       |> extract_code_info()
       |> String.replace("\r\n", " ")
       |> String.replace(["\r", "\n"], " ")
       |> String.replace("\\", "\\\\")
-      |> escape_entity_ampersands()
 
+    info_io = escape_entity_ampersands_iodata(info_base)
     text = Node.text_content(node)
 
-    fence_char = if String.contains?(info, "`"), do: "~", else: "`"
+    fence_char = if String.contains?(info_base, "`"), do: "~", else: "`"
     fence_len = max(3, max_char_run(text, :binary.at(fence_char, 0)) + 1)
     fence = String.duplicate(fence_char, fence_len)
 
     if text == "" do
-      [fence, info, "\n", fence]
+      [fence, info_io, "\n", fence]
     else
-      [fence, info, "\n", text, "\n", fence]
+      [fence, info_io, "\n", text, "\n", fence]
     end
   end
 
@@ -261,12 +265,14 @@ defmodule ProsemirrorEx.Markdown.Serializer do
         String.trim_trailing(marker)
 
       [single] ->
-        rendered = single |> serialize_block(ctx) |> IO.iodata_to_binary()
-        indent_list_item_lines(rendered, marker)
+        single
+        |> serialize_block(ctx)
+        |> indent_list_item_iodata(marker)
 
       _ ->
-        rendered = join_list_item_children(children, tight?, ctx)
-        indent_list_item_lines(rendered, marker)
+        children
+        |> join_list_item_children(tight?, ctx)
+        |> indent_list_item_iodata(marker)
     end
   end
 
@@ -274,22 +280,19 @@ defmodule ProsemirrorEx.Markdown.Serializer do
     {rendered, _prev} =
       Enum.map_reduce(children, nil, fn child, prev_list ->
         {child_ctx, next_prev} = next_list_context(child, prev_list, ctx)
-        block_bin = child |> serialize_block(child_ctx) |> IO.iodata_to_binary()
-        {block_bin, next_prev}
+        {serialize_block(child, child_ctx), next_prev}
       end)
 
     rendered
     |> Enum.zip(children)
     |> Enum.with_index()
     |> Enum.map(fn
-      {{block_bin, _child}, 0} ->
-        block_bin
+      {{block_io, _child}, 0} ->
+        block_io
 
-      {{block_bin, child}, _idx} ->
-        sep = item_child_separator(child, tight?, ctx)
-        sep <> block_bin
+      {{block_io, child}, _idx} ->
+        [item_child_separator(child, tight?, ctx), block_io]
     end)
-    |> IO.iodata_to_binary()
   end
 
   defp item_child_separator(child, true, ctx) do
@@ -302,19 +305,14 @@ defmodule ProsemirrorEx.Markdown.Serializer do
 
   defp item_child_separator(_child, false, _ctx), do: "\n\n"
 
-  defp indent_list_item_lines("", marker), do: String.trim_trailing(marker)
-
-  defp indent_list_item_lines(rendered, marker) do
+  defp indent_list_item_iodata(rendered_io, marker) do
     indent = String.duplicate(" ", String.length(marker))
+    {rev, state} = walk_list_item_io(rendered_io, marker, indent, [], :first_empty)
 
-    rendered
-    |> String.split("\n")
-    |> Enum.with_index()
-    |> Enum.map_join("\n", fn
-      {line, 0} -> marker <> line
-      {"", _idx} -> ""
-      {line, _idx} -> indent <> line
-    end)
+    case state do
+      :first_empty -> String.trim_trailing(marker)
+      _ -> Enum.reverse(rev)
+    end
   end
 
   defp list_tight?(node, ctx) do
@@ -437,22 +435,35 @@ defmodule ProsemirrorEx.Markdown.Serializer do
   end
 
   defp wrap_code_mark(inner_io) do
-    # Note: inner content of a code mark must be raw unescaped text
-    # Handled in serialize_inline_leaf? Wait: serialize_inline_leaf escaped text!
-    # So we unescape or better: pass raw text when :code mark is active!
-    # Wait: if we handle :code mark inside serialize_marked_items directly, text stays raw!
-    text = IO.iodata_to_binary(inner_io)
+    text =
+      case unwrap_single_binary(inner_io) do
+        {:ok, bin} -> bin
+        :multi -> IO.iodata_to_binary(inner_io)
+      end
+
     format_code_span(text)
   end
 
   defp wrap_emphasis_mark(delim, inner_io) do
-    bin = IO.iodata_to_binary(inner_io)
-    {leading_ws, core, trailing_ws} = split_edge_whitespace(bin)
+    first = iodata_first_byte(inner_io)
 
-    if core == "" do
-      bin
+    if first == nil do
+      inner_io
     else
-      [leading_ws, delim, core, delim, trailing_ws]
+      last = iodata_last_byte(inner_io)
+
+      if non_edge_ascii_byte?(first) and first != ?\\ and non_edge_ascii_byte?(last) do
+        [delim, inner_io, delim]
+      else
+        bin = IO.iodata_to_binary(inner_io)
+        {leading_ws, core, trailing_ws} = split_edge_whitespace(bin)
+
+        if core == "" do
+          bin
+        else
+          [leading_ws, delim, core, delim, trailing_ws]
+        end
+      end
     end
   end
 
@@ -604,13 +615,13 @@ defmodule ProsemirrorEx.Markdown.Serializer do
         |> String.replace("\\", "\\\\")
         |> String.replace("<", "\\<")
         |> String.replace(">", "\\>")
-        |> escape_entity_ampersands()
+        |> escape_entity_ampersands_iodata()
 
-      "<" <> escaped <> ">"
+      ["<", escaped, ">"]
     else
       dest
       |> String.replace("\\", "\\\\")
-      |> escape_entity_ampersands()
+      |> escape_entity_ampersands_iodata()
     end
   end
 
@@ -627,76 +638,149 @@ defmodule ProsemirrorEx.Markdown.Serializer do
   defp format_link_title(nil), do: ""
 
   defp format_link_title(title) when is_binary(title) do
-    escaped =
-      title
-      |> String.replace("\\", "\\\\")
-      |> String.replace("\"", "\\\"")
-      |> escape_entity_ampersands()
-      |> String.replace("\r", "&#13;")
-      |> String.replace("\n", "&#10;")
-
-    " \"" <> escaped <> "\""
+    escaped = do_escape_title_iodata(title, byte_size(title), 0, 0, [])
+    [" \"", escaped, "\""]
   end
 
-  defp escape_entity_ampersands(str) do
-    if String.contains?(str, "&"), do: do_escape_entity_ampersands(str, []), else: str
-  end
-
-  defp do_escape_entity_ampersands("", acc), do: acc |> Enum.reverse() |> IO.iodata_to_binary()
-
-  defp do_escape_entity_ampersands(<<"&", _::binary>> = str, acc) do
-    <<"&", rest::binary>> = str
-
-    if Regex.match?(@entity_lookahead_regex, str) do
-      do_escape_entity_ampersands(rest, ["\\&" | acc])
-    else
-      do_escape_entity_ampersands(rest, ["&" | acc])
+  defp do_escape_title_iodata(str, size, start, pos, acc) when pos >= size do
+    case acc do
+      [] -> str
+      _ when pos > start -> Enum.reverse([binary_slice(str, start, pos - start) | acc])
+      _ -> Enum.reverse(acc)
     end
   end
 
-  defp do_escape_entity_ampersands(<<cp::utf8, rest::binary>>, acc) do
-    do_escape_entity_ampersands(rest, [<<cp::utf8>> | acc])
+  defp do_escape_title_iodata(str, size, start, pos, acc) do
+    case :binary.at(str, pos) do
+      ?\\ ->
+        flush_title_escape(str, size, start, pos, "\\\\", acc)
+
+      ?" ->
+        flush_title_escape(str, size, start, pos, "\\\"", acc)
+
+      ?\r ->
+        flush_title_escape(str, size, start, pos, "&#13;", acc)
+
+      ?\n ->
+        flush_title_escape(str, size, start, pos, "&#10;", acc)
+
+      ?& ->
+        if Regex.match?(@entity_lookahead_regex, binary_part(str, pos, size - pos)) do
+          flush_title_escape(str, size, start, pos, "\\&", acc)
+        else
+          do_escape_title_iodata(str, size, start, pos + 1, acc)
+        end
+
+      _ ->
+        do_escape_title_iodata(str, size, start, pos + 1, acc)
+    end
   end
 
-  # ── Contextual Escaping ──────────────────────────────────────────────
+  defp flush_title_escape(str, size, start, pos, escaped, acc) do
+    next_acc =
+      if pos > start do
+        [escaped, binary_slice(str, start, pos - start) | acc]
+      else
+        [escaped | acc]
+      end
+
+    do_escape_title_iodata(str, size, pos + 1, pos + 1, next_acc)
+  end
+
+  defp escape_entity_ampersands_iodata(str) do
+    if String.contains?(str, "&") do
+      do_escape_amp_iodata(str, byte_size(str), 0, 0, [])
+    else
+      str
+    end
+  end
+
+  defp do_escape_amp_iodata(str, size, start, pos, acc) when pos >= size do
+    case acc do
+      [] -> str
+      _ when pos > start -> Enum.reverse([binary_slice(str, start, pos - start) | acc])
+      _ -> Enum.reverse(acc)
+    end
+  end
+
+  defp do_escape_amp_iodata(str, size, start, pos, acc) do
+    case :binary.match(str, "&", scope: {pos, size - pos}) do
+      :nomatch ->
+        do_escape_amp_iodata(str, size, start, size, acc)
+
+      {amp_pos, 1} ->
+        if Regex.match?(@entity_lookahead_regex, binary_part(str, amp_pos, size - amp_pos)) do
+          next_acc =
+            if amp_pos > start do
+              ["\\&", binary_slice(str, start, amp_pos - start) | acc]
+            else
+              ["\\&" | acc]
+            end
+
+          do_escape_amp_iodata(str, size, amp_pos + 1, amp_pos + 1, next_acc)
+        else
+          do_escape_amp_iodata(str, size, start, amp_pos + 1, acc)
+        end
+    end
+  end
+
+  # ── Contextual Escaping (Zero-Copy Run-Slicing Iodata) ──────────────
 
   defp escape_inline_text(""), do: ""
 
-  defp escape_inline_text(str) do
-    do_escape_inline(str, nil, [])
+  defp escape_inline_text(str) when is_binary(str) do
+    do_escape_inline_iodata(str, byte_size(str), 0, 0, [])
   end
 
-  defp do_escape_inline("", _prev, acc), do: acc |> Enum.reverse() |> IO.iodata_to_binary()
-
-  defp do_escape_inline(<<ch, rest::binary>>, _prev, acc)
-       when ch in [?\\, ?`, ?*, ?_, ?[, ?], ?<] do
-    do_escape_inline(rest, ch, [<<?\\, ch>> | acc])
-  end
-
-  defp do_escape_inline(<<"![", rest::binary>>, _prev, acc) do
-    do_escape_inline(rest, ?[, ["\\!\\[" | acc])
-  end
-
-  defp do_escape_inline(<<"~", rest::binary>>, prev, acc) do
-    if prev == ?~ or String.starts_with?(rest, "~") do
-      do_escape_inline(rest, ?~, ["\\~" | acc])
-    else
-      do_escape_inline(rest, ?~, ["~" | acc])
+  defp do_escape_inline_iodata(str, size, start, pos, acc) when pos >= size do
+    case acc do
+      [] -> str
+      _ when pos > start -> Enum.reverse([binary_slice(str, start, pos - start) | acc])
+      _ -> Enum.reverse(acc)
     end
   end
 
-  defp do_escape_inline(<<"&", _::binary>> = str, _prev, acc) do
-    <<"&", rest::binary>> = str
+  defp do_escape_inline_iodata(str, size, start, pos, acc) do
+    case :binary.at(str, pos) do
+      ch when ch in [?\\, ?`, ?*, ?_, ?[, ?], ?<] ->
+        flush_inline_escape(str, size, start, pos, pos + 1, <<?\\, ch>>, acc)
 
-    if Regex.match?(@entity_lookahead_regex, str) do
-      do_escape_inline(rest, ?&, ["\\&" | acc])
-    else
-      do_escape_inline(rest, ?&, ["&" | acc])
+      ?! ->
+        if pos + 1 < size and :binary.at(str, pos + 1) == ?[ do
+          flush_inline_escape(str, size, start, pos, pos + 2, "\\!\\[", acc)
+        else
+          do_escape_inline_iodata(str, size, start, pos + 1, acc)
+        end
+
+      ?~ ->
+        if (pos > 0 and :binary.at(str, pos - 1) == ?~) or
+             (pos + 1 < size and :binary.at(str, pos + 1) == ?~) do
+          flush_inline_escape(str, size, start, pos, pos + 1, "\\~", acc)
+        else
+          do_escape_inline_iodata(str, size, start, pos + 1, acc)
+        end
+
+      ?& ->
+        if Regex.match?(@entity_lookahead_regex, binary_part(str, pos, size - pos)) do
+          flush_inline_escape(str, size, start, pos, pos + 1, "\\&", acc)
+        else
+          do_escape_inline_iodata(str, size, start, pos + 1, acc)
+        end
+
+      _ ->
+        do_escape_inline_iodata(str, size, start, pos + 1, acc)
     end
   end
 
-  defp do_escape_inline(<<cp::utf8, rest::binary>>, _prev, acc) do
-    do_escape_inline(rest, cp, [<<cp::utf8>> | acc])
+  defp flush_inline_escape(str, size, start, pos, next_pos, escaped, acc) do
+    next_acc =
+      if pos > start do
+        [escaped, binary_slice(str, start, pos - start) | acc]
+      else
+        [escaped | acc]
+      end
+
+    do_escape_inline_iodata(str, size, next_pos, next_pos, next_acc)
   end
 
   defp escape_paragraph_line_starts(""), do: ""
@@ -837,4 +921,173 @@ defmodule ProsemirrorEx.Markdown.Serializer do
   defp clamp_heading_level(level) when is_integer(level) and level > 6, do: 6
   defp clamp_heading_level(level) when is_integer(level), do: level
   defp clamp_heading_level(_), do: 1
+
+  # ── Iodata Composition Helpers ───────────────────────────────────────
+
+  defp needs_paragraph_line_escape?(io) do
+    case iodata_first_byte(io) do
+      nil -> false
+      b -> line_start_trigger?(b) or iodata_contains_newline?(io)
+    end
+  end
+
+  defp line_start_trigger?(b) do
+    b in [?\s, ?\t, ?#, ?>, ?-, ?+, ?=] or (b >= ?0 and b <= ?9)
+  end
+
+  defp needs_heading_cleanup?(io) do
+    iodata_last_byte(io) in [?#, ?\s, ?\t] or iodata_contains_newline?(io)
+  end
+
+  defp non_edge_ascii_byte?(b) when is_integer(b), do: b > 0x20 and b < 0x7F
+  defp non_edge_ascii_byte?(_), do: false
+
+  defp unwrap_single_binary(bin) when is_binary(bin), do: {:ok, bin}
+  defp unwrap_single_binary([]), do: {:ok, ""}
+  defp unwrap_single_binary([single]), do: unwrap_single_binary(single)
+  defp unwrap_single_binary([<<>> | rest]), do: unwrap_single_binary(rest)
+  defp unwrap_single_binary([[] | rest]), do: unwrap_single_binary(rest)
+  defp unwrap_single_binary(_), do: :multi
+
+  defp iodata_first_byte(<<>>), do: nil
+  defp iodata_first_byte(<<b, _::binary>>), do: b
+  defp iodata_first_byte(b) when is_integer(b), do: b
+  defp iodata_first_byte([]), do: nil
+  defp iodata_first_byte([h | t]), do: iodata_first_byte(h) || iodata_first_byte(t)
+
+  defp iodata_last_byte(<<>>), do: nil
+
+  defp iodata_last_byte(bin) when is_binary(bin),
+    do: :binary.at(bin, byte_size(bin) - 1)
+
+  defp iodata_last_byte(b) when is_integer(b), do: b
+  defp iodata_last_byte([]), do: nil
+  defp iodata_last_byte([h | t]), do: iodata_last_byte(t) || iodata_last_byte(h)
+
+  defp iodata_contains_newline?(<<>>), do: false
+
+  defp iodata_contains_newline?(bin) when is_binary(bin),
+    do: :binary.match(bin, ["\n", "\r"]) != :nomatch
+
+  defp iodata_contains_newline?(b) when is_integer(b), do: b in [?\n, ?\r]
+  defp iodata_contains_newline?([]), do: false
+
+  defp iodata_contains_newline?([h | t]),
+    do: iodata_contains_newline?(h) or iodata_contains_newline?(t)
+
+  defp prefix_blockquote_iodata(io) do
+    {rev, state} = walk_blockquote_io(io, [], :line_start)
+    rev = if state == :line_start, do: [">" | rev], else: rev
+    Enum.reverse(rev)
+  end
+
+  defp walk_blockquote_io(<<>>, acc, state), do: {acc, state}
+
+  defp walk_blockquote_io(bin, acc, state) when is_binary(bin) do
+    walk_blockquote_bin(bin, 0, byte_size(bin), acc, state)
+  end
+
+  defp walk_blockquote_io(?\n, acc, :line_start), do: {[">\n" | acc], :line_start}
+  defp walk_blockquote_io(?\n, acc, :in_line), do: {["\n" | acc], :line_start}
+
+  defp walk_blockquote_io(b, acc, :line_start) when is_integer(b),
+    do: {[<<b>>, "> " | acc], :in_line}
+
+  defp walk_blockquote_io(b, acc, :in_line) when is_integer(b), do: {[<<b>> | acc], :in_line}
+  defp walk_blockquote_io([], acc, state), do: {acc, state}
+
+  defp walk_blockquote_io([h | t], acc, state) do
+    {acc1, state1} = walk_blockquote_io(h, acc, state)
+    walk_blockquote_io(t, acc1, state1)
+  end
+
+  defp walk_blockquote_bin(_bin, pos, size, acc, state) when pos >= size, do: {acc, state}
+
+  defp walk_blockquote_bin(bin, pos, size, acc, state) do
+    case :binary.match(bin, "\n", scope: {pos, size - pos}) do
+      :nomatch ->
+        chunk = if pos == 0, do: bin, else: binary_slice(bin, pos, size - pos)
+        next_acc = if state == :line_start, do: [chunk, "> " | acc], else: [chunk | acc]
+        {next_acc, :in_line}
+
+      {nl_pos, 1} ->
+        {acc1, state1} =
+          if nl_pos > pos do
+            chunk = binary_slice(bin, pos, nl_pos - pos)
+            next_acc = if state == :line_start, do: [chunk, "> " | acc], else: [chunk | acc]
+            {next_acc, :in_line}
+          else
+            {acc, state}
+          end
+
+        acc2 = if state1 == :line_start, do: [">\n" | acc1], else: ["\n" | acc1]
+        walk_blockquote_bin(bin, nl_pos + 1, size, acc2, :line_start)
+    end
+  end
+
+  defp walk_list_item_io(<<>>, _marker, _indent, acc, state), do: {acc, state}
+
+  defp walk_list_item_io(bin, marker, indent, acc, state) when is_binary(bin) do
+    walk_list_item_bin(bin, 0, byte_size(bin), marker, indent, acc, state)
+  end
+
+  defp walk_list_item_io(?\n, marker, _indent, acc, :first_empty),
+    do: {["\n", marker | acc], :cont_line_start}
+
+  defp walk_list_item_io(?\n, _marker, _indent, acc, _state),
+    do: {["\n" | acc], :cont_line_start}
+
+  defp walk_list_item_io(b, marker, _indent, acc, :first_empty) when is_integer(b),
+    do: {[<<b>>, marker | acc], :in_line}
+
+  defp walk_list_item_io(b, _marker, indent, acc, :cont_line_start) when is_integer(b),
+    do: {[<<b>>, indent | acc], :in_line}
+
+  defp walk_list_item_io(b, _marker, _indent, acc, :in_line) when is_integer(b),
+    do: {[<<b>> | acc], :in_line}
+
+  defp walk_list_item_io([], _marker, _indent, acc, state), do: {acc, state}
+
+  defp walk_list_item_io([h | t], marker, indent, acc, state) do
+    {acc1, state1} = walk_list_item_io(h, marker, indent, acc, state)
+    walk_list_item_io(t, marker, indent, acc1, state1)
+  end
+
+  defp walk_list_item_bin(_bin, pos, size, _marker, _indent, acc, state) when pos >= size,
+    do: {acc, state}
+
+  defp walk_list_item_bin(bin, pos, size, marker, indent, acc, state) do
+    case :binary.match(bin, "\n", scope: {pos, size - pos}) do
+      :nomatch ->
+        chunk = if pos == 0, do: bin, else: binary_slice(bin, pos, size - pos)
+        {prepend_list_chunk(chunk, marker, indent, acc, state), :in_line}
+
+      {nl_pos, 1} ->
+        {acc1, state1} =
+          if nl_pos > pos do
+            chunk = binary_slice(bin, pos, nl_pos - pos)
+            {prepend_list_chunk(chunk, marker, indent, acc, state), :in_line}
+          else
+            {acc, state}
+          end
+
+        acc2 =
+          if state1 == :first_empty do
+            ["\n", marker | acc1]
+          else
+            ["\n" | acc1]
+          end
+
+        walk_list_item_bin(bin, nl_pos + 1, size, marker, indent, acc2, :cont_line_start)
+    end
+  end
+
+  defp prepend_list_chunk(chunk, marker, _indent, acc, :first_empty),
+    do: [chunk, marker | acc]
+
+  defp prepend_list_chunk(chunk, _marker, indent, acc, :cont_line_start),
+    do: [chunk, indent | acc]
+
+  defp prepend_list_chunk(chunk, _marker, _indent, acc, :in_line),
+    do: [chunk | acc]
 end

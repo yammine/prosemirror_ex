@@ -30,6 +30,20 @@ defmodule ProsemirrorEx.HTML do
   alias ProsemirrorEx.HTML.{Parser, Sanitizer, Serializer}
   alias ProsemirrorEx.Model.{Fragment, Node, Schema}
 
+  @serialize_opts [
+    :nodes,
+    :marks,
+    :sanitize_urls,
+    :allowed_schemes,
+    :allow_data_images,
+    :xml_void_tags,
+    :allow_unsafe_tags,
+    :allow_unsafe_attrs,
+    :strip_style_attr
+  ]
+
+  @parse_opts [:top_node, :preserve_whitespace, :rules]
+
   @doc """
   Serializes a `%Node{}` (or `%Fragment{}`) to HTML iodata.
 
@@ -49,6 +63,7 @@ defmodule ProsemirrorEx.HTML do
   def to_iodata(node_or_frag, opts \\ [])
 
   def to_iodata(node_or_frag, opts) when is_list(opts) do
+    Keyword.validate!(opts, @serialize_opts)
     Serializer.to_iodata(node_or_frag, opts)
   end
 
@@ -89,6 +104,7 @@ defmodule ProsemirrorEx.HTML do
   def parse(schema, html, opts \\ [])
 
   def parse(%Schema{} = schema, html, opts) when is_binary(html) and is_list(opts) do
+    Keyword.validate!(opts, @parse_opts)
     Parser.parse(schema, html, opts)
   end
 

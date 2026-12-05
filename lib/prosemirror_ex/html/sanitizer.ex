@@ -200,7 +200,17 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
         end
       end)
     else
-      str
+      copy_if_pinned(str)
+    end
+  end
+
+  defp copy_if_pinned(bin) do
+    ref_size = :binary.referenced_byte_size(bin)
+
+    if ref_size > 64 and ref_size > byte_size(bin) * 2 do
+      :binary.copy(bin)
+    else
+      bin
     end
   end
 

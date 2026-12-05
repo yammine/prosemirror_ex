@@ -43,7 +43,8 @@ defmodule ProsemirrorEx.Schema.List do
     NodeRange,
     NodeType,
     ResolvedPos,
-    Slice
+    Slice,
+    Utf16
   }
 
   alias ProsemirrorEx.Transform.{
@@ -555,19 +556,7 @@ defmodule ProsemirrorEx.Schema.List do
     else
       parent = ResolvedPos.parent(rpos)
       child = Node.child(parent, ResolvedPos.index(rpos))
-      not mid_surrogate_offset?(child.text, offset, 0)
-    end
-  end
-
-  defp mid_surrogate_offset?(<<>>, _target, _u16), do: false
-
-  defp mid_surrogate_offset?(<<c::utf8, rest::binary>>, target, u16) do
-    units = if c > 0xFFFF, do: 2, else: 1
-
-    cond do
-      u16 + units == target -> false
-      u16 + units > target -> true
-      true -> mid_surrogate_offset?(rest, target, u16 + units)
+      not Utf16.splits_surrogate?(child.text, offset)
     end
   end
 

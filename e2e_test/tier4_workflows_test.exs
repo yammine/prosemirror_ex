@@ -979,6 +979,7 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
       Enum.reduce(["read", "y!"], {human_tr.doc, mapped_cursor}, fn chunk,
                                                                     {cur_doc, cur_cursor} ->
         case cursor_insert!(cur_cursor, cur_doc, chunk) do
+          {:ok, %Transform{} = tr, next_c} -> {tr.doc, next_c}
           {%Transform{} = tr, next_c} -> {tr.doc, next_c}
           {next_d, next_c, _steps} -> {next_d, next_c}
           %{doc: next_d, cursor: next_c} -> {next_d, next_c}

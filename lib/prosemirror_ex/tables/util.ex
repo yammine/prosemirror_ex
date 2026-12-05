@@ -4,7 +4,7 @@ defmodule ProsemirrorEx.Tables.Util do
   `ProsemirrorEx.Tables`.
   """
 
-  alias ProsemirrorEx.Model.{ContentMatch, Fragment, Node, NodeType, ResolvedPos, Schema}
+  alias ProsemirrorEx.Model.{ContentMatch, Fragment, Node, NodeType, ResolvedPos, Schema, Utf16}
   alias ProsemirrorEx.Tables.Schema, as: TablesSchema
   alias ProsemirrorEx.Tables.TableMap
   alias ProsemirrorEx.Tables.TableMap.Rect
@@ -350,19 +350,7 @@ defmodule ProsemirrorEx.Tables.Util do
     else
       parent = ResolvedPos.parent(rpos)
       child = Node.child(parent, ResolvedPos.index(rpos))
-      not mid_surrogate_offset?(child.text, offset, 0)
-    end
-  end
-
-  defp mid_surrogate_offset?(<<>>, _target, _u16), do: false
-
-  defp mid_surrogate_offset?(<<c::utf8, rest::binary>>, target, u16) do
-    units = if c > 0xFFFF, do: 2, else: 1
-
-    cond do
-      u16 + units == target -> false
-      u16 + units > target -> true
-      true -> mid_surrogate_offset?(rest, target, u16 + units)
+      not Utf16.splits_surrogate?(child.text, offset)
     end
   end
 end

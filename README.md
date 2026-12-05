@@ -5,7 +5,7 @@
 
 Pure-Elixir port of the [ProseMirror](https://prosemirror.net/) rich-text document model and transform engine, plus a full server-side ecosystem for collaborative editing, HTML/HEEx and Markdown pipelines, tables, search, changesets, AI streaming, schema migrations, and optional Ecto/Phoenix integrations.
 
-`:jason` is the **only required runtime dependency** — `:ecto`, `:phoenix_pubsub`, and `:telemetry` are completely optional.
+**Zero required runtime dependencies on Elixir 1.18+** (using stdlib `JSON`); `:jason` (fallback on Elixir 1.17 or configurable via `:json_library`), `:ecto`, `:phoenix_pubsub`, and `:telemetry` are all completely optional.
 
 ## Features
 

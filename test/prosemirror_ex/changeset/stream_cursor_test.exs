@@ -73,12 +73,12 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
       cursor_inside_bold = StreamCursor.new(doc, 9)
       assert cursor_inside_bold.marks == [strong]
 
-      {tr, _next} = StreamCursor.insert(cursor_inside_bold, doc, "ly")
+      {:ok, tr, _next} = StreamCursor.insert(cursor_inside_bold, doc, "ly")
       assert Node.text_content(tr.doc) == "hello bolyld"
       assert Node.range_has_mark(tr.doc, 7, 13, strong.type)
 
       cursor_override = StreamCursor.new(doc, 9, marks: [em])
-      {tr2, _next2} = StreamCursor.insert(cursor_override, doc, "X")
+      {:ok, tr2, _next2} = StreamCursor.insert(cursor_override, doc, "X")
       assert Node.range_has_mark(tr2.doc, 9, 10, em.type)
       refute Node.range_has_mark(tr2.doc, 9, 10, strong.type)
     end
@@ -91,17 +91,17 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
       c0 = StreamCursor.new(doc0, 7)
 
       # Empty chunk -> 0 steps, unchanged cursor
-      {tr_empty, c1} = StreamCursor.insert(c0, doc0, "")
+      {:ok, tr_empty, c1} = StreamCursor.insert(c0, doc0, "")
       assert Transform.steps(tr_empty) == []
       assert c1 == c0
 
       # Emoji chunk advances UTF-16 pos by 4
-      {tr1, c2} = StreamCursor.insert(c1, tr_empty.doc, "🎉🚀")
+      {:ok, tr1, c2} = StreamCursor.insert(c1, tr_empty.doc, "🎉🚀")
       assert c2.pos == 7 + Utf16.length("🎉🚀")
       assert c2.pos == 11
       assert StreamCursor.range(c2) == {7, 11}
 
-      {tr2, c3} = StreamCursor.insert(c2, tr1.doc, " AI")
+      {:ok, tr2, c3} = StreamCursor.insert(c2, tr1.doc, " AI")
       assert Node.text_content(tr2.doc) == "Start 🎉🚀 AI End"
       assert StreamCursor.range(c3) == {7, 14}
 
@@ -137,7 +137,7 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
       assert StreamCursor.range(c_at_cursor) == {9, 9}
 
       # Non-empty streamed range must not swallow concurrent insert right before anchor
-      {ai_tr0, c_streamed} = StreamCursor.insert(c0, doc0, "AI")
+      {:ok, ai_tr0, c_streamed} = StreamCursor.insert(c0, doc0, "AI")
       assert StreamCursor.range(c_streamed) == {7, 9}
 
       human_before_anchor =
@@ -145,7 +145,7 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
 
       c_mapped_streamed = StreamCursor.map(c_streamed, human_before_anchor)
       assert StreamCursor.range(c_mapped_streamed) == {13, 15}
-      {cancel_tr, _} = StreamCursor.cancel(c_mapped_streamed, human_before_anchor.doc)
+      {:ok, cancel_tr, _} = StreamCursor.cancel(c_mapped_streamed, human_before_anchor.doc)
       assert Node.text_content(cancel_tr.doc) == "Hello HUMAN  world"
 
       # Edit after cursor leaves pos unchanged (end of ">> Hello  world" is pos 16)
@@ -153,7 +153,7 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
       c_final = StreamCursor.map(c_after_tr, tr_after.mapping)
       assert c_final.pos == 10
 
-      {ai_tr, _} = StreamCursor.insert(c_final, tr_after.doc, "AI")
+      {:ok, ai_tr, _} = StreamCursor.insert(c_final, tr_after.doc, "AI")
       assert Node.text_content(ai_tr.doc) == ">> Hello AI world!!"
     end
 
@@ -183,12 +183,12 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
       doc0 = doc_with(s, ["Prompt: "])
       c0 = StreamCursor.new(doc0, 9)
 
-      {tr1, c1} = StreamCursor.insert(c0, doc0, "draft ")
-      {tr2, c2} = StreamCursor.insert(c1, tr1.doc, "output")
+      {:ok, tr1, c1} = StreamCursor.insert(c0, doc0, "draft ")
+      {:ok, tr2, c2} = StreamCursor.insert(c1, tr1.doc, "output")
       assert StreamCursor.range(c2) == {9, 21}
 
       # Replace entire streamed range
-      {tr_rep, c3} = StreamCursor.replace(c2, tr2.doc, "final answer")
+      {:ok, tr_rep, c3} = StreamCursor.replace(c2, tr2.doc, "final answer")
       assert Node.text_content(tr_rep.doc) == "Prompt: final answer"
       assert StreamCursor.range(c3) == {9, 21}
 
@@ -198,7 +198,7 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
       assert {:error, :cursor_finalized} = StreamCursor.insert(c_fin, tr_rep.doc, "!")
 
       # Cancel deletes streamed span cleanly
-      {tr_cancel, c_can} = StreamCursor.cancel(c3, tr_rep.doc)
+      {:ok, tr_cancel, c_can} = StreamCursor.cancel(c3, tr_rep.doc)
       assert Node.eq(tr_cancel.doc, doc0)
       assert c_can.status == :cancelled
       assert {:error, :cursor_cancelled} = StreamCursor.insert(c_can, tr_cancel.doc, "x")
@@ -208,7 +208,7 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
       s = schema()
       doc0 = doc_with(s, ["Prompt: "])
       c0 = StreamCursor.new(doc0, 9)
-      {tr1, c1} = StreamCursor.insert(c0, doc0, "abc")
+      {:ok, tr1, c1} = StreamCursor.insert(c0, doc0, "abc")
 
       # Finalized cursor rejects replace and cancel
       c_fin = StreamCursor.finalize(c1)
@@ -216,7 +216,7 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
       assert {:error, :cursor_finalized} = StreamCursor.cancel(c_fin, tr1.doc)
 
       # Cancelled cursor rejects replace and cancel, and finalize/1 preserves :cancelled
-      {tr_can, c_can} = StreamCursor.cancel(c1, tr1.doc)
+      {:ok, tr_can, c_can} = StreamCursor.cancel(c1, tr1.doc)
       assert {:error, :cursor_cancelled} = StreamCursor.replace(c_can, tr_can.doc, "xyz")
       assert {:error, :cursor_cancelled} = StreamCursor.cancel(c_can, tr_can.doc)
       assert StreamCursor.finalize(c_can).status == :cancelled
@@ -231,6 +231,11 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
       # insert/3 returns {:error, :invalid_position} when mapped onto depth-0 / non-inline pos
       bad_cursor = %{c1 | pos: 0}
       assert {:error, :invalid_position} = StreamCursor.insert(bad_cursor, tr1.doc, "x")
+
+      # new/3 fails fast on unknown keyword options
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        StreamCursor.new(doc0, 9, mark: [])
+      end
     end
   end
 
@@ -363,7 +368,7 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
             case event do
               {:ai, chunk} ->
                 case StreamCursor.insert(cur_cursor, cur_doc, chunk) do
-                  {%Transform{} = tr, next_c} ->
+                  {:ok, %Transform{} = tr, next_c} ->
                     assert Node.check(tr.doc) == :ok
                     {tr.doc, next_c}
 
@@ -462,7 +467,7 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
 
   defp send_ai_chunk(server, schema, doc, version, cursor, chunk) do
     case StreamCursor.insert(cursor, doc, chunk) do
-      {%Transform{} = tr, next_cursor} ->
+      {:ok, %Transform{} = tr, next_cursor} ->
         steps_json = Enum.map(Transform.steps(tr), &Step.to_json/1)
 
         case Server.receive_steps(server, "ai", version, steps_json) do

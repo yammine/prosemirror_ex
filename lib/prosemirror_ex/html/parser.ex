@@ -674,7 +674,7 @@ defmodule ProsemirrorEx.HTML.Parser do
 
   defp handle_open_tag(html, lt_pos, size, stack) do
     {raw_name, name_end} = read_tag_name(html, lt_pos + 1, size)
-    tag = String.downcase(raw_name)
+    tag = raw_name |> String.downcase() |> copy_if_pinned()
     {attrs, self_closing?, tag_end} = parse_tag_attributes(html, name_end, size)
     stack = if tag == "body", do: close_element_in_stack(stack, "head"), else: stack
     in_dangerous? = hd(stack).dangerous
@@ -819,7 +819,7 @@ defmodule ProsemirrorEx.HTML.Parser do
     if name_end == pos do
       do_parse_attrs(html, pos + 1, size, attrs)
     else
-      attr_name = binary_slice(html, pos, name_end - pos) |> String.downcase()
+      attr_name = binary_slice(html, pos, name_end - pos) |> String.downcase() |> copy_if_pinned()
       after_name = skip_ws(html, name_end, size)
 
       {raw_val, next_pos} =
@@ -834,7 +834,7 @@ defmodule ProsemirrorEx.HTML.Parser do
         if Map.has_key?(attrs, attr_name) or Sanitizer.dangerous_attr?(attr_name) do
           attrs
         else
-          Map.put(attrs, attr_name, Sanitizer.decode_entities(raw_val))
+          Map.put(attrs, attr_name, raw_val |> Sanitizer.decode_entities() |> copy_if_pinned())
         end
 
       do_parse_attrs(html, next_pos, size, next_attrs)
@@ -914,14 +914,25 @@ defmodule ProsemirrorEx.HTML.Parser do
   end
 
   defp push_text_token(stack, ""), do: stack
+  defp push_text_token([%{dangerous: true} | _] = stack, _raw_text), do: stack
 
   defp push_text_token(stack, raw_text) do
-    decoded = Sanitizer.decode_entities(raw_text)
+    decoded = raw_text |> Sanitizer.decode_entities() |> copy_if_pinned()
 
     if decoded == "" do
       stack
     else
       append_child_to_top(stack, {:text, decoded})
+    end
+  end
+
+  defp copy_if_pinned(bin) do
+    ref_size = :binary.referenced_byte_size(bin)
+
+    if ref_size > 64 and ref_size > byte_size(bin) * 2 do
+      :binary.copy(bin)
+    else
+      bin
     end
   end
 

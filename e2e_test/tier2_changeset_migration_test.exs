@@ -118,6 +118,9 @@ defmodule ProsemirrorEx.E2E.Tier2ChangesetMigrationTest do
     E2EHelper.call_or_fail!(mod, :map, [cursor, mapping])
   end
 
+  defp extract_cursor_doc_and_next({:ok, %Transform{} = tr, next_cursor}),
+    do: {tr.doc, next_cursor}
+
   defp extract_cursor_doc_and_next({%Transform{} = tr, next_cursor}), do: {tr.doc, next_cursor}
   defp extract_cursor_doc_and_next({%Node{} = doc, next_cursor, _steps}), do: {doc, next_cursor}
   defp extract_cursor_doc_and_next(%{doc: doc, cursor: next_cursor}), do: {doc, next_cursor}

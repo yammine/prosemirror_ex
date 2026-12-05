@@ -1413,6 +1413,9 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
 
     {ai_doc, _next_cursor, ai_steps} =
       case cursor_insert!(mapped_cursor, srv_doc, "AI") do
+        {:ok, %Transform{} = tr, next_c} ->
+          {tr.doc, next_c, Transform.steps(tr)}
+
         {%Transform{} = tr, next_c} ->
           {tr.doc, next_c, Transform.steps(tr)}
 

@@ -1446,4 +1446,48 @@ defmodule ProsemirrorEx.MarkdownTest do
       end
     end
   end
+
+  describe "refc binary leak prevention, iodata composition, and option validation" do
+    test "Markdown.parse/3 does not retain large input refc binaries in extracted text nodes" do
+      schema = list_schema()
+      large_md = String.duplicate("x", 100_000) <> "\n\ntiny"
+      assert :binary.referenced_byte_size(large_md) >= 100_000
+
+      assert {:ok, doc} = Markdown.parse(schema, large_md)
+      tiny_para = Node.child(doc, 1)
+      tiny_text = Node.child(tiny_para, 0).text
+      assert tiny_text == "tiny"
+      assert :binary.referenced_byte_size(tiny_text) <= 64
+    end
+
+    test "to_iodata/3 composes nested iodata without flattening blockquotes, lists, or clean runs" do
+      schema = list_schema()
+
+      md =
+        "# Heading\n\n> Quoted *bold* line\n>\n> - Item 1\n> - Item 2\n\nPlain text with *stars* and ~~strike~~"
+
+      doc = Markdown.parse!(schema, md)
+
+      iodata = Markdown.to_iodata(doc, schema)
+      assert is_list(iodata)
+      assert IO.iodata_to_binary(iodata) == Markdown.to_markdown(doc, schema)
+    end
+
+    test "fails fast with ArgumentError on unknown keyword options" do
+      schema = list_schema()
+      doc = Markdown.parse!(schema, "# Hello")
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Markdown.parse(schema, "# Hello", sanitise_urls: false)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Markdown.to_markdown(doc, schema, tight_list: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Markdown.to_iodata(doc, unknown_opt: 1)
+      end
+    end
+  end
 end

@@ -42,6 +42,7 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
       markdown
       |> normalize_input()
       |> String.split("\n")
+      |> Enum.map(&copy_if_pinned/1)
 
     initial_stack = [%{kind: :document, children_rev: []}]
 
@@ -495,13 +496,13 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
   end
 
   defp finalize_frame(%{kind: :paragraph, lines_rev: lines_rev}, parent) do
-    raw = lines_rev |> Enum.reverse() |> Enum.join("\n")
+    raw = lines_rev |> Enum.reverse() |> Enum.join("\n") |> copy_if_pinned()
     add_child_node(parent, %{kind: :paragraph, raw: raw})
   end
 
   defp finalize_frame(%{kind: :code_block, mode: :fenced} = cb, parent) do
-    text = cb.lines_rev |> Enum.reverse() |> Enum.join("\n")
-    add_child_node(parent, %{kind: :code_block, info: cb.info, text: text})
+    text = cb.lines_rev |> Enum.reverse() |> Enum.join("\n") |> copy_if_pinned()
+    add_child_node(parent, %{kind: :code_block, info: copy_if_pinned(cb.info), text: text})
   end
 
   defp finalize_frame(%{kind: :code_block, mode: :indented} = cb, parent) do
@@ -516,7 +517,7 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
       |> Enum.reverse()
       |> trim_blank_edges()
 
-    text = Enum.join(lines, "\n")
+    text = lines |> Enum.join("\n") |> copy_if_pinned()
     parent = add_child_node(parent, %{kind: :code_block, info: "", text: text})
 
     case parent do
@@ -598,6 +599,7 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
         |> trim_leading_spaces_and_tabs()
         |> strip_atx_closing_hashes()
         |> trim_trailing_spaces_and_tabs()
+        |> copy_if_pinned()
 
       {:ok, hashes, raw}
     else
@@ -649,10 +651,20 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
 
     case String.split(trimmed, ~r/[ \t]+/, parts: 2) do
       [first | _] when first != "" ->
-        InlineParser.unescape_and_decode(first)
+        first |> InlineParser.unescape_and_decode() |> copy_if_pinned()
 
       _ ->
         ""
+    end
+  end
+
+  defp copy_if_pinned(bin) do
+    ref_size = :binary.referenced_byte_size(bin)
+
+    if ref_size > 64 and ref_size > byte_size(bin) * 2 do
+      :binary.copy(bin)
+    else
+      bin
     end
   end
 

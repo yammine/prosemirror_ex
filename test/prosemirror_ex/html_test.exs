@@ -830,4 +830,48 @@ defmodule ProsemirrorEx.HTMLTest do
       assert HTML.to_html(hr_doc) == "<hr><p>hello</p>"
     end
   end
+
+  describe "refc binary leak prevention and option validation" do
+    test "HTML.parse/3 does not retain large input refc binaries in extracted text or attrs" do
+      schema = Basic.schema()
+      huge_script = "<script>" <> String.duplicate("x", 100_000) <> "</script>"
+      large_html = huge_script <> ~s(<p><a href="https://example.com/ok">tiny</a></p>)
+      assert :binary.referenced_byte_size(large_html) >= 100_000
+
+      assert {:ok, doc} = HTML.parse(schema, large_html)
+      text_node = doc |> Node.child(0) |> Node.child(0)
+      assert text_node.text == "tiny"
+      assert :binary.referenced_byte_size(text_node.text) <= 64
+
+      [link_mark] = text_node.marks
+      href = link_mark.attrs["href"]
+      assert href == "https://example.com/ok"
+      assert :binary.referenced_byte_size(href) <= 64
+    end
+
+    test "fails fast with ArgumentError on unknown keyword options" do
+      schema = Basic.schema()
+      doc = HTML.parse!(schema, "<p>hello</p>")
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        HTML.to_html(doc, sanitise_urls: false)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        HTML.to_iodata(doc, unknown_opt: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        HTML.to_heex(doc, bad_flag: 1)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        HTML.parse(schema, "<p>hi</p>", preserve_ws: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        HTML.parse!(schema, "<p>hi</p>", unknown_parse_opt: true)
+      end
+    end
+  end
 end

@@ -31,6 +31,7 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
   """
   @spec new(Node.t(), non_neg_integer(), keyword()) :: t()
   def new(%Node{} = doc, pos, opts \\ []) when is_integer(pos) and is_list(opts) do
+    Keyword.validate!(opts, [:marks, :assoc, :anchor])
     doc_size = (doc.content || Fragment.empty()).size
 
     if pos < 0 or pos > doc_size do
@@ -79,11 +80,11 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
   @doc """
   Insert a UTF-8 `chunk` at the cursor's current position in `doc`.
 
-  Returns `{%Transform{} = tr, next_cursor}` on success (a zero-step `Transform`
-  when `chunk == ""`), or `{:error, reason}` when the cursor is deleted,
-  finalized, cancelled, or the input/position is invalid.
+  Returns `{:ok, %Transform{} = tr, next_cursor}` on success (a zero-step
+  `Transform` when `chunk == ""`), or `{:error, reason}` when the cursor is
+  deleted, finalized, cancelled, or the input/position is invalid.
   """
-  @spec insert(t(), Node.t(), String.t()) :: {Transform.t(), t()} | {:error, term()}
+  @spec insert(t(), Node.t(), String.t()) :: {:ok, Transform.t(), t()} | {:error, term()}
   def insert(%__MODULE__{deleted: true}, _doc, _chunk), do: {:error, :cursor_deleted}
   def insert(%__MODULE__{status: :deleted}, _doc, _chunk), do: {:error, :cursor_deleted}
   def insert(%__MODULE__{status: :finalized}, _doc, _chunk), do: {:error, :cursor_finalized}
@@ -97,7 +98,7 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
         {:error, :invalid_utf8}
 
       chunk == "" ->
-        {Transform.new(doc), cursor}
+        {:ok, Transform.new(doc), cursor}
 
       true ->
         apply_chunk_insert(cursor, doc, chunk)
@@ -128,7 +129,7 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
         case apply_step(doc, step) do
           {:ok, tr} ->
             chunk_len = Utf16.length(chunk)
-            {tr, %{cursor | pos: cursor.pos + chunk_len}}
+            {:ok, tr, %{cursor | pos: cursor.pos + chunk_len}}
 
           {:error, reason} ->
             {:error, reason}
@@ -182,10 +183,10 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
   Replace the entire streamed range (`anchor..pos`) in `doc` with `content`
   (a string, `%Node{}`, list of nodes, `%Fragment{}`, or `%Slice{}`).
 
-  Returns `{%Transform{} = tr, next_cursor}` or `{:error, reason}`.
+  Returns `{:ok, %Transform{} = tr, next_cursor}` or `{:error, reason}`.
   """
   @spec replace(t(), Node.t(), String.t() | Node.t() | [Node.t()] | Fragment.t() | Slice.t()) ::
-          {Transform.t(), t()} | {:error, term()}
+          {:ok, Transform.t(), t()} | {:error, term()}
   def replace(%__MODULE__{deleted: true}, _doc, _content), do: {:error, :cursor_deleted}
   def replace(%__MODULE__{status: :deleted}, _doc, _content), do: {:error, :cursor_deleted}
   def replace(%__MODULE__{status: :finalized}, _doc, _content), do: {:error, :cursor_finalized}
@@ -219,7 +220,7 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
         case apply_step(doc, step) do
           {:ok, tr} ->
             new_pos = from + Slice.size(slice)
-            {tr, %{cursor | anchor: from, pos: new_pos}}
+            {:ok, tr, %{cursor | anchor: from, pos: new_pos}}
 
           {:error, reason} ->
             {:error, reason}
@@ -253,9 +254,9 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
   @doc """
   Cancel the stream and delete any content streamed between `anchor` and `pos`.
 
-  Returns `{%Transform{} = tr, cancelled_cursor}` or `{:error, reason}`.
+  Returns `{:ok, %Transform{} = tr, cancelled_cursor}` or `{:error, reason}`.
   """
-  @spec cancel(t(), Node.t()) :: {Transform.t(), t()} | {:error, term()}
+  @spec cancel(t(), Node.t()) :: {:ok, Transform.t(), t()} | {:error, term()}
   def cancel(%__MODULE__{deleted: true}, _doc), do: {:error, :cursor_deleted}
   def cancel(%__MODULE__{status: :deleted}, _doc), do: {:error, :cursor_deleted}
   def cancel(%__MODULE__{status: :finalized}, _doc), do: {:error, :cursor_finalized}
@@ -273,14 +274,14 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
         {:error, :invalid_position}
 
       from == to ->
-        {Transform.new(doc), %{cursor | pos: from, anchor: from, status: :cancelled}}
+        {:ok, Transform.new(doc), %{cursor | pos: from, anchor: from, status: :cancelled}}
 
       true ->
         step = ReplaceStep.new(from, to, Slice.empty())
 
         case apply_step(doc, step) do
           {:ok, tr} ->
-            {tr, %{cursor | pos: from, anchor: from, status: :cancelled}}
+            {:ok, tr, %{cursor | pos: from, anchor: from, status: :cancelled}}
 
           {:error, reason} ->
             {:error, reason}
@@ -336,22 +337,9 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
       parent = ResolvedPos.parent(rpos)
       idx = ResolvedPos.index(rpos, rpos.depth)
       child = Node.child(parent, idx)
-      splits_surrogate?(child.text, d_off, 0)
+      Utf16.splits_surrogate?(child.text, d_off)
     else
       false
     end
-  end
-
-  defp splits_surrogate?(_bin, target, acc) when acc == target, do: false
-  defp splits_surrogate?(_bin, target, acc) when acc > target, do: true
-  defp splits_surrogate?(<<>>, _target, _acc), do: false
-
-  defp splits_surrogate?(<<c::utf8, rest::binary>>, target, acc) do
-    units = if c > 0xFFFF, do: 2, else: 1
-    splits_surrogate?(rest, target, acc + units)
-  end
-
-  defp splits_surrogate?(<<_byte, rest::binary>>, target, acc) do
-    splits_surrogate?(rest, target, acc + 1)
   end
 end
