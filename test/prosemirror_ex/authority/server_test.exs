@@ -1279,15 +1279,19 @@ defmodule ProsemirrorEx.Authority.ServerTest do
       schema = make_schema()
       {doc_node, _} = doc([p(["ok"])])
 
-      # Option validation for :max_idempotency_keys
-      Process.flag(:trap_exit, true)
-
+      # Option validation for :max_idempotency_keys (no exit signal on OTP 25+)
       for bad <- [0, -5, "10", 2.5] do
         assert {:error, {:invalid_option, :max_idempotency_keys}} =
                  Server.start_link(schema: schema, doc: doc_node, max_idempotency_keys: bad)
+
+        assert {:error, {:invalid_option, :max_idempotency_keys}} =
+                 Server.start(schema: schema, doc: doc_node, max_idempotency_keys: bad)
       end
 
-      Process.flag(:trap_exit, false)
+      # Unlinked start/1 works cleanly without trapping exits
+      assert {:ok, unlinked} = Server.start(schema: schema, doc: doc_node)
+      assert Server.get_version(unlinked) == 0
+      assert :ok = GenServer.stop(unlinked)
 
       server =
         start_server(

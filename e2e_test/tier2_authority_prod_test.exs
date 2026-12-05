@@ -75,8 +75,6 @@ defmodule ProsemirrorEx.E2E.Tier2AuthorityProdTest do
     # Missing :pubsub or :topic for PhoenixPubSub broadcaster fails explicitly
     Process.flag(:trap_exit, true)
 
-    on_exit(fn -> Process.flag(:trap_exit, false) end)
-
     start_res =
       try do
         Server.start_link(schema: schema, doc: doc, broadcaster: {pubsub_broadcaster, []})
@@ -214,7 +212,6 @@ defmodule ProsemirrorEx.E2E.Tier2AuthorityProdTest do
 
     # Server.start_link surfaces hydration validation error cleanly
     Process.flag(:trap_exit, true)
-    on_exit(fn -> Process.flag(:trap_exit, false) end)
 
     res =
       try do

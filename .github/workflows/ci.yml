@@ -178,3 +178,91 @@ jobs:
         env:
           PROSEMIRROR_CONFORMANCE: "1"
         run: mix test --only conformance
+
+  verify:
+    name: E2E, Docs, Benchmarks & Examples
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.19.5"
+          otp-version: "28.4.1"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: test/conformance/package-lock.json
+
+      - name: Cache deps
+        uses: actions/cache@v4
+        with:
+          path: deps
+          key: deps-${{ runner.os }}-1.19.5-28.4.1-${{ hashFiles('mix.lock') }}
+          restore-keys: |
+            deps-${{ runner.os }}-1.19.5-28.4.1-
+
+      - name: Cache _build
+        uses: actions/cache@v4
+        with:
+          path: _build
+          key: build-verify-${{ runner.os }}-1.19.5-28.4.1-${{ hashFiles('mix.lock', 'mix.exs') }}-${{ hashFiles('lib/**/*.ex', 'test/support/**/*.ex') }}
+          restore-keys: |
+            build-verify-${{ runner.os }}-1.19.5-28.4.1-${{ hashFiles('mix.lock', 'mix.exs') }}-
+            build-verify-${{ runner.os }}-1.19.5-28.4.1-
+
+      - name: Cache collab_demo deps
+        uses: actions/cache@v4
+        with:
+          path: examples/collab_demo/deps
+          key: collab-deps-${{ runner.os }}-1.19.5-28.4.1-${{ hashFiles('examples/collab_demo/mix.lock') }}
+          restore-keys: |
+            collab-deps-${{ runner.os }}-1.19.5-28.4.1-
+
+      - name: Cache collab_demo _build
+        uses: actions/cache@v4
+        with:
+          path: examples/collab_demo/_build
+          key: collab-build-${{ runner.os }}-1.19.5-28.4.1-${{ hashFiles('examples/collab_demo/mix.lock', 'examples/collab_demo/mix.exs', 'lib/**/*.ex') }}
+          restore-keys: |
+            collab-build-${{ runner.os }}-1.19.5-28.4.1-
+
+      - name: Install Elixir dependencies
+        run: mix deps.get
+
+      - name: Install Node.js conformance dependencies
+        run: npm --prefix test/conformance ci
+
+      - name: Build docs (warnings as errors)
+        env:
+          MIX_ENV: dev
+        run: |
+          mix compile --warnings-as-errors
+          mix docs --warnings-as-errors
+
+      - name: Compile (test)
+        env:
+          MIX_ENV: test
+        run: mix compile --warnings-as-errors
+
+      - name: Run E2E suite (includes :jason-only compilation & runtime checks)
+        run: mix test --exclude conformance e2e_test/
+
+      - name: Benchmark smoke check
+        env:
+          BENCH_WARMUP: "0.01"
+          BENCH_TIME: "0.01"
+        run: mix run bench/prosemirror_bench.exs
+
+      - name: Verify examples/collab_demo
+        working-directory: examples/collab_demo
+        env:
+          MIX_ENV: test
+        run: |
+          mix deps.get
+          mix format --check-formatted
+          mix compile --warnings-as-errors
+          mix test
