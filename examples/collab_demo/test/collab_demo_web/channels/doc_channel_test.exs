@@ -267,6 +267,118 @@ defmodule CollabDemoWeb.DocChannelTest do
       assert_push "steps", %{"version" => 2, "steps" => [^s2_json], "clientIDs" => ["c2"]}
     end
 
+    test "fetches missing steps via DocServer.steps_since/2 when a PubSub version gap is detected" do
+      %{server: server, topic: topic} = setup_isolated_collab()
+      schema = DocServer.build_schema()
+      doc0 = DocServer.initial_doc(schema)
+
+      # Client 1 joins subscribed to live PubSub topic
+      {:ok, %{"version" => 0}, _live_socket} = join_client(server, topic)
+
+      # Client 2 joins at version 0 on a separate topic so we can simulate dropped broadcasts
+      id = System.unique_integer([:positive])
+      {:ok, gap_socket} = connect(UserSocket, %{})
+
+      gap_socket =
+        Phoenix.Socket.assign(gap_socket,
+          doc_server: server,
+          topic: "unused:topic:#{id}"
+        )
+
+      {:ok, %{"version" => 0}, gap_socket} =
+        subscribe_and_join(gap_socket, DocChannel, "doc:main")
+
+      # Advance `server` by 3 steps (live_socket gets them; gap_socket misses v1 & v2)
+      {_s1, s1_json, doc1} = insert_text_step(schema, doc0, 27, "A")
+      {_s2, s2_json, doc2} = insert_text_step(schema, doc1, 28, "B")
+      {_s3, s3_json, _doc3} = insert_text_step(schema, doc2, 29, "C")
+
+      assert {:ok, 1} = DocServer.receive_steps(server, "c1", 0, [s1_json])
+      assert {:ok, 2} = DocServer.receive_steps(server, "c2", 1, [s2_json])
+      assert {:ok, 3} = DocServer.receive_steps(server, "c3", 2, [s3_json])
+
+      # Drain live_socket pushes so test mailbox is clean
+      assert_push "steps", %{"version" => 1}
+      assert_push "steps", %{"version" => 2}
+      assert_push "steps", %{"version" => 3}
+
+      # Deliver ONLY version 3 broadcast to `gap_socket` (which is still at version 0!)
+      send(
+        gap_socket.channel_pid,
+        {:authority_update, %{version: 3, steps: [s3_json], client_ids: ["c3"]}}
+      )
+
+      # Channel detects gap (3 > 0 + 1) and fetches all 3 contiguous steps via steps_since(0)
+      assert_push "steps", %{
+        "version" => 3,
+        "steps" => [^s1_json, ^s2_json, ^s3_json],
+        "clientIDs" => ["c1", "c2", "c3"]
+      }
+
+      # Subsequent duplicate broadcast for version 3 is ignored
+      send(
+        gap_socket.channel_pid,
+        {:authority_update, %{version: 3, steps: [s3_json], client_ids: ["c3"]}}
+      )
+
+      refute_push "steps", _
+    end
+
+    test "handles partial overlap and trimmed history gap cleanly" do
+      id = System.unique_integer([:positive])
+      %{server: server} = setup_isolated_collab(max_history: 1)
+      schema = DocServer.build_schema()
+      doc0 = DocServer.initial_doc(schema)
+      {_s1, s1_json, doc1} = insert_text_step(schema, doc0, 27, "1")
+      {_s2, s2_json, _doc2} = insert_text_step(schema, doc1, 28, "2")
+
+      # Join on an unsubscribed topic so broadcasts are controlled manually
+      {:ok, socket} = connect(UserSocket, %{})
+
+      socket =
+        Phoenix.Socket.assign(socket,
+          doc_server: server,
+          topic: "manual:topic:#{id}"
+        )
+
+      {:ok, %{"version" => 0}, socket} = subscribe_and_join(socket, DocChannel, "doc:main")
+
+      # Advance to version 1 normally
+      send(
+        socket.channel_pid,
+        {:authority_update, %{version: 1, steps: [s1_json], client_ids: ["c1"]}}
+      )
+
+      assert_push "steps", %{"version" => 1, "steps" => [^s1_json], "clientIDs" => ["c1"]}
+
+      # Partial overlap: broadcast contains [s1, s2] ending at version 2 while last_version is 1
+      send(
+        socket.channel_pid,
+        {:authority_update, %{version: 2, steps: [s1_json, s2_json], client_ids: ["c1", "c2"]}}
+      )
+
+      assert_push "steps", %{"version" => 2, "steps" => [^s2_json], "clientIDs" => ["c2"]}
+
+      # Trimmed history gap: advance server to version 4 (max_history: 1 trims version 2)
+      assert {:ok, 1} = DocServer.receive_steps(server, "c1", 0, [s1_json])
+      assert {:ok, 2} = DocServer.receive_steps(server, "c2", 1, [s2_json])
+      {cur_doc_json, 2} = DocServer.get_doc(server)
+      cur_doc = Node.from_json(schema, cur_doc_json)
+      {_s3, s3_json, doc3} = insert_text_step(schema, cur_doc, 29, "3")
+      {_s4, s4_json, _doc4} = insert_text_step(schema, doc3, 30, "4")
+      assert {:ok, 3} = DocServer.receive_steps(server, "c3", 2, [s3_json])
+      assert {:ok, 4} = DocServer.receive_steps(server, "c4", 3, [s4_json])
+
+      # Deliver only v4 broadcast to channel still at v2 -> steps_since(2) is :history_unavailable -> doc_reset
+      send(
+        socket.channel_pid,
+        {:authority_update, %{version: 4, steps: [s4_json], client_ids: ["c4"]}}
+      )
+
+      {expected_doc, 4} = DocServer.get_doc(server)
+      assert_push "doc_reset", %{"doc" => ^expected_doc, "version" => 4}
+    end
+
     test "ignores unexpected stray info messages without crashing the channel" do
       %{server: server, topic: topic} = setup_isolated_collab()
       {:ok, %{"version" => 0}, socket} = join_client(server, topic)

@@ -84,6 +84,22 @@ defmodule ProsemirrorEx.Authority.BroadcasterTest do
       assert {:error, :invalid_broadcaster_opts} = PhoenixPubSub.init(:invalid)
     end
 
+    test "caches resolved PubSub module in init/1 state without hitting :code_server on broadcast" do
+      uniq = System.unique_integer([:positive])
+      pubsub = Module.concat([__MODULE__, "CachedPubSub#{uniq}"])
+      topic = "doc:cached:#{uniq}"
+
+      start_supervised!({Phoenix.PubSub, name: pubsub})
+      assert :ok = Phoenix.PubSub.subscribe(pubsub, topic)
+
+      assert {:ok, state} = PhoenixPubSub.init(pubsub: pubsub, topic: topic)
+      assert state.pubsub_mod == Phoenix.PubSub
+
+      payload = %{version: 1, steps: [%{"stepType" => "replace"}], client_ids: ["c1"]}
+      assert :ok = PhoenixPubSub.broadcast(state, payload)
+      assert_receive {:authority_update, ^payload}
+    end
+
     test "broadcasts via Phoenix.PubSub when configured with Authority.Server" do
       uniq = System.unique_integer([:positive])
       pubsub = Module.concat([__MODULE__, "PubSub#{uniq}"])

@@ -67,7 +67,7 @@ defmodule ProsemirrorEx.TelemetryTest do
                       %{tag: "ok"}}
     end
 
-    test "span/3 emits :start and :stop with merged metadata" do
+    test "span/3 emits :start and :stop with merged metadata and matching :telemetry_span_context" do
       result =
         Telemetry.span([:prosemirror_ex, :test, :span], %{op: :work}, fn ->
           {:done, %{status: :ok}}
@@ -76,26 +76,69 @@ defmodule ProsemirrorEx.TelemetryTest do
       assert result == :done
 
       assert_receive {:telemetry_event, [:prosemirror_ex, :test, :span, :start],
-                      %{monotonic_time: _}, %{op: :work}}
+                      %{monotonic_time: _}, %{op: :work, telemetry_span_context: ctx}}
+
+      assert is_reference(ctx)
 
       assert_receive {:telemetry_event, [:prosemirror_ex, :test, :span, :stop],
-                      %{duration: dur, monotonic_time: _}, %{op: :work, status: :ok}}
+                      %{duration: dur, monotonic_time: _},
+                      %{op: :work, status: :ok, telemetry_span_context: ^ctx}}
 
       assert is_integer(dur) and dur >= 0
     end
 
-    test "span/3 emits :exception and reraises on error" do
+    test "span/3 emits :exception with matching :telemetry_span_context and reraises on error" do
       assert_raise RuntimeError, "boom", fn ->
         Telemetry.span([:prosemirror_ex, :test, :span], %{op: :fail}, fn ->
           raise "boom"
         end)
       end
 
-      assert_receive {:telemetry_event, [:prosemirror_ex, :test, :span, :start], _, %{op: :fail}}
+      assert_receive {:telemetry_event, [:prosemirror_ex, :test, :span, :start], _,
+                      %{op: :fail, telemetry_span_context: ctx}}
+
+      assert is_reference(ctx)
 
       assert_receive {:telemetry_event, [:prosemirror_ex, :test, :span, :exception],
                       %{duration: _},
-                      %{op: :fail, kind: :error, reason: %RuntimeError{message: "boom"}}}
+                      %{
+                        op: :fail,
+                        kind: :error,
+                        reason: %RuntimeError{message: "boom"},
+                        telemetry_span_context: ^ctx
+                      }}
+    end
+
+    test "enabled?/0 short-circuits without hitting :code_server when :telemetry is stopped" do
+      assert Telemetry.enabled?() == true
+
+      # Stop :telemetry temporarily to verify enabled?/0 checks telemetry_started?() first
+      # without making any calls to :code_server
+      Application.stop(:telemetry)
+
+      on_exit(fn ->
+        Application.ensure_all_started(:telemetry)
+      end)
+
+      code_server_pid = Process.whereis(:code_server)
+      {:message_queue_len, _} = Process.info(code_server_pid, :message_queue_len)
+
+      :erlang.trace(self(), true, [:send])
+
+      try do
+        assert Telemetry.enabled?() == false
+        assert :ok = Telemetry.execute([:prosemirror_ex, :test, :point], %{count: 1}, %{})
+        assert :ok = Telemetry.span([:prosemirror_ex, :test, :span], %{}, fn -> {:ok, %{}} end)
+      after
+        :erlang.trace(self(), false, [:send])
+      end
+
+      # Ensure no message was sent to :code_server during the disabled fast-path calls
+      refute_received {:trace, _, :send, _, :code_server}
+      refute_received {:trace, _, :send, _, ^code_server_pid}
+
+      Application.ensure_all_started(:telemetry)
+      assert Telemetry.enabled?() == true
     end
   end
 

@@ -19,12 +19,12 @@ defmodule ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub do
   @impl true
   @spec init(keyword()) :: {:ok, map()} | {:error, term()}
   def init(opts) when is_list(opts) do
-    with {:module, _mod} <- ensure_pubsub_loaded(),
+    with {:module, mod} <- ensure_pubsub_loaded(),
          true <- Keyword.keyword?(opts) || {:error, :invalid_broadcaster_opts},
          {:ok, pubsub} <- validate_pubsub(Keyword.get(opts, :pubsub)),
          {:ok, topic} <- validate_topic(Keyword.get(opts, :topic)),
          {:ok, event} <- validate_event(opts) do
-      {:ok, %{pubsub: pubsub, topic: topic, event: event}}
+      {:ok, %{pubsub: pubsub, topic: topic, event: event, pubsub_mod: mod}}
     else
       {:error, _reason} = err -> err
     end
@@ -35,6 +35,11 @@ defmodule ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub do
   @impl true
   @spec broadcast(map() | keyword(), ProsemirrorEx.Authority.Broadcaster.payload()) ::
           :ok | {:error, term()}
+  def broadcast(%{pubsub: pubsub, topic: topic, event: event, pubsub_mod: mod}, payload)
+      when is_atom(mod) and not is_nil(mod) do
+    mod.broadcast(pubsub, topic, {event, payload})
+  end
+
   def broadcast(%{pubsub: pubsub, topic: topic, event: event}, payload) do
     case ensure_pubsub_loaded() do
       {:module, mod} ->

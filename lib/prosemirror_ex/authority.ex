@@ -49,7 +49,8 @@ defmodule ProsemirrorEx.Authority do
            binary() | {:digest, non_neg_integer(), binary(), non_neg_integer()}
 
   @typep idempotency_entry ::
-           {non_neg_integer(), term(), non_neg_integer(), payload_fingerprint()}
+           {non_neg_integer(), term(), non_neg_integer() | :transform,
+            payload_fingerprint() | :transform}
 
   @type t :: %__MODULE__{
           schema: Schema.t(),
@@ -540,9 +541,24 @@ defmodule ProsemirrorEx.Authority do
 
   @doc false
   @spec fetch_idempotency_entry(t(), term()) ::
-          {:ok, {non_neg_integer(), term(), non_neg_integer(), term()}} | :error
+          {:ok, {non_neg_integer(), term(), non_neg_integer() | :transform, term()}} | :error
   def fetch_idempotency_entry(%__MODULE__{idempotency_keys: keys}, key) do
     Map.fetch(keys, key)
+  end
+
+  @doc false
+  @spec record_transform_idempotency_key(t(), term(), term(), non_neg_integer()) :: t()
+  def record_transform_idempotency_key(%__MODULE__{} = auth, nil, _client_id, _accepted_version) do
+    auth
+  end
+
+  def record_transform_idempotency_key(%__MODULE__{} = auth, key, client_id, accepted_version) do
+    entry = {accepted_version, client_id, :transform, :transform}
+    keys = Map.put(auth.idempotency_keys, key, entry)
+    order = queue_append(auth.idempotency_order, [key], 1)
+
+    {keys, order} = evict_idempotency_keys(keys, order, auth.max_idempotency_keys)
+    %{auth | idempotency_keys: keys, idempotency_order: order}
   end
 
   @doc false

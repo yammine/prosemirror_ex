@@ -12,7 +12,7 @@ defmodule ProsemirrorEx.Telemetry do
   """
   @spec enabled?() :: boolean()
   def enabled? do
-    Code.ensure_loaded?(telemetry_mod()) and telemetry_started?()
+    telemetry_started?() and Code.ensure_loaded?(telemetry_mod())
   end
 
   @doc """
@@ -42,7 +42,9 @@ defmodule ProsemirrorEx.Telemetry do
     case enabled_mod() do
       {:ok, mod} ->
         start_time = System.monotonic_time()
-        do_span(mod, event_prefix, start_metadata, fun, start_time)
+        span_context = make_ref()
+        start_meta = Map.put(start_metadata, :telemetry_span_context, span_context)
+        do_span(mod, event_prefix, start_meta, fun, start_time)
 
       :disabled ->
         {result, _stop_metadata} = fun.()
@@ -50,8 +52,8 @@ defmodule ProsemirrorEx.Telemetry do
     end
   end
 
-  defp do_span(mod, event_prefix, start_metadata, fun, start_time) do
-    mod.execute(event_prefix ++ [:start], %{monotonic_time: start_time}, start_metadata)
+  defp do_span(mod, event_prefix, start_meta, fun, start_time) do
+    mod.execute(event_prefix ++ [:start], %{monotonic_time: start_time}, start_meta)
 
     {result, stop_metadata} = fun.()
     stop_time = System.monotonic_time()
@@ -60,7 +62,9 @@ defmodule ProsemirrorEx.Telemetry do
     mod.execute(
       event_prefix ++ [:stop],
       %{duration: duration, monotonic_time: stop_time},
-      Map.merge(start_metadata, stop_metadata)
+      start_meta
+      |> Map.merge(stop_metadata)
+      |> Map.put(:telemetry_span_context, start_meta.telemetry_span_context)
     )
 
     result
@@ -69,28 +73,26 @@ defmodule ProsemirrorEx.Telemetry do
       emit_exception(
         mod,
         event_prefix,
-        start_metadata,
+        start_meta,
         start_time,
-        :error,
-        exception,
-        __STACKTRACE__
+        {:error, exception, __STACKTRACE__}
       )
 
       reraise exception, __STACKTRACE__
   catch
     kind, reason ->
-      emit_exception(mod, event_prefix, start_metadata, start_time, kind, reason, __STACKTRACE__)
+      emit_exception(mod, event_prefix, start_meta, start_time, {kind, reason, __STACKTRACE__})
       :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
-  defp emit_exception(mod, event_prefix, start_metadata, start_time, kind, reason, stacktrace) do
+  defp emit_exception(mod, event_prefix, start_meta, start_time, {kind, reason, stacktrace}) do
     stop_time = System.monotonic_time()
     duration = stop_time - start_time
 
     mod.execute(
       event_prefix ++ [:exception],
       %{duration: duration, monotonic_time: stop_time},
-      Map.merge(start_metadata, %{
+      Map.merge(start_meta, %{
         kind: kind,
         reason: reason,
         stacktrace: stacktrace
