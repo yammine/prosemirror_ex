@@ -30,7 +30,7 @@ defmodule ProsemirrorEx.Markdown.Parser do
     doc_type = doc_entry.type
 
     children = convert_blocks(ast.children, doc_type, ctx)
-    frag = build_valid_fragment(doc_type, children)
+    frag = build_valid_fragment(doc_type, children, ctx)
     doc = NodeType.create(doc_type, nil, frag)
 
     Node.validate(doc)
@@ -72,7 +72,7 @@ defmodule ProsemirrorEx.Markdown.Parser do
   defp convert_blocks(blocks, parent_type, ctx) do
     blocks
     |> Enum.flat_map(&convert_block(&1, parent_type, ctx))
-    |> fit_children_to_parent(parent_type)
+    |> fit_children_to_parent(parent_type, ctx)
   end
 
   defp convert_block(%{kind: :paragraph, raw: raw}, _parent_type, ctx) do
@@ -105,7 +105,7 @@ defmodule ProsemirrorEx.Markdown.Parser do
     case ctx.schema_map.nodes[:blockquote] do
       %{type: nt} ->
         child_nodes = convert_blocks(children, nt, ctx)
-        frag = build_valid_fragment(nt, child_nodes)
+        frag = build_valid_fragment(nt, child_nodes, ctx)
         [NodeType.create(nt, nil, frag)]
 
       nil ->
@@ -125,14 +125,14 @@ defmodule ProsemirrorEx.Markdown.Parser do
       %{type: nt, info_attr: info_attr, info_default: info_default} ->
         attrs =
           if info_attr do
-            val = if info == "", do: info_default, else: info
+            val = if info == "", do: info_default, else: copy_if_pinned(info)
             %{info_attr => val}
           else
             nil
           end
 
-        children = if text == "", do: [], else: [Schema.text(ctx.schema, text)]
-        frag = build_valid_fragment(nt, children)
+        children = if text == "", do: [], else: [Schema.text(ctx.schema, copy_if_pinned(text))]
+        frag = build_valid_fragment(nt, children, ctx)
         [NodeType.create(nt, attrs, frag)]
 
       nil ->
@@ -152,7 +152,7 @@ defmodule ProsemirrorEx.Markdown.Parser do
     if list_entry && item_entry do
       item_nodes = Enum.map(items, &convert_list_item(&1, item_entry.type, ctx))
       attrs = build_list_attrs(list_entry, list_type, start, tight?)
-      frag = build_valid_fragment(list_entry.type, item_nodes)
+      frag = build_valid_fragment(list_entry.type, item_nodes, ctx)
       [NodeType.create(list_entry.type, attrs, frag)]
     else
       Enum.flat_map(items, fn item ->
@@ -163,7 +163,7 @@ defmodule ProsemirrorEx.Markdown.Parser do
 
   defp convert_list_item(%{children: children}, item_type, ctx) do
     child_nodes = convert_blocks(children, item_type, ctx)
-    frag = build_valid_fragment(item_type, child_nodes)
+    frag = build_valid_fragment(item_type, child_nodes, ctx)
     NodeType.create(item_type, nil, frag)
   end
 
@@ -222,7 +222,7 @@ defmodule ProsemirrorEx.Markdown.Parser do
 
   defp append_inline({:text, str}, marks, parent_type, ctx, acc_rev) do
     allowed = NodeType.allowed_marks(parent_type, marks)
-    node = Schema.text(ctx.schema, str, allowed)
+    node = Schema.text(ctx.schema, copy_if_pinned(str), allowed)
     prepend_or_merge_inline(node, acc_rev, ctx.schema)
   end
 
@@ -255,7 +255,7 @@ defmodule ProsemirrorEx.Markdown.Parser do
   defp append_inline({:code, str}, marks, parent_type, ctx, acc_rev) do
     next_marks = add_role_mark(marks, :code, nil, ctx)
     allowed = NodeType.allowed_marks(parent_type, next_marks)
-    node = Schema.text(ctx.schema, str, allowed)
+    node = Schema.text(ctx.schema, copy_if_pinned(str), allowed)
     prepend_or_merge_inline(node, acc_rev, ctx.schema)
   end
 
@@ -286,7 +286,7 @@ defmodule ProsemirrorEx.Markdown.Parser do
       nil ->
         if alt != "" do
           allowed = NodeType.allowed_marks(parent_type, marks)
-          node = Schema.text(ctx.schema, alt, allowed)
+          node = Schema.text(ctx.schema, copy_if_pinned(alt), allowed)
           prepend_or_merge_inline(node, acc_rev, ctx.schema)
         else
           acc_rev
@@ -309,8 +309,17 @@ defmodule ProsemirrorEx.Markdown.Parser do
     case ctx.schema_map.marks[:link] do
       %{name: name} = entry ->
         attrs = %{}
-        attrs = if entry.href_attr, do: Map.put(attrs, entry.href_attr, href), else: attrs
-        attrs = if entry.title_attr, do: Map.put(attrs, entry.title_attr, title), else: attrs
+
+        attrs =
+          if entry.href_attr,
+            do: Map.put(attrs, entry.href_attr, copy_if_pinned(href)),
+            else: attrs
+
+        attrs =
+          if entry.title_attr,
+            do: Map.put(attrs, entry.title_attr, copy_if_pinned(title)),
+            else: attrs
+
         mark = Schema.mark(ctx.schema, name, attrs)
         Mark.add_to_set(mark, marks)
 
@@ -321,9 +330,16 @@ defmodule ProsemirrorEx.Markdown.Parser do
 
   defp build_image_attrs(entry, src, alt, title) do
     attrs = %{}
-    attrs = if entry.src_attr, do: Map.put(attrs, entry.src_attr, src), else: attrs
-    attrs = if entry.alt_attr, do: Map.put(attrs, entry.alt_attr, alt), else: attrs
-    if entry.title_attr, do: Map.put(attrs, entry.title_attr, title), else: attrs
+
+    attrs =
+      if entry.src_attr, do: Map.put(attrs, entry.src_attr, copy_if_pinned(src)), else: attrs
+
+    attrs =
+      if entry.alt_attr, do: Map.put(attrs, entry.alt_attr, copy_if_pinned(alt)), else: attrs
+
+    if entry.title_attr,
+      do: Map.put(attrs, entry.title_attr, copy_if_pinned(title)),
+      else: attrs
   end
 
   defp prepend_or_merge_inline(node, [prev | rest], schema) do
@@ -339,55 +355,70 @@ defmodule ProsemirrorEx.Markdown.Parser do
 
   # ── ContentMatch Tree Validation & Wrapping ──────────────────────────
 
-  defp fit_children_to_parent(children, %NodeType{content_match: nil}), do: children
-
-  defp fit_children_to_parent(children, %NodeType{content_match: cm} = parent_type) do
-    frag = Fragment.from_array(children)
-
-    case ContentMatch.match_fragment(cm, frag) do
-      %ContentMatch{} ->
-        children
-
-      nil ->
-        wrap_mismatched_children(children, parent_type)
+  defp hydrated_content_match(%NodeType{name: name, content_match: fallback_cm}, ctx) do
+    case Map.get(ctx.schema_map.hydrated_types, name) do
+      %NodeType{content_match: cm} -> cm
+      nil -> fallback_cm
     end
   end
 
-  defp wrap_mismatched_children(children, parent_type) do
+  defp fit_children_to_parent(children, %NodeType{} = parent_type, ctx) do
+    case hydrated_content_match(parent_type, ctx) do
+      nil ->
+        children
+
+      cm ->
+        frag = Fragment.from_array(children)
+
+        case ContentMatch.match_fragment(cm, frag) do
+          %ContentMatch{} ->
+            children
+
+          nil ->
+            wrap_mismatched_children(children, cm, ctx)
+        end
+    end
+  end
+
+  defp wrap_mismatched_children(children, cm, ctx) do
     {rev_nodes, _match} =
-      Enum.reduce(children, {[], parent_type.content_match}, fn child, {acc, match} ->
-        place_child_with_match(child, match, acc)
+      Enum.reduce(children, {[], cm}, fn child, {acc, match} ->
+        place_child_with_match(child, match, acc, ctx)
       end)
 
     Enum.reverse(rev_nodes)
   end
 
-  defp place_child_with_match(child, match, acc) do
+  defp place_child_with_match(child, match, acc, ctx) do
     case ContentMatch.match_type(match, child.type) do
       %ContentMatch{} = next_match ->
         {[child | acc], next_match}
 
       nil ->
-        wrap_or_fill_child(child, match, acc)
+        wrap_or_fill_child(child, match, acc, ctx)
     end
   end
 
-  defp wrap_or_fill_child(child, match, acc) do
+  defp wrap_or_fill_child(child, match, acc, ctx) do
+    canonical_nodes = ctx.schema.nodes
+
     case ContentMatch.find_wrapping(match, child.type) do
       [wrapper | rest_wrappers] ->
-        wrapped = wrap_in_chain(child, [wrapper | rest_wrappers])
+        wrapped = wrap_in_chain(child, [wrapper | rest_wrappers], canonical_nodes)
         next_match = ContentMatch.match_type(match, wrapped.type) || match
         {[wrapped | acc], next_match}
 
       _ ->
         case ContentMatch.fill_before(match, Fragment.from_array([child])) do
           %Fragment{content: fill_nodes} when fill_nodes != [] ->
+            canonical_fill = Enum.map(fill_nodes, &canonicalize_node_types(&1, canonical_nodes))
+
             next_match =
-              Enum.reduce(fill_nodes ++ [child], match, fn n, m ->
+              Enum.reduce(canonical_fill ++ [child], match, fn n, m ->
                 ContentMatch.match_type(m, n.type) || m
               end)
 
-            {[child | Enum.reverse(fill_nodes)] ++ acc, next_match}
+            {[child | Enum.reverse(canonical_fill)] ++ acc, next_match}
 
           _ ->
             {acc, match}
@@ -395,27 +426,31 @@ defmodule ProsemirrorEx.Markdown.Parser do
     end
   end
 
-  defp wrap_in_chain(node, [single]), do: NodeType.create(single, nil, [node])
-
-  defp wrap_in_chain(node, [outer | rest]) do
-    inner = wrap_in_chain(node, rest)
-    NodeType.create(outer, nil, [inner])
+  defp wrap_in_chain(node, [single], canonical_nodes) do
+    NodeType.create(Map.fetch!(canonical_nodes, single.name), nil, [node])
   end
 
-  defp build_valid_textblock_fragment(%NodeType{content_match: nil} = nt, children, _ctx) do
-    build_valid_fragment(nt, children)
+  defp wrap_in_chain(node, [outer | rest], canonical_nodes) do
+    inner = wrap_in_chain(node, rest, canonical_nodes)
+    NodeType.create(Map.fetch!(canonical_nodes, outer.name), nil, [inner])
   end
 
-  defp build_valid_textblock_fragment(%NodeType{content_match: cm} = nt, children, ctx) do
-    frag = Fragment.from_array(children)
-
-    case ContentMatch.match_fragment(cm, frag) do
-      %ContentMatch{} ->
-        build_valid_fragment(nt, children)
-
+  defp build_valid_textblock_fragment(%NodeType{} = nt, children, ctx) do
+    case hydrated_content_match(nt, ctx) do
       nil ->
-        filtered = degrade_invalid_inlines(cm, children, nt, ctx)
-        build_valid_fragment(nt, filtered)
+        build_valid_fragment(nt, children, ctx)
+
+      cm ->
+        frag = Fragment.from_array(children)
+
+        case ContentMatch.match_fragment(cm, frag) do
+          %ContentMatch{} ->
+            build_valid_fragment(nt, children, ctx)
+
+          nil ->
+            filtered = degrade_invalid_inlines(cm, children, nt, ctx)
+            build_valid_fragment(nt, filtered, ctx)
+        end
     end
   end
 
@@ -504,40 +539,77 @@ defmodule ProsemirrorEx.Markdown.Parser do
     end
   end
 
-  defp build_valid_fragment(%NodeType{content_match: nil}, children) do
-    Fragment.from_array(children)
-  end
-
-  defp build_valid_fragment(%NodeType{content_match: cm}, children) do
-    frag = Fragment.from_array(children)
-
-    case ContentMatch.match_fragment(cm, frag) do
-      %ContentMatch{valid_end: true} ->
-        frag
-
-      %ContentMatch{} = matched ->
-        case ContentMatch.fill_before(matched, Fragment.empty(), true) do
-          nil -> frag
-          filled -> Fragment.append(frag, filled)
-        end
-
+  defp build_valid_fragment(%NodeType{} = nt, children, ctx) do
+    case hydrated_content_match(nt, ctx) do
       nil ->
-        fill_invalid_fragment(cm, frag)
+        Fragment.from_array(children)
+
+      cm ->
+        frag = Fragment.from_array(children)
+        canonical_nodes = ctx.schema.nodes
+
+        case ContentMatch.match_fragment(cm, frag) do
+          %ContentMatch{valid_end: true} ->
+            frag
+
+          %ContentMatch{} = matched ->
+            case ContentMatch.fill_before(matched, Fragment.empty(), true) do
+              nil ->
+                frag
+
+              filled ->
+                Fragment.append(frag, canonicalize_fragment_types(filled, canonical_nodes))
+            end
+
+          nil ->
+            fill_invalid_fragment(cm, frag, canonical_nodes)
+        end
     end
   end
 
-  defp fill_invalid_fragment(cm, frag) do
+  defp fill_invalid_fragment(cm, frag, canonical_nodes) do
     case ContentMatch.fill_before(cm, frag, true) do
       nil ->
         case ContentMatch.fill_before(cm, Fragment.empty(), true) do
           nil -> frag
-          filled -> filled
+          filled -> canonicalize_fragment_types(filled, canonical_nodes)
         end
 
       filled ->
-        Fragment.append(filled, frag)
+        Fragment.append(canonicalize_fragment_types(filled, canonical_nodes), frag)
     end
   end
+
+  defp canonicalize_fragment_types(nil, _canonical_nodes), do: nil
+  defp canonicalize_fragment_types(%Fragment{content: []}, _canonical_nodes), do: Fragment.empty()
+
+  defp canonicalize_fragment_types(%Fragment{content: children}, canonical_nodes) do
+    children
+    |> Enum.map(&canonicalize_node_types(&1, canonical_nodes))
+    |> Fragment.from_array()
+  end
+
+  defp canonicalize_node_types(%Node{text: text} = node, canonical_nodes) when is_binary(text) do
+    canonical = Map.fetch!(canonical_nodes, node.type.name)
+    if node.type == canonical, do: node, else: %{node | type: canonical}
+  end
+
+  defp canonicalize_node_types(%Node{type: type, content: content} = node, canonical_nodes) do
+    canonical = Map.fetch!(canonical_nodes, type.name)
+    %{node | type: canonical, content: canonicalize_fragment_types(content, canonical_nodes)}
+  end
+
+  defp copy_if_pinned(bin) when is_binary(bin) do
+    ref_size = :binary.referenced_byte_size(bin)
+
+    if ref_size > 64 and ref_size > byte_size(bin) * 2 do
+      :binary.copy(bin)
+    else
+      bin
+    end
+  end
+
+  defp copy_if_pinned(other), do: other
 
   defp clamp_level(level) when is_integer(level) and level < 1, do: 1
   defp clamp_level(level) when is_integer(level) and level > 6, do: 6

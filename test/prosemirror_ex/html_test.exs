@@ -874,4 +874,94 @@ defmodule ProsemirrorEx.HTMLTest do
       end
     end
   end
+
+  describe "security, memory, and parser hardening regressions" do
+    test "rejects Unicode whitespace/format-prefixed XSS URLs and invalid UTF-8 without crashing" do
+      schema = Basic.schema()
+
+      unicode_xss_urls = [
+        "\u2000javascript:alert(1)",
+        "\u3000javascript:alert(1)",
+        "\u1680javascript:alert(1)",
+        "\u2028javascript:alert(1)",
+        "\u2029javascript:alert(1)",
+        "\u202Fjavascript:alert(1)",
+        "\u205Fjavascript:alert(1)",
+        "\u200Bjavascript:alert(1)",
+        "\u0085data:text/html,<script>alert(1)</script>",
+        "\u3000vbscript:msgbox(1)",
+        "&#x3000;javascript:alert(1)",
+        "&#x2000;javascript:alert(1)",
+        "java\u3000script:alert(1)",
+        "java&#x200B;script:alert(1)"
+      ]
+
+      for bad <- unicode_xss_urls do
+        assert Sanitizer.sanitize_url(bad) == nil, "Expected #{inspect(bad)} to return nil"
+
+        assert {:ok, parsed} = HTML.parse(schema, ~s|<p><a href="#{bad}">click</a></p>|)
+        assert :ok == Node.check(parsed)
+        assert HTML.to_html(parsed) == "<p>click</p>"
+
+        bad_link = Schema.mark(schema, "link", %{"href" => bad})
+
+        untrusted_doc =
+          Schema.node(schema, "doc", nil, [
+            Schema.node(schema, "paragraph", nil, [Schema.text(schema, "click", [bad_link])])
+          ])
+
+        assert HTML.to_html(untrusted_doc) == "<p><a>click</a></p>"
+        assert {:safe, heex} = HTML.to_heex(untrusted_doc)
+        assert IO.iodata_to_binary(heex) == "<p><a>click</a></p>"
+      end
+
+      # Invalid UTF-8 binaries return nil instead of raising ArgumentError
+      assert Sanitizer.sanitize_url(<<0xFF, "javascript:alert(1)">>) == nil
+      assert Sanitizer.sanitize_url(<<0x80, 0xFF>>) == nil
+    end
+
+    test "HTML.parse/3 uses canonical schema node types with no flat_size memory blowup" do
+      schema = Tiptap.schema()
+      html = String.duplicate("<p>hello</p>", 20) <> "<blockquote></blockquote><hr>"
+
+      assert {:ok, parsed} = HTML.parse(schema, html)
+      assert :ok == Node.check(parsed)
+
+      from_json = Node.from_json(schema, Node.to_json(parsed))
+      parsed_size = :erts_debug.flat_size(parsed)
+      json_size = :erts_debug.flat_size(from_json)
+
+      assert parsed_size <= trunc(json_size * 1.2)
+      assert parsed.type == Map.fetch!(schema.nodes, parsed.type.name)
+
+      Node.descendants(parsed, fn node, _pos, _parent, _idx ->
+        assert node.type == Map.fetch!(schema.nodes, node.type.name)
+        true
+      end)
+    end
+
+    test "HTML.Parser clamps excessive table colspan and rowspan attributes" do
+      table_schema =
+        Schema.new(%{
+          "nodes" => Basic.nodes() |> ProsemirrorEx.Tables.add_table_nodes(table_group: "block"),
+          "marks" => Basic.marks()
+        })
+
+      html =
+        ~s(<table><tr><td colspan="10000000" rowspan="10000000">a</td><th colspan="3" rowspan="2">b</th></tr></table>)
+
+      assert {:ok, doc} = HTML.parse(table_schema, html)
+      assert :ok == Node.check(doc)
+
+      table = Node.child(doc, 0)
+      row = Node.child(table, 0)
+      td = Node.child(row, 0)
+      th = Node.child(row, 1)
+
+      assert td.attrs["colspan"] == 1000
+      assert td.attrs["rowspan"] == 1000
+      assert th.attrs["colspan"] == 3
+      assert th.attrs["rowspan"] == 2
+    end
+  end
 end

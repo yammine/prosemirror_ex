@@ -1490,4 +1490,173 @@ defmodule ProsemirrorEx.MarkdownTest do
       end
     end
   end
+
+  describe "security, serialization, memory, and DoS hardening regressions" do
+    test "rejects Unicode whitespace-prefixed XSS URLs in Markdown parse and serialize" do
+      schema = Basic.schema()
+
+      unicode_xss_urls = [
+        "\u2000javascript:alert(1)",
+        "\u3000javascript:alert(1)",
+        "\u0085data:text/html;base64,PHNjcmlwdD4=",
+        "&#x3000;javascript:alert(1)"
+      ]
+
+      for bad <- unicode_xss_urls do
+        assert {:ok, parsed} = Markdown.parse(schema, "[click](<#{bad}>)")
+        assert :ok == Node.check(parsed)
+        assert Node.text_content(parsed) == "click"
+
+        for child <- hd(parsed.content.content).content.content do
+          refute Enum.any?(child.marks, &(&1.type.name == "link"))
+        end
+
+        bad_link = Schema.mark(schema, "link", %{"href" => bad})
+
+        untrusted_doc =
+          Schema.node(schema, "doc", nil, [
+            Schema.node(schema, "paragraph", nil, [Schema.text(schema, "click", [bad_link])])
+          ])
+
+        assert Markdown.serialize(untrusted_doc, schema) == "click"
+      end
+    end
+
+    test "1-arity Markdown.serialize/1 works on standalone non-top block nodes" do
+      for schema <- [list_schema(), Tiptap.schema()] do
+        strong_name = if Map.has_key?(schema.marks, "strong"), do: "strong", else: "bold"
+
+        code_block_name =
+          if Map.has_key?(schema.nodes, "code_block"), do: "code_block", else: "codeBlock"
+
+        hr_name =
+          if Map.has_key?(schema.nodes, "horizontal_rule"),
+            do: "horizontal_rule",
+            else: "horizontalRule"
+
+        bl_name =
+          if Map.has_key?(schema.nodes, "bullet_list"), do: "bullet_list", else: "bulletList"
+
+        li_name = if Map.has_key?(schema.nodes, "list_item"), do: "list_item", else: "listItem"
+
+        strong = Schema.mark(schema, strong_name)
+
+        heading =
+          Schema.node(schema, "heading", %{"level" => 2}, [
+            Schema.text(schema, "Title", [strong])
+          ])
+
+        code_block = Schema.node(schema, code_block_name, nil, [Schema.text(schema, "x = 1")])
+
+        blockquote =
+          Schema.node(schema, "blockquote", nil, [
+            Schema.node(schema, "paragraph", nil, [Schema.text(schema, "quoted")])
+          ])
+
+        hr = Schema.node(schema, hr_name)
+
+        bullet_list =
+          Schema.node(schema, bl_name, nil, [
+            Schema.node(schema, li_name, nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "one")])
+            ])
+          ])
+
+        assert Markdown.serialize(heading) == "## **Title**"
+        assert Markdown.serialize(heading) == Markdown.serialize(heading, schema)
+        assert Markdown.serialize(code_block) == "```\nx = 1\n```"
+        assert Markdown.serialize(code_block) == Markdown.serialize(code_block, schema)
+        assert Markdown.serialize(blockquote) == "> quoted"
+        assert Markdown.serialize(blockquote) == Markdown.serialize(blockquote, schema)
+        assert Markdown.serialize(hr) == "---"
+        assert Markdown.serialize(hr) == Markdown.serialize(hr, schema)
+        assert Markdown.serialize(bullet_list) == "- one"
+        assert Markdown.serialize(bullet_list) == Markdown.serialize(bullet_list, schema)
+      end
+    end
+
+    test "Markdown.parse/3 uses canonical schema node types with no flat_size memory blowup" do
+      schema = Tiptap.schema()
+      md = Enum.map_join(1..50, "\n", &"- item #{&1}") <> "\n\n>\n\n---"
+
+      assert {:ok, parsed} = Markdown.parse(schema, md)
+      assert :ok == Node.check(parsed)
+
+      from_json = Node.from_json(schema, Node.to_json(parsed))
+      parsed_size = :erts_debug.flat_size(parsed)
+      json_size = :erts_debug.flat_size(from_json)
+
+      assert parsed_size <= trunc(json_size * 1.2)
+      assert parsed.type == Map.fetch!(schema.nodes, parsed.type.name)
+
+      Node.descendants(parsed, fn node, _pos, _parent, _idx ->
+        assert node.type == Map.fetch!(schema.nodes, node.type.name)
+        true
+      end)
+    end
+
+    test "InlineParser avoids quadratic O(N^2) blowup on unclosed link tails and unmatched emphasis" do
+      {t_links, link_nodes} =
+        :timer.tc(fn ->
+          Markdown.InlineParser.parse(String.duplicate("[a](b", 5_000))
+        end)
+
+      assert t_links < 150_000
+      assert [{:text, _}] = link_nodes
+
+      {t_links_closed, _} =
+        :timer.tc(fn ->
+          Markdown.InlineParser.parse(String.duplicate("[a](b", 5_000) <> ")")
+        end)
+
+      assert t_links_closed < 150_000
+
+      {t_emph, emph_nodes} =
+        :timer.tc(fn ->
+          Markdown.InlineParser.parse(String.duplicate("a* ", 10_000))
+        end)
+
+      assert t_emph < 150_000
+      assert [{:text, _}] = emph_nodes
+
+      # Ensure CommonMark emphasis pairing rules remain intact with openers_bottom
+      assert Markdown.InlineParser.parse("*foo **bar** baz*") == [
+               {:em, [{:text, "foo "}, {:strong, [{:text, "bar"}]}, {:text, " baz"}]}
+             ]
+
+      assert Markdown.InlineParser.parse("a*b**c*d**") == [
+               {:text, "a"},
+               {:em, [{:text, "b**c"}]},
+               {:text, "d**"}
+             ]
+    end
+
+    test "single-line 100 KB Markdown does not retain refc binary in short inline chunks or attrs" do
+      schema = Basic.schema()
+      prefix = String.duplicate("x", 100_000)
+
+      large_em = prefix <> " *short*"
+      assert :binary.referenced_byte_size(large_em) >= 100_000
+      assert {:ok, em_doc} = Markdown.parse(schema, large_em)
+      em_para = Node.child(em_doc, 0)
+      short_node = Node.child(em_para, 1)
+      assert short_node.text == "short"
+      assert :binary.referenced_byte_size(short_node.text) < 1_000
+
+      large_link = prefix <> " [tiny](https://example.com/ok) <https://example.org/auto>"
+      assert {:ok, link_doc} = Markdown.parse(schema, large_link)
+      link_para = Node.child(link_doc, 0)
+      link_text_node = Node.child(link_para, 1)
+      assert link_text_node.text == "tiny"
+      assert :binary.referenced_byte_size(link_text_node.text) < 1_000
+      [link_mark] = link_text_node.marks
+      assert :binary.referenced_byte_size(link_mark.attrs["href"]) < 1_000
+
+      auto_node = Node.child(link_para, 3)
+      assert auto_node.text == "https://example.org/auto"
+      assert :binary.referenced_byte_size(auto_node.text) < 1_000
+      [auto_mark] = auto_node.marks
+      assert :binary.referenced_byte_size(auto_mark.attrs["href"]) < 1_000
+    end
+  end
 end
