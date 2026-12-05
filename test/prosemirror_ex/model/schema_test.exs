@@ -888,12 +888,16 @@ defmodule ProsemirrorEx.Model.SchemaTest do
   # ── Schema with node back-reference ─────────────────────────────
 
   describe "node type schema back-reference" do
-    test "node types have a schema reference with correct nodes" do
+    test "top node type has full schema reference and non-top nodes carry minimal text/lbr schema" do
       schema = test_schema()
+      doc_schema = schema.nodes["doc"].schema
+      assert doc_schema != nil
+      assert Map.has_key?(doc_schema.nodes, "paragraph")
+      assert Map.has_key?(doc_schema.nodes, "doc")
+      assert Map.has_key?(doc_schema.nodes, "text")
+
       node_schema = schema.nodes["paragraph"].schema
       assert node_schema != nil
-      assert Map.has_key?(node_schema.nodes, "paragraph")
-      assert Map.has_key?(node_schema.nodes, "doc")
       assert Map.has_key?(node_schema.nodes, "text")
     end
 
@@ -1329,6 +1333,69 @@ defmodule ProsemirrorEx.Model.SchemaTest do
 
       assert NodeType.leaf_text(schema.nodes["br"]) == fn_spec
       assert NodeType.leaf_text(schema.nodes["text"]) == nil
+    end
+
+    test "dynamic Schema.new/1 never writes to :persistent_term" do
+      before = :persistent_term.info().count
+      _ = test_schema()
+      assert :persistent_term.info().count == before
+    end
+  end
+
+  describe "opt-in :persistent_term schema caching (register/fetch/fetch!/unregister)" do
+    test "register, fetch, fetch!, overwrite, cross-process sharing, and unregister" do
+      key = {:schema_test_key, System.unique_integer([:positive])}
+      on_exit(fn -> Schema.unregister(key) end)
+
+      assert :error == Schema.fetch(key)
+
+      assert_raise KeyError, ~r/no schema registered under key/, fn ->
+        Schema.fetch!(key)
+      end
+
+      schema1 = test_schema()
+      assert :ok == Schema.register(key, schema1)
+      assert {:ok, ^schema1} = Schema.fetch(key)
+      assert ^schema1 = Schema.fetch!(key)
+
+      # Zero-copy cross-process sharing
+      fetched_in_task =
+        Task.async(fn ->
+          s = Schema.fetch!(key)
+          doc = NodeType.create_and_fill(s.top_node_type)
+          {s, doc}
+        end)
+        |> Task.await()
+
+      assert {^schema1, %PmNode{type: %NodeType{name: "doc"}}} = fetched_in_task
+
+      # Overwriting replaces the registered schema
+      schema2 =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "text*"}},
+            {"text", %{}}
+          ]
+        })
+
+      assert :ok == Schema.register(key, schema2)
+      assert {:ok, ^schema2} = Schema.fetch(key)
+      assert ^schema2 = Schema.fetch!(key)
+
+      # Unregister removes the entry and is idempotent
+      assert :ok == Schema.unregister(key)
+      assert :error == Schema.fetch(key)
+      assert :ok == Schema.unregister(key)
+    end
+
+    test "register/2 rejects non-Schema structs" do
+      key = {:schema_test_invalid, System.unique_integer([:positive])}
+
+      for bad <- [%{not: :a_schema}, nil, :bad] do
+        assert_raise FunctionClauseError, fn ->
+          Schema.register(key, bad)
+        end
+      end
     end
   end
 end

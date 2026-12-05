@@ -242,7 +242,15 @@ defmodule ProsemirrorEx.Model.NodeType do
     frag = Fragment.from(content)
     mark_list = Mark.set_from(marks)
     cm = ContentMatch.with_schema(type.content_match, type.schema)
-    type = if type.schema == nil, do: ContentMatch.hydrate_self(cm, type), else: type
+
+    {type, cm} =
+      if type.schema == nil do
+        hydrated_type = ContentMatch.hydrate_self(cm, type)
+        hydrated_cm = ContentMatch.with_schema(hydrated_type.content_match, hydrated_type.schema)
+        {hydrated_type, hydrated_cm}
+      else
+        {type, cm}
+      end
 
     frag =
       if frag.size > 0 do

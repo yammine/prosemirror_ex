@@ -253,6 +253,90 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
                })
     end
 
+    test "rejects crafted {:schema_data, ...} malformed entries, indices, flags, attrs, marks, and lbr without raising" do
+      min_s = Schema.new(%{"nodes" => [{"doc", %{"content" => "text*"}}, {"text", %{}}]})
+      %ContentMatch{} = base_doc_cm = min_s.nodes["doc"].content_match
+      %NodeType{} = base_top_nt = min_s.top_node_type
+
+      # Valid baseline entries:
+      # doc (flags=25: block+inline_content+textblock, cm_idx=0)
+      # text (flags=102: text+inline+leaf+atom, cm_idx=nil)
+      valid_doc_entry = {"doc", %{"content" => "text*"}, nil, :all, 25, 0}
+      valid_text_entry = {"text", %{}, nil, nil, 102, nil}
+      valid_nodes = {valid_doc_entry, valid_text_entry}
+      valid_cms = {{0, [{0, true, [{1, 0}]}]}}
+
+      put_schema_data = fn data ->
+        bad_cm = %ContentMatch{base_doc_cm | schema_meta: data}
+        bad_top = %NodeType{base_top_nt | content_match: bad_cm}
+
+        %Schema{
+          min_s
+          | nodes: Map.put(min_s.nodes, "doc", bad_top),
+            top_node_type: bad_top
+        }
+      end
+
+      # Sanity check: valid {:schema_data, ...} passes
+      assert {:ok, _} =
+               Schema.validate(
+                 put_schema_data.({:schema_data, valid_nodes, valid_cms, [], "doc", nil})
+               )
+
+      invalid_schema_data = [
+        # Out-of-bounds n_idx in cms_tuple
+        {:schema_data, valid_nodes, {{0, [{0, true, [{99, 0}]}]}}, [], "doc", nil},
+        # Invalid target state tid / start_id / empty states
+        {:schema_data, valid_nodes, {{0, [{0, true, [{1, 99}]}]}}, [], "doc", nil},
+        {:schema_data, valid_nodes, {{5, [{0, true, [{1, 0}]}]}}, [], "doc", nil},
+        {:schema_data, valid_nodes, {{0, []}}, [], "doc", nil},
+        {:schema_data, valid_nodes, {{:bad_cm_entry}}, [], "doc", nil},
+        # Out-of-bounds cm_idx on node entry
+        {:schema_data, {{"doc", %{}, nil, :all, 25, 9}, valid_text_entry}, valid_cms, [], "doc",
+         nil},
+        # Non-leaf with nil cm_idx or leaf with integer cm_idx
+        {:schema_data, {{"doc", %{}, nil, :all, 25, nil}, valid_text_entry}, valid_cms, [], "doc",
+         nil},
+        {:schema_data, {valid_doc_entry, {"text", %{}, nil, nil, 102, 0}}, valid_cms, [], "doc",
+         nil},
+        # Missing "text" node
+        {:schema_data, {valid_doc_entry}, {{0, [{0, true, [{0, 0}]}]}}, [], "doc", nil},
+        # Text node with attrs or wrong flags
+        {:schema_data, {valid_doc_entry, {"text", %{}, [{"a", true, 1, nil}], nil, 102, nil}},
+         valid_cms, [], "doc", nil},
+        {:schema_data, {valid_doc_entry, {"text", %{}, nil, nil, 101, nil}}, valid_cms, [], "doc",
+         nil},
+        # Duplicate node names
+        {:schema_data, {valid_doc_entry, valid_text_entry, valid_text_entry}, valid_cms, [],
+         "doc", nil},
+        # Invalid top_name ("text" or missing)
+        {:schema_data, valid_nodes, valid_cms, [], "text", nil},
+        {:schema_data, valid_nodes, valid_cms, [], "ghost", nil},
+        # Invalid lbr_name ("text", missing, or non-inline/block node)
+        {:schema_data, valid_nodes, valid_cms, [], "doc", "text"},
+        {:schema_data, valid_nodes, valid_cms, [], "doc", "ghost"},
+        {:schema_data, valid_nodes, valid_cms, [], "doc", "doc"},
+        # Invalid marks list / ghost mark reference in node mark_set
+        {:schema_data, valid_nodes, valid_cms, [:bad_mark], "doc", nil},
+        {:schema_data, {{"doc", %{}, nil, ["ghost"], 25, 0}, valid_text_entry}, valid_cms, [],
+         "doc", nil},
+        # Invalid attr validate arity / inconsistent has_required_attrs bit
+        {:schema_data,
+         {{"doc", %{}, [{"a", true, 1, fn a, b -> a + b end}], :all, 25, 0}, valid_text_entry},
+         valid_cms, [], "doc", nil},
+        {:schema_data, {{"doc", %{}, [{"a", true, 1, nil}], :all, 153, 0}, valid_text_entry},
+         valid_cms, [], "doc", nil},
+        # Non-tuple nodes or bad spec struct
+        {:schema_data, [valid_doc_entry], valid_cms, [], "doc", nil},
+        {:schema_data, {{"doc", %NodeType{}, nil, :all, 25, 0}, valid_text_entry}, valid_cms, [],
+         "doc", nil}
+      ]
+
+      for bad_data <- invalid_schema_data do
+        assert {:error, _} = Schema.validate(put_schema_data.(bad_data))
+      end
+    end
+
     test "rejects crafted {:packed, bin} cms_tuple/marks errors and improper lists without raising" do
       min_s = Schema.new(%{"nodes" => [{"doc", %{"content" => "text*"}}, {"text", %{}}]})
       base_nodes = [{"doc", %{"content" => "text*"}}, {"text", %{}}]
