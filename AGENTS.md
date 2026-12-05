@@ -223,7 +223,7 @@ docs/superpowers/                       # Design specs & implementation plans
 ## Testing, Docs & Benchmarks
 
 ```bash
-mix test                                # Unit + property suite (1,809 passed: 39 properties, 1,770 tests; +17 :conformance when Node deps installed)
+mix test                                # Unit + property suite (1,808 passed: 39 properties, 1,769 tests; +17 :conformance when Node deps installed)
 mix test e2e_test/                      # Tiered E2E suite (189 tests across Tiers 1–4)
 mix test test/prosemirror_ex/model/     # Model tests
 mix test test/prosemirror_ex/transform/ # Transform & Diff tests
