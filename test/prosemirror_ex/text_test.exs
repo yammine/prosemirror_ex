@@ -419,6 +419,63 @@ defmodule ProsemirrorEx.TextTest do
       assert_raise ArgumentError, fn -> Text.reading_time(doc, unit: :hours) end
       assert_raise ArgumentError, fn -> Text.stats(doc, wpm: 0) end
     end
+
+    test "raises ArgumentError on unknown option keys across all option-taking functions" do
+      schema = Basic.schema()
+
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "hello")])
+        ])
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Text.to_text(doc, block_seperator: " ")
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Text.plain_text(doc, hard_break: "\n")
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Text.text_between(doc, 0, 5, leaf_texts: "x")
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Text.word_count(doc, wpm: 200)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Text.char_count(doc, reading_unit: :seconds)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Text.reading_time(doc, include_whitespace: false)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Text.stats(doc, unit: :utf16)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
+        Text.to_text(doc, :not_a_list)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
+        Text.word_count(doc, :not_a_list)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
+        Text.char_count(doc, :not_a_list)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
+        Text.reading_time(doc, :not_a_list)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
+        Text.stats(doc, :not_a_list)
+      end
+    end
   end
 
   describe "property tests" do

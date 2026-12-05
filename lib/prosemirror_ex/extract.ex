@@ -66,6 +66,27 @@ defmodule ProsemirrorEx.Extract do
   @type mark_matcher :: String.t() | [String.t()] | MarkType.t() | (Mark.t() -> boolean())
   @type node_matcher :: String.t() | [String.t()] | NodeType.t() | (Node.t() -> boolean())
 
+  @text_opts [:block_separator, :hard_break_text, :leaf_text]
+
+  @headings_opts [
+    :node_names,
+    :node_type,
+    :min_level,
+    :max_level,
+    :levels,
+    :unique_slugs,
+    :slug_fn,
+    :slugify,
+    :include_empty,
+    :empty_slug
+  ]
+
+  @toc_opts [:nested | @headings_opts]
+  @marks_opts [:coalesce | @text_opts]
+  @links_opts [:mark_name | @marks_opts]
+  @mentions_opts [:node_names, :node_name, :mark_name | @marks_opts]
+  @nodes_opts [:include_text, :skip_children]
+
   # ── Headings & Table of Contents ─────────────────────────────────────
 
   @doc """
@@ -86,6 +107,19 @@ defmodule ProsemirrorEx.Extract do
   def headings(doc, opts \\ [])
 
   def headings(%Node{} = doc, opts) when is_list(opts) do
+    Keyword.validate!(opts, @headings_opts)
+    do_headings(doc, opts)
+  end
+
+  def headings(%Node{}, opts) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
+  end
+
+  def headings(other, _opts) do
+    raise ArgumentError, "Expected a %ProsemirrorEx.Model.Node{}, got: #{inspect(other)}"
+  end
+
+  defp do_headings(doc, opts) do
     node_names = resolve_node_names_opt(opts, :node_names, :node_type, ["heading"])
     name_set = MapSet.new(node_names)
     min_level = Keyword.get(opts, :min_level, 1)
@@ -131,10 +165,6 @@ defmodule ProsemirrorEx.Extract do
     Enum.reverse(rev_entries)
   end
 
-  def headings(other, _opts) do
-    raise ArgumentError, "Expected a %ProsemirrorEx.Model.Node{}, got: #{inspect(other)}"
-  end
-
   @doc """
   Extracts a Table of Contents from `doc`.
 
@@ -145,8 +175,13 @@ defmodule ProsemirrorEx.Extract do
   def toc(doc, opts \\ [])
 
   def toc(%Node{} = doc, opts) when is_list(opts) do
-    flat = headings(doc, opts)
+    Keyword.validate!(opts, @toc_opts)
+    flat = do_headings(doc, opts)
     if Keyword.get(opts, :nested, false), do: build_nested_toc(flat), else: flat
+  end
+
+  def toc(%Node{}, opts) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
   end
 
   def toc(other, _opts) do
@@ -169,22 +204,32 @@ defmodule ProsemirrorEx.Extract do
   def marks(doc, matcher, opts \\ [])
 
   def marks(%Node{} = doc, matcher, opts) when is_list(opts) do
-    pred = build_mark_matcher(matcher)
-    coalesce? = Keyword.get(opts, :coalesce, true)
+    Keyword.validate!(opts, @marks_opts)
+    do_marks(doc, matcher, opts)
+  end
 
-    entries =
-      if Node.is_text(doc) or Node.is_leaf(doc) do
-        extract_root_leaf_marks(doc, pred, opts)
-      else
-        scan_container_marks(doc, 0, pred, coalesce?, opts, [])
-        |> Enum.reverse()
-      end
-
-    Enum.sort_by(entries, & &1.from)
+  def marks(%Node{}, _matcher, opts) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
   end
 
   def marks(other, _matcher, _opts) do
     raise ArgumentError, "Expected a %ProsemirrorEx.Model.Node{}, got: #{inspect(other)}"
+  end
+
+  defp do_marks(doc, matcher, opts) do
+    pred = build_mark_matcher(matcher)
+    coalesce? = Keyword.get(opts, :coalesce, true)
+    text_opts = Keyword.take(opts, @text_opts)
+
+    entries =
+      if Node.is_text(doc) or Node.is_leaf(doc) do
+        extract_root_leaf_marks(doc, pred, text_opts)
+      else
+        scan_container_marks(doc, 0, pred, coalesce?, text_opts, [])
+        |> Enum.reverse()
+      end
+
+    Enum.sort_by(entries, & &1.from)
   end
 
   @doc """
@@ -198,10 +243,11 @@ defmodule ProsemirrorEx.Extract do
   def links(doc, opts \\ [])
 
   def links(%Node{} = doc, opts) when is_list(opts) do
+    Keyword.validate!(opts, @links_opts)
     mark_name = Keyword.get(opts, :mark_name, "link")
 
     doc
-    |> marks(mark_name, opts)
+    |> do_marks(mark_name, opts)
     |> Enum.map(fn entry ->
       %{
         href: Map.get(entry.attrs, "href") || Map.get(entry.attrs, :href),
@@ -213,6 +259,10 @@ defmodule ProsemirrorEx.Extract do
         attrs: entry.attrs
       }
     end)
+  end
+
+  def links(%Node{}, opts) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
   end
 
   def links(other, _opts) do
@@ -233,6 +283,7 @@ defmodule ProsemirrorEx.Extract do
   def mentions(doc, opts \\ [])
 
   def mentions(%Node{} = doc, opts) when is_list(opts) do
+    Keyword.validate!(opts, @mentions_opts)
     node_names = resolve_node_names_opt(opts, :node_names, :node_name, ["mention"])
     node_name_set = MapSet.new(node_names)
     mark_name = Keyword.get(opts, :mark_name, "mention")
@@ -243,7 +294,7 @@ defmodule ProsemirrorEx.Extract do
     mark_mentions =
       if is_binary(mark_name) do
         doc
-        |> marks(mark_name, opts)
+        |> do_marks(mark_name, opts)
         |> reject_enclosed_mark_mentions(node_ranges)
         |> Enum.map(&mark_entry_to_mention/1)
       else
@@ -252,6 +303,10 @@ defmodule ProsemirrorEx.Extract do
 
     (node_mentions ++ mark_mentions)
     |> Enum.sort_by(& &1.pos)
+  end
+
+  def mentions(%Node{}, opts) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
   end
 
   def mentions(other, _opts) do
@@ -275,6 +330,7 @@ defmodule ProsemirrorEx.Extract do
   def nodes(doc, matcher, opts \\ [])
 
   def nodes(%Node{} = doc, matcher, opts) when is_list(opts) do
+    Keyword.validate!(opts, @nodes_opts)
     pred = build_node_matcher(matcher)
     include_text? = Keyword.get(opts, :include_text, false)
     skip_children? = Keyword.get(opts, :skip_children, false)
@@ -289,6 +345,10 @@ defmodule ProsemirrorEx.Extract do
       end
     end)
     |> Enum.reverse()
+  end
+
+  def nodes(%Node{}, _matcher, opts) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
   end
 
   def nodes(other, _matcher, _opts) do
@@ -308,6 +368,12 @@ defmodule ProsemirrorEx.Extract do
              (is_binary(type_or_types) or is_list(type_or_types) or
                 is_struct(type_or_types, NodeType)) do
     nodes(doc, type_or_types, opts)
+  end
+
+  def nodes_by_type(%Node{}, type_or_types, opts)
+      when is_binary(type_or_types) or is_list(type_or_types) or
+             is_struct(type_or_types, NodeType) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
   end
 
   def nodes_by_type(%Node{}, type_or_types, _opts) do
