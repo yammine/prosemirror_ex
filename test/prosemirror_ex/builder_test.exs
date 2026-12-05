@@ -241,6 +241,14 @@ defmodule ProsemirrorEx.BuilderTest do
       assert_raise ArgumentError, ~r/must specify nodeType or markType/, fn ->
         Builder.builders(schema, %{"bad" => %{"foo" => 1}})
       end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Builder.node(schema, "doc", nil, [], chekc: true)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
+        Builder.node(schema, "doc", nil, [], :not_a_list)
+      end
     end
   end
 end

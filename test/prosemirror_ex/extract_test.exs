@@ -618,6 +618,94 @@ defmodule ProsemirrorEx.ExtractTest do
       assert_raise ArgumentError, fn -> Extract.mentions("bad") end
       assert_raise ArgumentError, fn -> Extract.nodes("bad", "paragraph") end
     end
+
+    test "raises ArgumentError on unknown option keys across all option-taking functions" do
+      schema = rich_schema()
+
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "heading", %{"level" => 1}, [Schema.text(schema, "Title")]),
+          Schema.node(schema, "paragraph", nil, [
+            Schema.node(schema, "mention", %{"id" => "u1", "label" => "@alice"})
+          ])
+        ])
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Extract.headings(doc, nested: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Extract.headings(doc, min_lvl: 1)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Extract.toc(doc, nest: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Extract.marks(doc, "em", coalese: false)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Extract.links(doc, mark_names: "link")
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Extract.mentions(doc, node_types: ["mention"])
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Extract.nodes(doc, "paragraph", include_texts: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Extract.nodes_by_type(doc, "paragraph", skip_child: true)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
+        Extract.headings(doc, :not_a_list)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
+        Extract.toc(doc, :not_a_list)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
+        Extract.marks(doc, "em", :not_a_list)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
+        Extract.links(doc, :not_a_list)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
+        Extract.mentions(doc, :not_a_list)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
+        Extract.nodes(doc, "paragraph", :not_a_list)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
+        Extract.nodes_by_type(doc, "paragraph", :not_a_list)
+      end
+
+      # Text options forwarded through marks/links/mentions work alongside mark/mention opts
+      link = Schema.mark(schema, "link", %{"href" => "https://example.com"})
+
+      link_doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [
+            Schema.node(schema, "mention", %{"id" => "u1", "label" => "@alice"}, nil, [link])
+          ])
+        ])
+
+      assert [%{text: "[@alice]"}] =
+               Extract.links(link_doc,
+                 coalesce: false,
+                 leaf_text: fn n -> "[#{n.attrs["label"]}]" end
+               )
+    end
   end
 
   describe "property tests" do

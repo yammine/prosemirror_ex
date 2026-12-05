@@ -14,6 +14,12 @@ defmodule ProsemirrorEx.Text do
   @default_hard_break_text "\n"
   @default_wpm 200
 
+  @text_opts [:block_separator, :hard_break_text, :leaf_text]
+  @word_count_opts [:mode | @text_opts]
+  @char_count_opts [:unit, :mode, :include_whitespace | @text_opts]
+  @reading_time_opts [:wpm, :unit, :reading_unit, :mode | @text_opts]
+  @stats_opts [:wpm, :mode | @text_opts]
+
   @type leaf_text_resolver ::
           String.t()
           | (Node.t() -> String.t())
@@ -62,6 +68,19 @@ defmodule ProsemirrorEx.Text do
   def to_text(node, opts \\ [])
 
   def to_text(%Node{} = node, opts) when is_list(opts) do
+    Keyword.validate!(opts, @text_opts)
+    do_to_text(node, opts)
+  end
+
+  def to_text(%Node{}, opts) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
+  end
+
+  def to_text(other, _opts) do
+    raise ArgumentError, "Expected a %ProsemirrorEx.Model.Node{}, got: #{inspect(other)}"
+  end
+
+  defp do_to_text(%Node{} = node, opts) do
     block_sep =
       validate_block_separator!(Keyword.get(opts, :block_separator, @default_block_separator))
 
@@ -82,10 +101,6 @@ defmodule ProsemirrorEx.Text do
         resolver = fn leaf -> resolve_leaf_text(leaf, leaf_text_opt, hard_break_text) end
         Node.text_between(node, 0, size, block_sep, resolver)
     end
-  end
-
-  def to_text(other, _opts) do
-    raise ArgumentError, "Expected a %ProsemirrorEx.Model.Node{}, got: #{inspect(other)}"
   end
 
   @doc """
@@ -111,6 +126,8 @@ defmodule ProsemirrorEx.Text do
 
   def text_between(%Node{} = node, from, to, opts, _leaf_text)
       when is_integer(from) and is_integer(to) and is_list(opts) do
+    Keyword.validate!(opts, @text_opts)
+
     block_sep =
       validate_block_separator!(Keyword.get(opts, :block_separator, @default_block_separator))
 
@@ -166,13 +183,22 @@ defmodule ProsemirrorEx.Text do
   def word_count(doc, opts \\ [])
 
   def word_count(%Node{} = doc, opts) when is_list(opts) do
-    text = to_text(doc, opts)
-    mode = Keyword.get(opts, :mode, :whitespace)
-    count_words_in_text(text, mode)
+    Keyword.validate!(opts, @word_count_opts)
+    do_word_count(doc, opts)
+  end
+
+  def word_count(%Node{}, opts) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
   end
 
   def word_count(other, _opts) do
     raise ArgumentError, "Expected a %ProsemirrorEx.Model.Node{}, got: #{inspect(other)}"
+  end
+
+  defp do_word_count(doc, opts) do
+    text = do_to_text(doc, opts)
+    mode = Keyword.get(opts, :mode, :whitespace)
+    count_words_in_text(text, mode)
   end
 
   @doc """
@@ -187,7 +213,8 @@ defmodule ProsemirrorEx.Text do
   def char_count(doc, opts \\ [])
 
   def char_count(%Node{} = doc, opts) when is_list(opts) do
-    text = to_text(doc, opts)
+    Keyword.validate!(opts, @char_count_opts)
+    text = do_to_text(doc, opts)
     raw_unit = Keyword.get(opts, :unit) || Keyword.get(opts, :mode) || :graphemes
     include_ws? = Keyword.get(opts, :include_whitespace, true)
 
@@ -199,6 +226,10 @@ defmodule ProsemirrorEx.Text do
 
     target = if include_ws?, do: text, else: strip_whitespace(text)
     count_chars_in_text(target, unit)
+  end
+
+  def char_count(%Node{}, opts) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
   end
 
   def char_count(other, _opts) do
@@ -216,10 +247,15 @@ defmodule ProsemirrorEx.Text do
   def reading_time(doc, opts \\ [])
 
   def reading_time(%Node{} = doc, opts) when is_list(opts) do
+    Keyword.validate!(opts, @reading_time_opts)
     wpm = validate_wpm!(Keyword.get(opts, :wpm, @default_wpm))
     unit = Keyword.get(opts, :unit) || Keyword.get(opts, :reading_unit) || :minutes
-    words = word_count(doc, opts)
+    words = do_word_count(doc, opts)
     compute_reading_time(words, wpm, unit)
+  end
+
+  def reading_time(%Node{}, opts) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
   end
 
   def reading_time(other, _opts) do
@@ -233,9 +269,10 @@ defmodule ProsemirrorEx.Text do
   def stats(doc, opts \\ [])
 
   def stats(%Node{} = doc, opts) when is_list(opts) do
+    Keyword.validate!(opts, @stats_opts)
     wpm = validate_wpm!(Keyword.get(opts, :wpm, @default_wpm))
     word_mode = Keyword.get(opts, :mode, :whitespace)
-    text = to_text(doc, opts)
+    text = do_to_text(doc, opts)
 
     words = count_words_in_text(text, word_mode)
     graphemes = String.length(text)
@@ -256,6 +293,10 @@ defmodule ProsemirrorEx.Text do
       reading_time_minutes: minutes,
       reading_time_seconds: seconds
     }
+  end
+
+  def stats(%Node{}, opts) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
   end
 
   def stats(other, _opts) do

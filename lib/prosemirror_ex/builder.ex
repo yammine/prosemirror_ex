@@ -24,6 +24,7 @@ defmodule ProsemirrorEx.Builder do
   alias ProsemirrorEx.Model.{Fragment, Mark, MarkType, Node, NodeType, Schema, Utf16}
 
   @tag_regex ~r/<(\w+)>/
+  @node_opts [:check, :tags]
 
   @type tags :: %{String.t() => non_neg_integer()}
   @type built_node :: {Node.t(), tags()}
@@ -94,6 +95,7 @@ defmodule ProsemirrorEx.Builder do
   @spec node(Schema.t(), String.t(), map() | nil, [child()] | child(), opts()) :: built_node()
   def node(%Schema{} = schema, type_name, attrs, children, opts)
       when is_binary(type_name) and is_list(opts) do
+    Keyword.validate!(opts, @node_opts)
     node_type = Schema.node_type(schema, type_name)
     normalized_attrs = normalize_attrs(attrs)
     NodeType.check_attrs_map(node_type, normalized_attrs)
@@ -111,6 +113,10 @@ defmodule ProsemirrorEx.Builder do
 
     built = NodeType.create(node_type, computed_attrs, frag, nil)
     {built, tags}
+  end
+
+  def node(%Schema{}, type_name, _attrs, _children, opts) when is_binary(type_name) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
   end
 
   @doc """
