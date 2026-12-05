@@ -140,10 +140,23 @@ defmodule ProsemirrorEx.Model.Schema do
     # Step 6: Finalize MarkTypes, NodeTypes, ContentMatches, and back-references
     # using name-keyed ContentMatch DFAs backed by a compact compressed schema
     # bundle so nesting depth is unbounded and ETF size stays compact.
+    #
+    # Subschema hierarchy attached to top-level `schema.nodes`:
+    # - `top_node_name` (and `schema.top_node_type`): carries `core_schema` (all
+    #   nodes with packed ContentMatch DFAs, marks, top_node_type, and lbr) so
+    #   `doc.type.schema` is a full valid Schema.
+    # - non-leaf non-top nodes: carry `node_ref_schema` (all node names mapped
+    #   to lightweight `leaf_nodes` without DFA payloads, plus valid `"text"`
+    #   and `linebreak_replacement`) to avoid O(N^2) duplication of `core_schema`
+    #   in ETF serialization.
+    # - `lbr_name` (and `schema.linebreak_replacement`): carries `bare_schema`
+    #   (with `min_lbr_schema` on its lbr) so 2-hop lbr schema access works.
+    # - other leaf nodes (`text`, `image`, etc.): carry `leaf_bare_schema`
+    #   (`"text"` + `linebreak_replacement`), keeping document text nodes small.
     leaf_nodes =
       Map.new(nodes, fn {name, type} ->
         mark_set = if type.mark_set == [], do: [], else: nil
-        cm = if type.is_leaf, do: ContentMatch.empty(), else: nil
+        cm = if name == "text" or name == lbr_name, do: ContentMatch.empty(), else: nil
         {name, %{type | schema: nil, content_match: cm, mark_set: mark_set}}
       end)
 
@@ -152,7 +165,7 @@ defmodule ProsemirrorEx.Model.Schema do
       nodes: %{"text" => leaf_nodes["text"]},
       marks: %{},
       top_node_type: nil,
-      linebreak_replacement: lbr_name && leaf_nodes[lbr_name],
+      linebreak_replacement: nil,
       cached: %{}
     }
 
@@ -162,6 +175,24 @@ defmodule ProsemirrorEx.Model.Schema do
       marks: %{},
       top_node_type: nil,
       linebreak_replacement: lbr_name && %{leaf_nodes[lbr_name] | schema: min_lbr_schema},
+      cached: %{}
+    }
+
+    leaf_bare_schema = %__MODULE__{
+      spec: %{},
+      nodes: %{"text" => leaf_nodes["text"]},
+      marks: %{},
+      top_node_type: nil,
+      linebreak_replacement: lbr_name && leaf_nodes[lbr_name],
+      cached: %{}
+    }
+
+    node_ref_schema = %__MODULE__{
+      spec: %{},
+      nodes: leaf_nodes,
+      marks: %{},
+      top_node_type: nil,
+      linebreak_replacement: lbr_name && leaf_nodes[lbr_name],
       cached: %{}
     }
 
@@ -216,7 +247,15 @@ defmodule ProsemirrorEx.Model.Schema do
 
     top_nodes =
       Map.new(core_nodes, fn {name, core_type} ->
-        {name, %{core_type | schema: core_schema}}
+        node_schema =
+          cond do
+            name == top_node_name -> core_schema
+            name == lbr_name -> bare_schema
+            core_type.is_leaf -> leaf_bare_schema
+            true -> node_ref_schema
+          end
+
+        {name, %{core_type | schema: node_schema}}
       end)
 
     mark_schema = %__MODULE__{
@@ -260,7 +299,7 @@ defmodule ProsemirrorEx.Model.Schema do
       | nodes: top_nodes,
         marks: top_marks,
         top_node_type: top_nodes[top_node_name],
-        linebreak_replacement: lbr_name && %{leaf_nodes[lbr_name] | schema: bare_schema}
+        linebreak_replacement: lbr_name && top_nodes[lbr_name]
     }
   end
 
@@ -320,7 +359,7 @@ defmodule ProsemirrorEx.Model.Schema do
           nodes: %{"text" => Map.fetch!(raw_nodes, "text")},
           marks: %{},
           top_node_type: nil,
-          linebreak_replacement: lbr,
+          linebreak_replacement: nil,
           cached: %{}
         }
 
