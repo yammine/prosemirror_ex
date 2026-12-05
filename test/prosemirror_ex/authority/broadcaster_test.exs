@@ -133,8 +133,17 @@ defmodule ProsemirrorEx.Authority.BroadcasterTest do
     end
 
     test "returns {:error, reason} when broadcaster init fails" do
-      Elixir.Process.flag(:trap_exit, true)
       schema = test_schema()
+
+      # Server.start/1 never links, so init failure requires no trap_exit on OTP 25+
+      assert {:error, :cannot_connect} =
+               Server.start(schema: schema, broadcaster: FailingInitBroadcaster)
+
+      assert {:error, :missing_pubsub} =
+               Server.start(schema: schema, broadcaster: {PhoenixPubSub, []})
+
+      # Server.start_link/1 also surfaces init errors cleanly when trapping exits
+      Elixir.Process.flag(:trap_exit, true)
 
       assert {:error, :cannot_connect} =
                Server.start_link(schema: schema, broadcaster: FailingInitBroadcaster)

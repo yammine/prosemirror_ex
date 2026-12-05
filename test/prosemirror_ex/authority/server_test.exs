@@ -919,7 +919,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
 
       {:ok, sup} =
         Supervisor.start_link(
-          [{Server, schema: schema, doc: doc_node, idle_timeout: 100, id: :idle_srv}],
+          [{Server, schema: schema, doc: doc_node, idle_timeout: 200, id: :idle_srv}],
           strategy: :one_for_one
         )
 
@@ -928,9 +928,9 @@ defmodule ProsemirrorEx.Authority.ServerTest do
 
       [{:idle_srv, pid1, :worker, [Server]}] = Supervisor.which_children(sup)
 
-      # Client activity keeps server alive past initial 100ms timeout
-      for idx <- 1..3 do
-        Process.sleep(50)
+      # Client activity keeps server alive past initial 200ms timeout (6 * 45ms = 270ms > 200ms)
+      for idx <- 1..6 do
+        Process.sleep(45)
         assert Process.alive?(pid1)
 
         assert {:ok, ^idx} =
@@ -942,7 +942,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
       # Unexpected handle_info does NOT keep process alive forever
       send(pid1, :noise)
       ref = Process.monitor(pid1)
-      assert_receive {:DOWN, ^ref, :process, ^pid1, :normal}, 500
+      assert_receive {:DOWN, ^ref, :process, ^pid1, :normal}, 1_000
     end
 
     test "hibernate_after hibernates and wakes cleanly alongside idle_timeout" do
@@ -950,17 +950,38 @@ defmodule ProsemirrorEx.Authority.ServerTest do
       {doc_node, _} = doc([p(["hib"])])
 
       server =
-        start_server(schema: schema, doc: doc_node, hibernate_after: 20, idle_timeout: 500)
+        start_server(schema: schema, doc: doc_node, hibernate_after: 20, idle_timeout: 2_000)
 
-      Process.sleep(60)
+      assert wait_until(
+               fn ->
+                 Process.info(server, :current_function) in [
+                   {:current_function, {:erlang, :hibernate, 3}},
+                   {:current_function, {:gen_server, :loop_hibernate, 4}}
+                 ]
+               end,
+               500
+             )
+
       assert Process.alive?(server)
-
-      assert Process.info(server, :current_function) in [
-               {:current_function, {:erlang, :hibernate, 3}},
-               {:current_function, {:gen_server, :loop_hibernate, 4}}
-             ]
-
       assert {_doc, 0} = Server.get_doc(server)
+    end
+  end
+
+  defp wait_until(fun, timeout_ms) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    do_wait_until(fun, deadline)
+  end
+
+  defp do_wait_until(fun, deadline) do
+    if fun.() do
+      true
+    else
+      if System.monotonic_time(:millisecond) < deadline do
+        Process.sleep(10)
+        do_wait_until(fun, deadline)
+      else
+        false
+      end
     end
   end
 
@@ -1072,9 +1093,15 @@ defmodule ProsemirrorEx.Authority.ServerTest do
       {doc_json, 2} = Server.get_doc(server)
       assert Node.text_content(Node.from_json(schema, doc_json)) == "hello world!"
 
-      # Error tuple, invalid return, and raised exception roll back without broadcast
+      # Error tuple, invalid return, non-Step structs, improper list, and raise roll back cleanly
       assert {:error, :nope} = Server.transform(server, "srv", fn _ -> {:error, :nope} end)
       assert {:error, :invalid_transform} = Server.transform(server, "srv", fn _ -> :bad end)
+
+      assert {:error, :invalid_transform} =
+               Server.transform(server, "srv", fn d -> %{doc: d, steps: [d]} end)
+
+      assert {:error, :invalid_transform} =
+               Server.transform(server, "srv", fn d -> %{doc: d, steps: [d | :improper]} end)
 
       assert {:error, {:transform_failed, "boom"}} =
                Server.transform(server, "srv", fn _ -> raise "boom" end)
@@ -1279,15 +1306,19 @@ defmodule ProsemirrorEx.Authority.ServerTest do
       schema = make_schema()
       {doc_node, _} = doc([p(["ok"])])
 
-      # Option validation for :max_idempotency_keys
-      Process.flag(:trap_exit, true)
-
+      # Option validation for :max_idempotency_keys (no exit signal on OTP 25+)
       for bad <- [0, -5, "10", 2.5] do
         assert {:error, {:invalid_option, :max_idempotency_keys}} =
                  Server.start_link(schema: schema, doc: doc_node, max_idempotency_keys: bad)
+
+        assert {:error, {:invalid_option, :max_idempotency_keys}} =
+                 Server.start(schema: schema, doc: doc_node, max_idempotency_keys: bad)
       end
 
-      Process.flag(:trap_exit, false)
+      # Unlinked start/1 works cleanly without trapping exits
+      assert {:ok, unlinked} = Server.start(schema: schema, doc: doc_node)
+      assert Server.get_version(unlinked) == 0
+      assert :ok = GenServer.stop(unlinked)
 
       server =
         start_server(

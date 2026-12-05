@@ -75,18 +75,45 @@ defmodule ProsemirrorEx.Authority.Server do
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
+    with {:ok, init_opts, gen_opts} <- prepare_start_opts(opts) do
+      GenServer.start_link(__MODULE__, init_opts, gen_opts)
+    end
+  end
+
+  @doc """
+  Start an unlinked `Authority.Server` process.
+
+  Accepts the same options as `start_link/1`.
+  """
+  @spec start(keyword()) :: GenServer.on_start()
+  def start(opts) do
+    with {:ok, init_opts, gen_opts} <- prepare_start_opts(opts) do
+      GenServer.start(__MODULE__, init_opts, gen_opts)
+    end
+  end
+
+  defp prepare_start_opts(opts) do
     {name, opts} = Keyword.pop(opts, :name)
     {hibernate_after, opts} = Keyword.pop(opts, :hibernate_after)
 
-    if hibernate_after != nil and (not is_integer(hibernate_after) or hibernate_after < 0) do
-      {:error, {:invalid_option, :hibernate_after}}
-    else
+    with :ok <- validate_non_neg_int_or_nil(hibernate_after, :hibernate_after),
+         {:ok, _schema} <- fetch_schema(opts),
+         {:ok, _cfg} <- parse_server_opts(opts),
+         :ok <- validate_doc_option_exclusivity(opts) do
       gen_opts =
         []
         |> maybe_put_opt(:name, name)
         |> maybe_put_opt(:hibernate_after, hibernate_after)
 
-      GenServer.start_link(__MODULE__, opts, gen_opts)
+      {:ok, opts, gen_opts}
+    end
+  end
+
+  defp validate_doc_option_exclusivity(opts) do
+    if Keyword.get(opts, :doc) != nil and Keyword.get(opts, :doc_json) != nil do
+      {:error, {:invalid_option, "Pass either :doc or :doc_json, not both"}}
+    else
+      :ok
     end
   end
 
@@ -954,10 +981,12 @@ defmodule ProsemirrorEx.Authority.Server do
   end
 
   defp extract_transform_steps(tr) do
-    if is_map(tr) and is_list(Map.get(tr, :steps)) and match?(%Node{}, Map.get(tr, :doc)) do
+    raw_steps = if is_map(tr), do: Map.get(tr, :steps), else: nil
+
+    if is_map(tr) and proper_list?(raw_steps) and match?(%Node{}, Map.get(tr, :doc)) do
       steps = Transform.steps(tr)
 
-      if Enum.all?(steps, &is_struct/1) do
+      if Enum.all?(steps, &valid_step_struct?/1) do
         {:ok, steps}
       else
         {:error, :invalid_transform}
@@ -966,6 +995,14 @@ defmodule ProsemirrorEx.Authority.Server do
       {:error, :invalid_transform}
     end
   end
+
+  defp valid_step_struct?(%mod{}) do
+    Code.ensure_loaded?(mod) and
+      function_exported?(mod, :apply, 2) and
+      function_exported?(mod, :step_map, 1)
+  end
+
+  defp valid_step_struct?(_), do: false
 
   defp deserialize_steps(schema, steps_json) do
     steps_json
