@@ -325,11 +325,13 @@ defmodule ProsemirrorEx.Tables.Schema do
     end
   end
 
-  defp parse_positive_int(val) when is_integer(val) and val > 0, do: val
+  @max_span 1_000
+
+  defp parse_positive_int(val) when is_integer(val) and val > 0, do: min(val, @max_span)
 
   defp parse_positive_int(val) when is_binary(val) do
     case Integer.parse(String.trim(val)) do
-      {n, ""} when n > 0 -> n
+      {n, ""} when n > 0 -> min(n, @max_span)
       _ -> nil
     end
   end

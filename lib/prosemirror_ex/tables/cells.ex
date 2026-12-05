@@ -172,18 +172,19 @@ defmodule ProsemirrorEx.Tables.Cells do
       when is_integer(rows) and rows > 0 and is_integer(cols) and cols > 0 do
     types = TablesSchema.table_node_types(schema)
     with_header? = Keyword.get(opts, :with_header_row, false)
+    empty_cell = NodeType.create_and_fill_with_lookup(types["cell"], nil, nil, nil, schema)
+
+    empty_header =
+      if with_header? and types["header_cell"] != nil do
+        NodeType.create_and_fill_with_lookup(types["header_cell"], nil, nil, nil, schema)
+      else
+        empty_cell
+      end
 
     row_nodes =
       Enum.map(0..(rows - 1), fn r ->
-        cell_type =
-          if r == 0 and with_header? and types["header_cell"] != nil do
-            types["header_cell"]
-          else
-            types["cell"]
-          end
-
-        cells = Enum.map(1..cols, fn _ -> NodeType.create_and_fill(cell_type) end)
-        NodeType.create(types["row"], nil, cells)
+        cell = if r == 0 and with_header?, do: empty_header, else: empty_cell
+        NodeType.create(types["row"], nil, List.duplicate(cell, cols))
       end)
 
     NodeType.create(types["table"], nil, row_nodes)
@@ -483,7 +484,8 @@ defmodule ProsemirrorEx.Tables.Cells do
                "rowspan" => 1,
                "colwidth" => if(cw_val, do: [cw_val], else: nil)
              }),
-           %Node{} = created <- NodeType.create_and_fill(cell_type, attrs) do
+           %Node{} = created <-
+             NodeType.create_and_fill_with_lookup(cell_type, attrs, nil, nil, schema) do
         {:cont, {:ok, [created | acc]}}
       else
         nil -> {:halt, {:error, :cannot_create_cell}}

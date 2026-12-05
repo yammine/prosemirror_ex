@@ -300,7 +300,11 @@ defmodule ProsemirrorEx.Model.ContentMatch do
     finished = match_fragment(match, after_frag, start_index)
 
     if finished != nil and (not to_end or finished.valid_end) do
-      nodes = rev_types |> Enum.reverse() |> Enum.map(&NodeType.create_and_fill/1)
+      nodes =
+        rev_types
+        |> Enum.reverse()
+        |> Enum.map(&NodeType.create_and_fill_with_lookup(&1, nil, nil, nil, match))
+
       {Fragment.from(nodes), seen}
     else
       edges = get_edges(match)
@@ -697,12 +701,35 @@ defmodule ProsemirrorEx.Model.ContentMatch do
 
     {cms_tuple, cm_idx_map} = compact_cms_tuple(nodes_sorted, idx_map)
     nodes_tuple = encode_nodes_tuple(nodes_sorted, cm_idx_map)
-    marks_list = if subset_names == :all, do: encode_marks_list(marks), else: []
+    marks_list = encode_marks_for_nodes(nodes_sorted, marks, subset_names)
 
     effective_top = if Map.has_key?(idx_map, top_node_name), do: top_node_name, else: nil
     effective_lbr = if Map.has_key?(idx_map, lbr_name), do: lbr_name, else: nil
 
     {:schema_data, nodes_tuple, cms_tuple, marks_list, effective_top, effective_lbr}
+  end
+
+  defp encode_marks_for_nodes(_nodes_sorted, marks, :all), do: encode_marks_list(marks)
+
+  defp encode_marks_for_nodes(nodes_sorted, marks, _subset_names) do
+    referenced =
+      Enum.reduce(nodes_sorted, MapSet.new(), fn {_name, nt}, acc ->
+        case nt.mark_set do
+          list when is_list(list) and list != [] ->
+            Enum.reduce(list, acc, &MapSet.put(&2, &1.name))
+
+          _ ->
+            acc
+        end
+      end)
+
+    if MapSet.size(referenced) == 0 do
+      []
+    else
+      marks
+      |> Map.take(MapSet.to_list(referenced))
+      |> encode_marks_list()
+    end
   end
 
   defp compact_cms_tuple(nodes_sorted, idx_map) do
@@ -910,6 +937,65 @@ defmodule ProsemirrorEx.Model.ContentMatch do
   def hydrate_self(_cm, %NodeType{} = type), do: type
 
   @doc false
+  @spec share_lookup(t() | nil, t() | nil) :: t() | nil
+  def share_lookup(
+        %__MODULE__{states: states, node_types: nil} = inner,
+        %__MODULE__{node_types: node_types, schema_meta: meta}
+      )
+      when is_map(states) and is_map(node_types) and (is_nil(meta) or is_map(meta)) do
+    %{inner | node_types: node_types, schema_meta: meta}
+  end
+
+  def share_lookup(inner, _parent_cm), do: inner
+
+  @doc false
+  @spec edges_covered_by?(t() | nil, %{String.t() => NodeType.t()}) :: boolean()
+  def edges_covered_by?(nil, _nodes), do: true
+  def edges_covered_by?(%__MODULE__{states: nil}, _nodes), do: true
+
+  def edges_covered_by?(%__MODULE__{states: states, wrap_cache: wc}, nodes)
+      when is_map(states) and not is_struct(states) and is_map(nodes) do
+    valid_wrap_cache_names_in?(wc, nodes) and
+      Enum.all?(states, fn
+        {_sid, state} when is_map(state) and not is_struct(state) ->
+          edges = Map.get(state, :edges)
+          state_wc = Map.get(state, :wrap_cache)
+
+          proper_list?(edges) and
+            Enum.all?(edges, fn
+              {name, _tid} when is_binary(name) -> Map.has_key?(nodes, name)
+              {%NodeType{}, _tid} -> true
+              _ -> false
+            end) and
+            valid_wrap_cache_names_in?(state_wc, nodes)
+
+        _ ->
+          false
+      end)
+  end
+
+  def edges_covered_by?(_other, _nodes), do: false
+
+  defp valid_wrap_cache_names_in?(nil, _nodes), do: true
+
+  defp valid_wrap_cache_names_in?(wc, nodes) when is_map(wc) and not is_struct(wc) do
+    Enum.all?(wc, fn
+      {k, list} when is_binary(k) ->
+        proper_list?(list) and
+          Enum.all?(list, fn
+            name when is_binary(name) -> Map.has_key?(nodes, name)
+            %NodeType{} -> true
+            _ -> false
+          end)
+
+      _ ->
+        false
+    end)
+  end
+
+  defp valid_wrap_cache_names_in?(_wc, _nodes), do: false
+
+  @doc false
   @spec all_resolvable?([term()]) :: boolean()
   def all_resolvable?(cms) when is_list(cms) do
     acc = %{cms: MapSet.new(), schema_data: %{}}
@@ -1019,10 +1105,10 @@ defmodule ProsemirrorEx.Model.ContentMatch do
 
   defp maybe_share_nodes(
          %__MODULE__{node_types: nil, schema_meta: {:schema_data, _, _, _, _, _}} = inner,
-         %__MODULE__{node_types: node_types, schema_meta: nil}
+         %__MODULE__{node_types: node_types, schema_meta: meta}
        )
-       when is_map(node_types) do
-    %{inner | node_types: node_types, schema_meta: nil}
+       when is_map(node_types) and (is_nil(meta) or is_map(meta)) do
+    %{inner | node_types: node_types, schema_meta: meta}
   end
 
   defp maybe_share_nodes(inner, _match), do: ensure_resolved(inner)
@@ -1085,7 +1171,17 @@ defmodule ProsemirrorEx.Model.ContentMatch do
         {name, nt}
       end)
 
-    lbr_node = build_hydrated_lbr_node(lbr_name, raw_nodes)
+    bare_text = %{Map.fetch!(raw_nodes, "text") | schema: nil, content_match: empty()}
+    lbr_node = build_hydrated_lbr_node(lbr_name, raw_nodes, bare_text)
+
+    node_schema = %Schema{
+      spec: %{},
+      nodes: %{"text" => bare_text},
+      marks: %{},
+      top_node_type: nil,
+      linebreak_replacement: lbr_node,
+      cached: %{}
+    }
 
     hydrated_schema = %Schema{
       spec: %{},
@@ -1098,7 +1194,8 @@ defmodule ProsemirrorEx.Model.ContentMatch do
 
     hydrated_nodes =
       Map.new(raw_nodes, fn {name, nt} ->
-        {name, %{nt | schema: hydrated_schema}}
+        attached_schema = if name == top_node_name, do: hydrated_schema, else: node_schema
+        {name, %{nt | schema: attached_schema}}
       end)
 
     {hydrated_nodes, hydrated_schema}
@@ -1148,21 +1245,21 @@ defmodule ProsemirrorEx.Model.ContentMatch do
     }
   end
 
-  defp build_hydrated_lbr_node(nil, _raw_nodes), do: nil
+  defp build_hydrated_lbr_node(nil, _raw_nodes, _bare_text), do: nil
 
-  defp build_hydrated_lbr_node(lbr_name, raw_nodes) do
+  defp build_hydrated_lbr_node(lbr_name, raw_nodes, bare_text) do
     lbr = Map.fetch!(raw_nodes, lbr_name)
 
     min_lbr_schema = %Schema{
       spec: %{},
-      nodes: %{"text" => Map.fetch!(raw_nodes, "text")},
+      nodes: %{"text" => bare_text},
       marks: %{},
       top_node_type: nil,
       linebreak_replacement: nil,
       cached: %{}
     }
 
-    %{lbr | schema: min_lbr_schema}
+    %{lbr | schema: min_lbr_schema, content_match: empty()}
   end
 
   defp proper_list?([]), do: true
@@ -1661,46 +1758,63 @@ defmodule ProsemirrorEx.Model.ContentMatch do
        when is_map(meta) do
     raw_nt = Map.fetch!(node_types, name)
 
-    lbr_node =
-      case meta.lbr_name && Map.get(node_types, meta.lbr_name) do
-        nil ->
-          nil
+    if raw_nt.schema != nil do
+      raw_nt
+    else
+      text_nt = Map.get(node_types, "text")
+      bare_text = text_nt && %{text_nt | schema: nil, content_match: empty()}
 
-        lbr ->
-          text_nt = Map.get(node_types, "text")
-          bare_text = text_nt && %{text_nt | schema: nil}
+      lbr_node =
+        case meta.lbr_name && Map.get(node_types, meta.lbr_name) do
+          nil ->
+            nil
 
-          min_lbr_schema = %Schema{
+          lbr ->
+            min_lbr_schema = %Schema{
+              spec: %{},
+              nodes: %{"text" => bare_text},
+              marks: %{},
+              top_node_type: nil,
+              linebreak_replacement: nil,
+              cached: %{}
+            }
+
+            %{lbr | schema: min_lbr_schema, content_match: empty()}
+        end
+
+      attached_schema =
+        if meta.top_node_name != nil and name == meta.top_node_name do
+          %Schema{
             spec: %{},
-            nodes: %{"text" => bare_text},
-            marks: %{},
-            top_node_type: nil,
-            linebreak_replacement: nil,
+            nodes: node_types,
+            marks: meta.marks,
+            top_node_type: Map.get(node_types, meta.top_node_name),
+            linebreak_replacement: lbr_node,
             cached: %{}
           }
+        else
+          %Schema{
+            spec: %{},
+            nodes: if(bare_text, do: %{"text" => bare_text}, else: %{}),
+            marks: %{},
+            top_node_type: nil,
+            linebreak_replacement: lbr_node,
+            cached: %{}
+          }
+        end
 
-          %{lbr | schema: min_lbr_schema}
-      end
+      hydrated_cm =
+        case raw_nt.content_match do
+          %__MODULE__{states: states, node_types: nil, schema_meta: nil} = inner_cm
+          when is_map(states) ->
+            %{inner_cm | node_types: node_types, schema_meta: meta}
 
-    hydrated_schema = %Schema{
-      spec: %{},
-      nodes: node_types,
-      marks: meta.marks,
-      top_node_type: meta.top_node_name && Map.get(node_types, meta.top_node_name),
-      linebreak_replacement: lbr_node,
-      cached: %{}
-    }
+          other ->
+            other
+        end
 
-    hydrated_cm =
-      case raw_nt.content_match do
-        %__MODULE__{states: states} = inner_cm when is_map(states) ->
-          %{inner_cm | node_types: node_types, schema_meta: meta}
-
-        other ->
-          other
-      end
-
-    %{raw_nt | schema: hydrated_schema, content_match: hydrated_cm}
+      %{raw_nt | schema: attached_schema, content_match: hydrated_cm}
+    end
   end
 
   defp edge_target_id(%__MODULE__{state_id: id}), do: id

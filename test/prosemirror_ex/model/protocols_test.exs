@@ -147,6 +147,25 @@ defmodule ProsemirrorEx.Model.ProtocolsTest do
       range = ProsemirrorEx.Model.ResolvedPos.block_range(rpos, rpos_end)
       assert inspect(range, limit: 2) =~ "..."
     end
+
+    test "Schema inspect produces concise summary instead of dumping raw DFA states" do
+      basic = ProsemirrorEx.Schema.Basic.schema()
+      expected = "#ProsemirrorEx.Model.Schema<top: \"doc\", nodes: 9, marks: 4>"
+
+      assert inspect(basic) == expected
+      assert inspect(basic, limit: :infinity) == expected
+      assert byte_size(inspect(basic, limit: :infinity)) < 100
+
+      # Minimal subschema with top_node_type: nil
+      node_subschema = basic.nodes["paragraph"].schema
+
+      assert inspect(node_subschema) ==
+               "#ProsemirrorEx.Model.Schema<top: nil, nodes: 1, marks: 0>"
+
+      # Malformed schema struct never crashes inspect/1
+      malformed = %Schema{nodes: nil, marks: nil, top_node_type: :bad}
+      assert inspect(malformed) == "#ProsemirrorEx.Model.Schema<top: nil, nodes: 0, marks: 0>"
+    end
   end
 
   describe "String.Chars protocol" do

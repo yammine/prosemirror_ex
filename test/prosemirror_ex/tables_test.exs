@@ -883,6 +883,97 @@ defmodule ProsemirrorEx.TablesTest do
                  schema.nodes["text"]
                end)
     end
+
+    test "create_table/3 preserves :persistent_term zero-copy sharing across process boundaries" do
+      key = {:tables_pt_sharing, System.unique_integer([:positive])}
+      on_exit(fn -> Schema.unregister(key) end)
+
+      schema = table_schema(table_group: "block", cell_content: "block+")
+      :ok = Schema.register(key, schema)
+      pt_schema = Schema.fetch!(key)
+
+      table = Tables.create_table(pt_schema, 50, 5)
+      assert :ok == Node.check(table)
+      assert Node.child_count(table) == 50
+
+      # Inner paragraph nodes use canonical pt_schema.nodes["paragraph"]
+      first_cell = table |> Node.first_child() |> Node.first_child()
+      first_p = Node.first_child(first_cell)
+      assert first_p.type == pt_schema.nodes["paragraph"]
+
+      parent = self()
+
+      receiver =
+        spawn(fn ->
+          receive do
+            {:table, t} ->
+              :erlang.garbage_collect()
+              {:memory, mem} = Process.info(self(), :memory)
+              send(parent, {:recv_mem, mem, Node.child_count(t)})
+          end
+        end)
+
+      send(receiver, {:table, table})
+
+      assert_receive {:recv_mem, recv_mem, 50}
+
+      # Without :persistent_term sharing this blew up to ~4.12 MB; with sharing it matches from_json (~143 KB)
+      assert recv_mem < 300_000
+    end
+
+    test "TableMap and FixTables bound extreme colspan/rowspan values to prevent amplification DoS" do
+      schema = table_schema(table_group: "block")
+
+      extreme_table =
+        Schema.node(schema, "table", nil, [
+          row(schema, [cell(schema, "a", %{"colspan" => 10_000_000})]),
+          row(schema, [cell(schema, "b")])
+        ])
+
+      tmap = TableMap.get(extreme_table)
+      assert tmap.width == 1
+      assert tmap.height == 2
+      assert length(tmap.map) == 2
+
+      assert Enum.any?(tmap.problems, fn prob ->
+               prob.type == :bad_span and prob.attr == "colspan" and prob.value == 10_000_000
+             end)
+
+      doc = Schema.node(schema, "doc", nil, [extreme_table])
+      assert {:ok, fixed_tr} = Tables.fix_tables(doc)
+      fixed_table = Node.first_child(fixed_tr.doc)
+      assert TableMap.get(fixed_table).problems == nil
+
+      fixed_cell = fixed_table |> Node.first_child() |> Node.first_child()
+      assert fixed_cell.attrs["colspan"] == 1
+
+      # Boundary check: 1_000 is allowed (HTML5 max), 1_001 is rejected as :bad_span
+      over_limit_table =
+        Schema.node(schema, "table", nil, [
+          row(schema, [cell(schema, "x", %{"colspan" => 1_001, "rowspan" => 1_001})])
+        ])
+
+      over_map = TableMap.get(over_limit_table)
+      assert over_map.width == 1
+      assert length(Enum.filter(over_map.problems, &(&1.type == :bad_span))) == 2
+
+      at_limit_table =
+        Schema.node(schema, "table", nil, [
+          row(schema, [cell(schema, "ok", %{"colspan" => 1_000})])
+        ])
+
+      at_limit_map = TableMap.get(at_limit_table)
+      assert at_limit_map.width == 1_000
+      assert at_limit_map.problems == nil
+
+      # DOM parse rules also clamp extreme colspan/rowspan strings to 1_000
+      [rule] = Tables.dom_nodes()["table_cell"]["parseDOM"]
+
+      assert rule["getAttrs"].(%{attrs: %{"colspan" => "10000000", "rowspan" => "999999"}}) == %{
+               "colspan" => 1_000,
+               "rowspan" => 1_000
+             }
+    end
   end
 
   # ── Property Tests ───────────────────────────────────────────────────

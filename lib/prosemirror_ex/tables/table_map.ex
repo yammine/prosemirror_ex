@@ -12,6 +12,10 @@ defmodule ProsemirrorEx.Tables.TableMap do
 
   alias ProsemirrorEx.Model.{Fragment, Node}
 
+  # HTML5 colspan specification upper bound; prevents memory/CPU amplification
+  # from untrusted cells with extreme colspan/rowspan values.
+  @max_span 1_000
+
   defmodule Rect do
     @moduledoc """
     Rectangular cell range within a `TableMap` (`left`, `top`, `right`, `bottom`),
@@ -292,7 +296,8 @@ defmodule ProsemirrorEx.Tables.TableMap do
     end
   end
 
-  defp parse_span(val, _attr, _r, _col, _pos, probs) when is_integer(val) and val >= 1 do
+  defp parse_span(val, _attr, _r, _col, _pos, probs)
+       when is_integer(val) and val >= 1 and val <= @max_span do
     {val, probs}
   end
 

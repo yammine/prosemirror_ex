@@ -156,6 +156,34 @@ defimpl Inspect, for: ProsemirrorEx.Model.NodeRange do
   end
 end
 
+defimpl Inspect, for: ProsemirrorEx.Model.Schema do
+  import Inspect.Algebra
+
+  def inspect(%ProsemirrorEx.Model.Schema{} = schema, opts) do
+    top =
+      case schema.top_node_type do
+        %ProsemirrorEx.Model.NodeType{name: name} -> name
+        _ -> nil
+      end
+
+    node_count =
+      if is_map(schema.nodes) and not is_struct(schema.nodes), do: map_size(schema.nodes), else: 0
+
+    mark_count =
+      if is_map(schema.marks) and not is_struct(schema.marks), do: map_size(schema.marks), else: 0
+
+    concat([
+      "#ProsemirrorEx.Model.Schema<top: ",
+      to_doc(top, opts),
+      ", nodes: ",
+      Integer.to_string(node_count),
+      ", marks: ",
+      Integer.to_string(mark_count),
+      ">"
+    ])
+  end
+end
+
 defimpl String.Chars, for: ProsemirrorEx.Model.Node do
   def to_string(node) do
     ProsemirrorEx.Model.Node.debug_string(node)

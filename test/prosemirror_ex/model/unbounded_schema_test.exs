@@ -222,16 +222,23 @@ defmodule ProsemirrorEx.Model.UnboundedSchemaTest do
 
       bq = NodeType.create_and_fill(core.nodes["blockquote"])
       assert :ok == Node.check(bq)
-      assert {:ok, _} = Schema.validate(bq.type.schema)
+      assert Schema.valid_node_type_fields?("blockquote", bq.type)
+
+      assert %Schema{top_node_type: nil, nodes: %{"text" => %NodeType{name: "text"}}} =
+               bq.type.schema
 
       bl = NodeType.create_and_fill(core.nodes["bullet_list"])
       assert :ok == Node.check(bl)
-      assert {:ok, _} = Schema.validate(bl.type.schema)
+      assert Schema.valid_node_type_fields?("bullet_list", bl.type)
+
+      assert %Schema{top_node_type: nil, nodes: %{"text" => %NodeType{name: "text"}}} =
+               bl.type.schema
+
       assert Node.first_child(bl).type.name == "list_item"
       assert Node.first_child(Node.first_child(bl)).type.name == "paragraph"
     end
 
-    test "ContentMatch APIs work on doc.type.schema.nodes and hydrated_node.type.schema passes validate/1" do
+    test "ContentMatch APIs work on doc.type.schema.nodes and hydrated non-top nodes carry compact node_schema" do
       schema = list_schema()
 
       doc =
@@ -245,7 +252,9 @@ defmodule ProsemirrorEx.Model.UnboundedSchemaTest do
                ContentMatch.default_type(core.nodes["blockquote"].content_match)
 
       {edge_nt, _next} = ContentMatch.edge(core.nodes["blockquote"].content_match, 0)
-      assert {:ok, _} = Schema.validate(edge_nt.schema)
+      assert Schema.valid_node_type_fields?(edge_nt.name, edge_nt)
+      assert %Schema{top_node_type: nil} = edge_nt.schema
+      assert Map.keys(edge_nt.schema.nodes) == ["text"]
 
       assert ContentMatch.inline_content(core.nodes["paragraph"].content_match) == true
 
@@ -256,7 +265,8 @@ defmodule ProsemirrorEx.Model.UnboundedSchemaTest do
         )
 
       assert Enum.map(bq_wrappers, & &1.name) == ["paragraph"]
-      assert {:ok, _} = Schema.validate(hd(bq_wrappers).schema)
+      assert Schema.valid_node_type_fields?("paragraph", hd(bq_wrappers))
+      assert %Schema{top_node_type: nil} = hd(bq_wrappers).schema
 
       bl_wrappers =
         ContentMatch.find_wrapping(
@@ -267,7 +277,9 @@ defmodule ProsemirrorEx.Model.UnboundedSchemaTest do
       assert Enum.map(bl_wrappers, & &1.name) == ["list_item", "paragraph"]
 
       Enum.each(bl_wrappers, fn wt ->
-        assert {:ok, _} = Schema.validate(wt.schema)
+        assert Schema.valid_node_type_fields?(wt.name, wt)
+        assert %Schema{top_node_type: nil} = wt.schema
+        assert Map.keys(wt.schema.nodes) == ["text"]
       end)
 
       filled =
@@ -279,9 +291,40 @@ defmodule ProsemirrorEx.Model.UnboundedSchemaTest do
 
       assert %Fragment{} = filled
       assert Fragment.first_child(filled).type.name == "paragraph"
+      assert %Schema{top_node_type: nil} = Fragment.first_child(filled).type.schema
+      assert Map.keys(Fragment.first_child(filled).type.schema.nodes) == ["text"]
 
       {bq_edge, _} = ContentMatch.edge(doc.type.content_match, 1)
-      assert {:ok, _} = Schema.validate(bq_edge.schema)
+      assert Schema.valid_node_type_fields?(bq_edge.name, bq_edge)
+      assert %Schema{top_node_type: nil} = bq_edge.schema
+      assert Map.keys(bq_edge.schema.nodes) == ["text"]
+    end
+
+    test "leaf-only :schema_data pruning preserves marks declared on leaf nodes" do
+      schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "paragraph+"}},
+            {"paragraph", %{"content" => "(text | badge)*", "group" => "block"}},
+            {"blockquote", %{"content" => "paragraph+", "group" => "block"}},
+            {"text", %{"group" => "inline"}},
+            {"badge", %{"inline" => true, "marks" => "em"}}
+          ],
+          "marks" => [
+            {"em", %{}},
+            {"strong", %{}}
+          ]
+        })
+
+      assert {:ok, ^schema} = Schema.validate(schema)
+
+      assert %NodeType{name: "badge"} =
+               badge_nt = ContentMatch.default_type(schema.nodes["paragraph"].content_match)
+
+      assert NodeType.allows_mark_type(badge_nt, schema.marks["em"])
+      refute NodeType.allows_mark_type(badge_nt, schema.marks["strong"])
+      assert %Schema{top_node_type: nil} = badge_nt.schema
+      assert Map.keys(badge_nt.schema.nodes) == ["text"]
     end
   end
 

@@ -174,7 +174,10 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
       assert {:ok, _} = Schema.validate(doc.type.schema)
 
       {bq_edge, _} = ContentMatch.edge(doc.type.content_match, 1)
-      assert {:ok, _} = Schema.validate(bq_edge.schema)
+      assert Schema.valid_node_type_fields?(bq_edge.name, bq_edge)
+
+      assert %Schema{top_node_type: nil, nodes: %{"text" => %NodeType{name: "text"}}} =
+               bq_edge.schema
 
       %Schema{} = basic = Basic.schema()
 
@@ -1333,7 +1336,94 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
       hydrated_doc = NodeType.create_and_fill(lbr_schema.nodes["doc"])
       assert %Node{} = hydrated_doc
       assert {:ok, _} = Schema.validate(hydrated_doc.type.schema)
-      assert {:ok, _} = Schema.validate(hd(hydrated_doc.content.content).type.schema)
+      first_child = hd(hydrated_doc.content.content)
+      assert Schema.valid_node_type_fields?(first_child.type.name, first_child.type)
+      assert %Schema{top_node_type: nil} = first_child.type.schema
+      assert first_child.type.schema.linebreak_replacement.name == "hard_break"
+    end
+
+    test "rejects poisoned top_node_type.schema.nodes entries and uncovered edges in subschemas" do
+      basic = Basic.schema()
+      top_schema = basic.top_node_type.schema
+
+      # 1. Poisoned attrs in top_node_type.schema.nodes["paragraph"]
+      poisoned_p = %NodeType{name: "paragraph", attrs: :poison}
+
+      poisoned_subschema = %{
+        top_schema
+        | nodes: Map.put(top_schema.nodes, "paragraph", poisoned_p),
+          linebreak_replacement: nil
+      }
+
+      poisoned_top = %{basic.top_node_type | schema: poisoned_subschema}
+
+      forged_poisoned = %{
+        basic
+        | top_node_type: poisoned_top,
+          nodes: Map.put(basic.nodes, "doc", poisoned_top)
+      }
+
+      assert {:error, _} = Schema.validate(forged_poisoned)
+
+      # 2. Subschema with non-nil top_node_type missing an edge target from doc's content_match
+      incomplete_subschema = %{
+        top_schema
+        | nodes: Map.delete(top_schema.nodes, "paragraph"),
+          linebreak_replacement: nil
+      }
+
+      incomplete_top = %{basic.top_node_type | schema: incomplete_subschema}
+
+      forged_incomplete = %{
+        basic
+        | top_node_type: incomplete_top,
+          nodes: Map.put(basic.nodes, "doc", incomplete_top)
+      }
+
+      assert {:error, _} = Schema.validate(forged_incomplete)
+
+      # 3. Subschema node with nil content_match
+      nil_cm_p = %{top_schema.nodes["paragraph"] | content_match: nil}
+
+      nil_cm_subschema = %{
+        top_schema
+        | nodes: Map.put(top_schema.nodes, "paragraph", nil_cm_p)
+      }
+
+      nil_cm_top = %{basic.top_node_type | schema: nil_cm_subschema}
+
+      forged_nil_cm = %{
+        basic
+        | top_node_type: nil_cm_top,
+          nodes: Map.put(basic.nodes, "doc", nil_cm_top)
+      }
+
+      assert {:error, _} = Schema.validate(forged_nil_cm)
+
+      # 4. Subschema node with unresolvable DFA
+      unresolvable_bq = %{
+        top_schema.nodes["blockquote"]
+        | content_match: %{
+            top_schema.nodes["blockquote"].content_match
+            | node_types: nil,
+              schema_meta: nil
+          }
+      }
+
+      unresolvable_subschema = %{
+        top_schema
+        | nodes: Map.put(top_schema.nodes, "blockquote", unresolvable_bq)
+      }
+
+      unresolvable_top = %{basic.top_node_type | schema: unresolvable_subschema}
+
+      forged_unresolvable = %{
+        basic
+        | top_node_type: unresolvable_top,
+          nodes: Map.put(basic.nodes, "doc", unresolvable_top)
+      }
+
+      assert {:error, _} = Schema.validate(forged_unresolvable)
     end
 
     test "rejects extra keys in NodeType.default_attrs and malformed subschema linebreak_replacement or text node" do
