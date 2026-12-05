@@ -327,6 +327,54 @@ defmodule ProsemirrorEx.ChangesetTest do
       assert [%Change{from_a: 3, to_a: 7, from_b: 3, to_b: 7}] = cs_bq_p.changes
       assert_changeset_invariants!(cs_bq_p)
     end
+
+    test "Change.merge_changes/3 absorbs multi-hop alternating overlapping clusters cleanly" do
+      old_changes = [
+        Change.new(1, 1, 1, 4, [], [Span.new(3, "a")]),
+        Change.new(2, 2, 5, 8, [], [Span.new(3, "a")])
+      ]
+
+      new_changes = [
+        Change.new(1, 2, 1, 1, [Span.new(1, "b")], []),
+        Change.new(3, 6, 2, 2, [Span.new(3, "b")], []),
+        Change.new(7, 9, 3, 3, [Span.new(2, "b")], [])
+      ]
+
+      merged = Change.merge_changes(old_changes, new_changes)
+      assert [%Change{from_a: 1, to_a: 3, from_b: 1, to_b: 3} = ch] = merged
+      assert ch.deleted == [Span.new(2, "b")]
+      assert ch.inserted == [Span.new(2, "a")]
+
+      doc = doc_with(schema(), ["abcdef"])
+      assert_changeset_invariants!(Changeset.create(doc, changes: merged))
+    end
+
+    test "Span.try_combine/3 and simplify_changes preserve custom combine return values" do
+      custom_nil = fn nil, nil -> %{merged: true} end
+
+      assert Span.join([Span.new(2, nil)], [Span.new(3, nil)], custom_nil) == [
+               Span.new(5, %{merged: true})
+             ]
+
+      s = schema()
+      doc0 = doc_with(s, ["abcdef"])
+      team_combine = fn a, b -> if a.team == b.team, do: %{team: a.team}, else: nil end
+
+      tr1 = Transform.new(doc0) |> Transform.insert(2, Schema.text(s, "X"))
+      tr2 = Transform.new(tr1.doc) |> Transform.insert(5, Schema.text(s, "Y"))
+
+      cs =
+        Changeset.create(doc0, team_combine)
+        |> Changeset.add_steps(tr1, %{team: :eng, user: "alice"})
+        |> Changeset.add_steps(tr2, %{team: :eng, user: "bob"})
+        |> Changeset.simplify_changes()
+
+      assert [%Change{} = ch] = cs.changes
+      assert ch.deleted == [Span.new(2, %{team: :eng})]
+      assert ch.inserted == [Span.new(4, %{team: :eng})]
+
+      assert_changeset_invariants!(cs)
+    end
   end
 
   describe "StreamData properties" do

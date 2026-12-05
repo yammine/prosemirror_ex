@@ -87,7 +87,7 @@ defmodule ProsemirrorEx.E2E.Tier2EctoListsTest do
         @pm_schema :persistent_term.get(#{inspect(pt_key)})
 
         embedded_schema do
-          field :content, ProsemirrorEx.Ecto.Type, schema: @pm_schema
+          field :content, ProsemirrorEx.Ecto.Type, pm_schema: @pm_schema
         end
       end
       """
@@ -259,8 +259,14 @@ defmodule ProsemirrorEx.E2E.Tier2EctoListsTest do
           Schema.node(other_schema, "custom_block", nil, [Schema.text(other_schema, "alien")])
         ])
 
+      # Standard Ecto.ParameterizedType nil handling (nullable columns) + allow_nil: false
+      assert ecto_cast(nil, params) == {:ok, nil}
+      assert ecto_load(nil, params) == {:ok, nil}
+      assert ecto_dump(nil, params) == {:ok, nil}
+      strict_params = apply(require_ecto_type!(), :init, [[schema: schema, allow_nil: false]])
+      assert ecto_cast(nil, strict_params) == :error
+
       invalid_inputs = [
-        nil,
         123,
         "not_a_map",
         %{"type" => "nonexistent_node"},
@@ -294,12 +300,12 @@ defmodule ProsemirrorEx.E2E.Tier2EctoListsTest do
           "type" => "doc",
           "content" => [
             %{
-              "type" => "paragraph",
+              "type" => "code_block",
               "content" => [
                 %{
                   "type" => "text",
-                  "text" => "conflict",
-                  "marks" => [%{"type" => "code"}, %{"type" => "em"}]
+                  "text" => "disallowed_mark",
+                  "marks" => [%{"type" => "em"}]
                 }
               ]
             }
@@ -315,6 +321,38 @@ defmodule ProsemirrorEx.E2E.Tier2EctoListsTest do
       for bad <- Enum.reject(invalid_inputs, &is_struct(&1, Node)) do
         assert ecto_load(bad, params) == :error
       end
+
+      # Conflicting marks (schema where code excludes all other marks)
+      excl_schema =
+        Schema.new(%{
+          "nodes" => Basic.nodes() |> List.add_list_nodes("paragraph block*", "block"),
+          "marks" =>
+            Enum.map(Basic.marks(), fn
+              {"code", spec} -> {"code", Map.put(spec, "excludes", "_")}
+              other -> other
+            end)
+        })
+
+      excl_params = ecto_init(excl_schema)
+
+      conflicting_marks = %{
+        "type" => "doc",
+        "content" => [
+          %{
+            "type" => "paragraph",
+            "content" => [
+              %{
+                "type" => "text",
+                "text" => "conflict",
+                "marks" => [%{"type" => "code"}, %{"type" => "em"}]
+              }
+            ]
+          }
+        ]
+      }
+
+      assert ecto_cast(conflicting_marks, excl_params) == :error
+      assert ecto_load(conflicting_marks, excl_params) == :error
 
       assert ecto_dump("not_a_node", params) == :error
       assert ecto_dump(%{}, params) == :error

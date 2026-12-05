@@ -151,13 +151,20 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
 
   def map(%__MODULE__{} = cursor, mappable) do
     res = Mappable.map_result(mappable, cursor.pos, cursor.assoc)
-    new_anchor = Mappable.map(mappable, cursor.anchor, -1)
+
+    new_anchor =
+      if cursor.anchor == cursor.pos do
+        res.pos
+      else
+        min(Mappable.map(mappable, cursor.anchor, 1), res.pos)
+      end
+
     is_deleted = MapResult.deleted_across?(res)
 
     %{
       cursor
       | pos: res.pos,
-        anchor: min(new_anchor, res.pos),
+        anchor: new_anchor,
         deleted: is_deleted,
         status: if(is_deleted, do: :deleted, else: cursor.status)
     }

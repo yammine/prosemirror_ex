@@ -134,7 +134,7 @@ defmodule ProsemirrorEx.E2E.Tier1EctoListsTest do
         @pm_schema :persistent_term.get(#{inspect(pt_key)})
 
         embedded_schema do
-          field :content, ProsemirrorEx.Ecto.Type, schema: @pm_schema
+          field :content, ProsemirrorEx.Ecto.Type, pm_schema: @pm_schema
         end
       end
       """

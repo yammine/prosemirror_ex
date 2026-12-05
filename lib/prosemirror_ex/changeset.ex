@@ -100,14 +100,14 @@ defmodule ProsemirrorEx.Changeset do
     %{cs | doc: new_doc, changes: merged_changes}
   end
 
-  defp normalize_step_data(maps, step_data, _default) when is_list(step_data) do
+  defp normalize_step_data(maps, step_data, default) when is_list(step_data) do
     map_len = length(maps)
     data_len = length(step_data)
 
     cond do
       data_len == map_len -> step_data
       data_len > map_len -> Enum.take(step_data, map_len)
-      true -> step_data ++ List.duplicate(nil, map_len - data_len)
+      true -> step_data ++ List.duplicate(default, map_len - data_len)
     end
   end
 
@@ -169,22 +169,26 @@ defmodule ProsemirrorEx.Changeset do
         do_simplify(rest, doc, combine, [merged | tail])
 
       gap_a > 0 and gap_a == gap_b and gap_b < 4 and
-        same_inline_block?(doc, prev.to_b, next.from_b) and
-          compatible_for_gap?(prev, next, combine) ->
-        gap_data = common_author_data(prev)
-        gap_span = Span.new(gap_b, gap_data)
+          same_inline_block?(doc, prev.to_b, next.from_b) ->
+        case compatible_gap_data(prev, next, combine) do
+          {:ok, gap_data} ->
+            gap_span = Span.new(gap_b, gap_data)
 
-        merged =
-          Change.new(
-            prev.from_a,
-            next.to_a,
-            prev.from_b,
-            next.to_b,
-            Span.join(prev.deleted ++ [gap_span], next.deleted, combine),
-            Span.join(prev.inserted ++ [gap_span], next.inserted, combine)
-          )
+            merged =
+              Change.new(
+                prev.from_a,
+                next.to_a,
+                prev.from_b,
+                next.to_b,
+                Span.join(prev.deleted ++ [gap_span], next.deleted, combine),
+                Span.join(prev.inserted ++ [gap_span], next.inserted, combine)
+              )
 
-        do_simplify(rest, doc, combine, [merged | tail])
+            do_simplify(rest, doc, combine, [merged | tail])
+
+          :no_merge ->
+            do_simplify(rest, doc, combine, [next | acc])
+        end
 
       true ->
         do_simplify(rest, doc, combine, [next | acc])
@@ -198,18 +202,21 @@ defmodule ProsemirrorEx.Changeset do
     end
   end
 
-  defp compatible_for_gap?(prev, next, combine) do
+  defp compatible_gap_data(prev, next, combine) do
     spans_a = prev.deleted ++ prev.inserted
     spans_b = next.deleted ++ next.inserted
 
     case {spans_a, spans_b} do
       {[s1 | _], [s2 | _]} ->
-        uniform_author?(spans_a, s1.data, combine) and
-          uniform_author?(spans_b, s2.data, combine) and
-          Span.try_combine(s1.data, s2.data, combine) != :no_merge
+        if uniform_author?(spans_a, s1.data, combine) and
+             uniform_author?(spans_b, s2.data, combine) do
+          Span.try_combine(s1.data, s2.data, combine)
+        else
+          :no_merge
+        end
 
       _ ->
-        false
+        :no_merge
     end
   end
 
@@ -226,10 +233,6 @@ defmodule ProsemirrorEx.Changeset do
   defp first_data(%Change{inserted: [h | _]}), do: {:ok, h.data}
   defp first_data(%Change{deleted: [h | _]}), do: {:ok, h.data}
   defp first_data(_), do: :none
-
-  defp common_author_data(%Change{inserted: [h | _]}), do: h.data
-  defp common_author_data(%Change{deleted: [h | _]}), do: h.data
-  defp common_author_data(_), do: nil
 
   defp same_inline_block?(doc, pos_a, pos_b) do
     doc_size = (doc.content || Fragment.empty()).size
