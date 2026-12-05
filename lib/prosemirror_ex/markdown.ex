@@ -18,6 +18,27 @@ defmodule ProsemirrorEx.Markdown do
   alias ProsemirrorEx.Markdown.{Parser, Serializer}
   alias ProsemirrorEx.Model.{Fragment, Node, Schema}
 
+  @parse_opts [
+    :nodes,
+    :marks,
+    :max_nesting,
+    :strikethrough,
+    :softbreak,
+    :sanitize_urls,
+    :allowed_schemes,
+    :allow_data_images
+  ]
+
+  @serialize_opts [
+    :nodes,
+    :marks,
+    :tight_lists,
+    :bullet_marker,
+    :sanitize_urls,
+    :allowed_schemes,
+    :allow_data_images
+  ]
+
   @doc """
   Parses a Markdown string into a validated `%ProsemirrorEx.Model.Node{}`
   document for `schema`.
@@ -40,6 +61,7 @@ defmodule ProsemirrorEx.Markdown do
 
   def parse(%Schema{} = schema, markdown, opts)
       when is_binary(markdown) and is_list(opts) do
+    Keyword.validate!(opts, @parse_opts)
     Parser.parse(schema, markdown, opts)
   end
 
@@ -99,10 +121,12 @@ defmodule ProsemirrorEx.Markdown do
   def to_iodata(node_or_frag, opts_or_schema \\ [], opts \\ [])
 
   def to_iodata(node_or_frag, opts, []) when is_list(opts) do
+    Keyword.validate!(opts, @serialize_opts)
     Serializer.to_iodata(node_or_frag, nil, opts)
   end
 
   def to_iodata(node_or_frag, %Schema{} = schema, opts) when is_list(opts) do
+    Keyword.validate!(opts, @serialize_opts)
     Serializer.to_iodata(node_or_frag, schema, opts)
   end
 

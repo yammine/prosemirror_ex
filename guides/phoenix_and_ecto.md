@@ -6,7 +6,7 @@ This guide covers integrating `ProsemirrorEx` into Phoenix and Ecto applications
 
 ### Collaborative Channel Flow
 
-Wire a Phoenix Channel to `ProsemirrorEx.Authority.Server` and `ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub`:
+Wire a Phoenix Channel to `ProsemirrorEx.Authority.Server` and `ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub`. Subscribe to the PubSub topic **before** reading the initial document snapshot (so no updates are missed during join) and verify version contiguity on incoming broadcasts before pushing to clients:
 
 ```elixir
 defmodule MyAppWeb.DocChannel do
@@ -16,6 +16,7 @@ defmodule MyAppWeb.DocChannel do
 
   @impl true
   def join("doc:" <> doc_id, _params, socket) do
+    :ok = Phoenix.PubSub.subscribe(MyApp.PubSub, "doc:#{doc_id}")
     server = MyApp.DocSupervisor.ensure_started!(doc_id)
     {doc_json, version} = Server.get_doc(server)
 
@@ -23,6 +24,7 @@ defmodule MyAppWeb.DocChannel do
       socket
       |> assign(:doc_id, doc_id)
       |> assign(:server, server)
+      |> assign(:last_version, version)
 
     {:ok, %{doc: doc_json, version: version}, socket}
   end
@@ -45,9 +47,35 @@ defmodule MyAppWeb.DocChannel do
   end
 
   @impl true
-  def handle_info({:authority_update, payload}, socket) do
-    push(socket, "new_steps", payload)
-    {:noreply, socket}
+  def handle_info({:authority_update, %{version: new_v, steps: steps} = payload}, socket) do
+    last_v = socket.assigns.last_version
+    expected_v = last_v + length(steps)
+
+    cond do
+      new_v <= last_v ->
+        # Duplicate or older broadcast received while joining — ignore safely
+        {:noreply, socket}
+
+      new_v == expected_v ->
+        # Contiguous update — push immediately
+        push(socket, "new_steps", payload)
+        {:noreply, assign(socket, :last_version, new_v)}
+
+      true ->
+        # Gap detected (e.g. dropped or reordered PubSub message across nodes) —
+        # fetch all contiguous steps from the authority before pushing to the client.
+        case Server.steps_since(socket.assigns.server, last_v) do
+          {:ok, missed_steps, client_ids} ->
+            head_v = last_v + length(missed_steps)
+            push(socket, "new_steps", %{version: head_v, steps: missed_steps, client_ids: client_ids})
+            {:noreply, assign(socket, :last_version, head_v)}
+
+          {:error, :history_unavailable} ->
+            {doc_json, head_v} = Server.get_doc(socket.assigns.server)
+            push(socket, "reload", %{doc: doc_json, version: head_v})
+            {:noreply, assign(socket, :last_version, head_v)}
+        end
+    end
   end
 end
 ```
@@ -62,6 +90,14 @@ Use `ProsemirrorEx.HTML.to_heex/2` to render sanitized `{:safe, iodata}` directl
 </article>
 ```
 
+### Zero-Dependency JSON on Elixir 1.18+
+
+On **Elixir 1.18+**, `ProsemirrorEx` uses Elixir's built-in stdlib `JSON` module by default and requires **zero external runtime dependencies** (including `JSON.Encoder` implementations on model and step structs). `:jason` is optional and is used automatically on Elixir 1.17 or whenever configured via:
+
+```elixir
+config :prosemirror_ex, :json_library, Jason
+```
+
 ## Optional Ecto Integration (`ProsemirrorEx.Ecto`)
 
 When `:ecto` is present in your project's dependencies, `ProsemirrorEx.Ecto.Type` and `ProsemirrorEx.Ecto.Validators` are compiled automatically.
@@ -70,7 +106,32 @@ When `:ecto` is present in your project's dependencies, `ProsemirrorEx.Ecto.Type
 
 Store ProseMirror documents in PostgreSQL `jsonb` (or `:map`) columns while casting, validating, and hydrating `%ProsemirrorEx.Model.Node{}` structs automatically.
 
-> Note: `Ecto.Schema.field/3` reserves the `:schema` option for the Ecto schema module itself, so pass your ProseMirror schema under `:pm_schema` (or `:document_schema` / `:prosemirror_schema`). Prefer an MFA tuple `{Mod, :fun, []}` so the compiled `%Schema{}` struct is not embedded into your module beam file.
+> #### Schema Caching Warning {: .warning}
+>
+> `Ecto.Schema.field/3` reserves the `:schema` option for the Ecto schema module itself, so pass your ProseMirror schema under `:pm_schema`.
+>
+> **Cache the compiled schema** behind your MFA resolver (for example with `Schema.register/2` / `Schema.fetch!/1` in `:persistent_term`, initialized once in `Application.start/2`). Do **not** call `Schema.new/1` directly inside the MFA function — Ecto invokes the resolver on every `cast`/`load`/`dump`, so an uncached `Schema.new/1` would recompile every DFA on every row returned by `Repo.all/1`!
+
+```elixir
+defmodule MyApp.Schemas do
+  alias ProsemirrorEx.Model.Schema
+  alias ProsemirrorEx.Schema.{Basic, List}
+
+  # Call MyApp.Schemas.init() once in Application.start/2
+  def init do
+    schema =
+      Schema.new(%{
+        "nodes" => Basic.nodes() |> List.add_list_nodes("paragraph block*", "block"),
+        "marks" => Basic.marks()
+      })
+
+    Schema.register(:article, schema)
+  end
+
+  # O(1) :persistent_term lookup — zero recompilation and zero heap copy per row
+  def article, do: Schema.fetch!(:article)
+end
+```
 
 ```elixir
 defmodule MyApp.Article do

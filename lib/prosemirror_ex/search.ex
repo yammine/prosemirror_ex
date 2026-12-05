@@ -54,6 +54,24 @@ defmodule ProsemirrorEx.Search do
           | %{required(:from) => integer(), required(:to) => integer()}
           | {integer(), integer()}
 
+  @find_opts [
+    :case_sensitive,
+    :regexp,
+    :whole_word,
+    :literal,
+    :from,
+    :to,
+    :filter,
+    :match_limit,
+    :match_limit_recursion
+  ]
+
+  @find_nav_opts [:wrap | @find_opts]
+  @replace_opts [:marks, :literal]
+  @replace_next_opts [:marks | @find_nav_opts]
+  @replace_all_opts [:marks | @find_opts]
+  @map_results_opts [:drop_modified]
+
   @doc """
   Find all matches of `query` in `doc` within the optional `[from, to]` range.
 
@@ -73,6 +91,11 @@ defmodule ProsemirrorEx.Search do
   """
   @spec find(Node.t(), Query.raw_query(), keyword()) :: [Result.t()] | {:error, String.t()}
   def find(%Node{} = doc, query, opts \\ []) when is_list(opts) do
+    Keyword.validate!(opts, @find_opts)
+    do_find(doc, query, opts)
+  end
+
+  defp do_find(%Node{} = doc, query, opts) do
     with {:ok, compiled} <- Query.compile(query, opts),
          {:ok, bounds} <- resolve_search_bounds(doc, opts) do
       run_find(doc, compiled, bounds, Keyword.get(opts, :filter))
@@ -108,11 +131,13 @@ defmodule ProsemirrorEx.Search do
   def find_next(doc, query, from_or_opts \\ 0, opts \\ [])
 
   def find_next(%Node{} = doc, query, opts, []) when is_list(opts) do
+    Keyword.validate!(opts, @find_nav_opts)
     from = Keyword.get(opts, :from, 0)
     do_find_next(doc, query, from, Keyword.delete(opts, :from))
   end
 
   def find_next(%Node{} = doc, query, from, opts) when is_integer(from) and is_list(opts) do
+    Keyword.validate!(opts, @find_nav_opts)
     do_find_next(doc, query, from, opts)
   end
 
@@ -134,7 +159,7 @@ defmodule ProsemirrorEx.Search do
          :ok <- validate_bound_int(range_max, :to) do
       search_from = max(from, range_min)
 
-      case find(doc, compiled, Keyword.merge(opts, from: search_from, to: range_max)) do
+      case do_find(doc, compiled, Keyword.merge(opts, from: search_from, to: range_max)) do
         {:error, _} = err ->
           err
 
@@ -152,7 +177,7 @@ defmodule ProsemirrorEx.Search do
   end
 
   defp wrap_find_first(doc, compiled, opts) do
-    case find(doc, compiled, opts) do
+    case do_find(doc, compiled, opts) do
       {:error, _} = err -> err
       [first | _] -> first
       [] -> nil
@@ -172,16 +197,19 @@ defmodule ProsemirrorEx.Search do
   def find_prev(doc, query, to_or_opts \\ nil, opts \\ [])
 
   def find_prev(%Node{} = doc, query, opts, []) when is_list(opts) do
+    Keyword.validate!(opts, @find_nav_opts)
     to = Keyword.get(opts, :to, doc_content_size(doc))
     do_find_prev(doc, query, to, Keyword.delete(opts, :to))
   end
 
   def find_prev(%Node{} = doc, query, nil, opts) when is_list(opts) do
+    Keyword.validate!(opts, @find_nav_opts)
     to = Keyword.get(opts, :to, doc_content_size(doc))
     do_find_prev(doc, query, to, Keyword.delete(opts, :to))
   end
 
   def find_prev(%Node{} = doc, query, to, opts) when is_integer(to) and is_list(opts) do
+    Keyword.validate!(opts, @find_nav_opts)
     do_find_prev(doc, query, to, opts)
   end
 
@@ -203,7 +231,7 @@ defmodule ProsemirrorEx.Search do
          :ok <- validate_bound_int(range_max, :to) do
       search_to = min(to, range_max)
 
-      case find(doc, compiled, Keyword.merge(opts, from: range_min, to: search_to)) do
+      case do_find(doc, compiled, Keyword.merge(opts, from: range_min, to: search_to)) do
         {:error, _} = err ->
           err
 
@@ -221,7 +249,7 @@ defmodule ProsemirrorEx.Search do
   end
 
   defp wrap_find_last(doc, compiled, opts) do
-    case find(doc, compiled, opts) do
+    case do_find(doc, compiled, opts) do
       {:error, _} = err -> err
       [_ | _] = matches -> List.last(matches)
       [] -> nil
@@ -239,6 +267,8 @@ defmodule ProsemirrorEx.Search do
   @spec replace(Transform.t() | Node.t(), range_input(), replacement(), keyword()) ::
           {:ok, Transform.t()} | {:error, String.t()}
   def replace(tr_or_doc, match_or_range, replacement, opts \\ []) when is_list(opts) do
+    Keyword.validate!(opts, @replace_opts)
+
     with {:ok, tr} <- normalize_transform(tr_or_doc),
          {:ok, {from, to, result}} <- normalize_range(match_or_range) do
       do_replace(tr, result, from, to, replacement, opts, nil)
@@ -261,6 +291,8 @@ defmodule ProsemirrorEx.Search do
   @spec replace_next(Transform.t() | Node.t(), Query.raw_query(), replacement(), keyword()) ::
           {:ok, Transform.t()} | {:error, String.t()}
   def replace_next(tr_or_doc, query, replacement, opts \\ []) when is_list(opts) do
+    Keyword.validate!(opts, @replace_next_opts)
+
     with {:ok, tr} <- normalize_transform(tr_or_doc),
          :ok <- validate_marks_opt(Keyword.get(opts, :marks)),
          {:ok, _bounds} <- resolve_search_bounds(tr.doc, opts),
@@ -270,7 +302,7 @@ defmodule ProsemirrorEx.Search do
       else
         from = Keyword.get(opts, :from, 0)
 
-        case find_next(tr.doc, compiled, from, Keyword.delete(opts, :from)) do
+        case do_find_next(tr.doc, compiled, from, Keyword.delete(opts, :from)) do
           {:error, _} = err ->
             err
 
@@ -301,12 +333,14 @@ defmodule ProsemirrorEx.Search do
   @spec replace_all(Transform.t() | Node.t(), Query.raw_query(), replacement(), keyword()) ::
           {:ok, Transform.t()} | {:error, String.t()}
   def replace_all(tr_or_doc, query, replacement, opts \\ []) when is_list(opts) do
+    Keyword.validate!(opts, @replace_all_opts)
+
     with {:ok, tr} <- normalize_transform(tr_or_doc),
          :ok <- validate_marks_opt(Keyword.get(opts, :marks)),
          {:ok, _bounds} <- resolve_search_bounds(tr.doc, opts),
          {:ok, compiled} <- Query.compile(query, opts),
          false <- compiled.empty?,
-         [_ | _] = matches <- find(tr.doc, compiled, opts) do
+         [_ | _] = matches <- do_find(tr.doc, compiled, opts) do
       apply_replace_all(tr, matches, replacement, opts, compiled)
     else
       true -> {:ok, unwrap_tr!(tr_or_doc)}
@@ -348,6 +382,7 @@ defmodule ProsemirrorEx.Search do
   """
   @spec map_results([Result.t() | map()], term(), keyword()) :: [Result.t() | map()]
   def map_results(results, mapping_or_tr, opts \\ []) when is_list(results) and is_list(opts) do
+    Keyword.validate!(opts, @map_results_opts)
     mapping = extract_mapping(mapping_or_tr)
     drop_modified? = Keyword.get(opts, :drop_modified, false)
 
@@ -572,7 +607,7 @@ defmodule ProsemirrorEx.Search do
         {doc_to, cursor2} = cursor_to_doc_pos(cursor1, end_byte)
 
         if doc_from >= range_from and doc_to <= range_to and doc_from < doc_to do
-          matched_text = binary_part(block_text, start_byte, byte_len)
+          matched_text = slice_detached(block_text, start_byte, byte_len)
           captures = extract_captures(query, tuples, block_text)
           res = %Result{from: doc_from, to: doc_to, text: matched_text, match: captures}
           {[res | acc], cursor2}
@@ -589,9 +624,12 @@ defmodule ProsemirrorEx.Search do
   defp extract_captures(%Query{regexp: true}, tuples, block_text) do
     Enum.map(tuples, fn
       {s, l} when s < 0 or l <= 0 -> ""
-      {s, l} -> binary_part(block_text, s, l)
+      {s, l} -> slice_detached(block_text, s, l)
     end)
   end
+
+  defp slice_detached(bin, 0, len) when len == byte_size(bin), do: bin
+  defp slice_detached(bin, start, len), do: bin |> binary_part(start, len) |> :binary.copy()
 
   defp cursor_to_doc_pos(
          {[{:text, b_start, b_end, d_start, _d_end, text} = seg | rest], cur_b, cur_u16},
@@ -675,23 +713,10 @@ defmodule ProsemirrorEx.Search do
       parent = ResolvedPos.parent(rpos)
       idx = ResolvedPos.index(rpos, rpos.depth)
       child = Node.child(parent, idx)
-      splits_surrogate?(child.text, d_off, 0)
+      Utf16.splits_surrogate?(child.text, d_off)
     else
       false
     end
-  end
-
-  defp splits_surrogate?(_bin, target, acc) when acc == target, do: false
-  defp splits_surrogate?(_bin, target, acc) when acc > target, do: true
-  defp splits_surrogate?(<<>>, _target, _acc), do: false
-
-  defp splits_surrogate?(<<c::utf8, rest::binary>>, target, acc) do
-    units = if c > 0xFFFF, do: 2, else: 1
-    splits_surrogate?(rest, target, acc + units)
-  end
-
-  defp splits_surrogate?(<<_byte, rest::binary>>, target, acc) do
-    splits_surrogate?(rest, target, acc + 1)
   end
 
   defp apply_payload(tr, from, to, result, payload, opts, compiled_query)

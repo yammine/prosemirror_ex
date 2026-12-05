@@ -176,7 +176,7 @@ alias ProsemirrorEx.Changeset.StreamCursor
 cursor = StreamCursor.new(doc, insert_pos)
 
 # 2. Insert each incoming UTF-8 token chunk
-{tr1, cursor} = StreamCursor.insert(cursor, doc, "Hello ")
+{:ok, tr1, cursor} = StreamCursor.insert(cursor, doc, "Hello ")
 doc = tr1.doc
 
 # 3. If a human collaborator edits concurrently, map the cursor through their transform/mapping!
@@ -184,10 +184,11 @@ cursor = StreamCursor.map(cursor, human_tr)
 
 # 4. Continue streaming at the rebased position (unless cursor.deleted == true)
 case StreamCursor.insert(cursor, doc_after_human, "world!") do
-  {tr2, cursor} ->
+  {:ok, tr2, cursor} ->
     doc = tr2.doc
-    # Finalize when the LLM finishes, or call StreamCursor.replace/3 to swap in
-    # rich formatted nodes, or StreamCursor.cancel/2 to cleanly delete the streamed range.
+    # Finalize when the LLM finishes, or call StreamCursor.replace/3 (returning
+    # {:ok, tr, cursor}) to swap in rich formatted nodes, or StreamCursor.cancel/2
+    # (returning {:ok, tr, cursor}) to cleanly delete the streamed range.
     cursor = StreamCursor.finalize(cursor)
     {:ok, doc, cursor}
 

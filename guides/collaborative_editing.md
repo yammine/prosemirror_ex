@@ -43,12 +43,19 @@ You can also hydrate an authority from a persisted snapshot and recent step log 
 `Authority.Server.child_spec/1` uses `restart: :transient` by default and derives its child `:id` from `:id`, then `:name`, so multiple document servers can live under a `DynamicSupervisor`:
 
 ```elixir
+# Register static compiled schemas once at application boot (e.g. in Application.start/2)
+# so thousands of Authority.Server processes share the immutable schema via :persistent_term
+# with zero per-process heap copying:
+ProsemirrorEx.Model.Schema.register(:article, MyApp.Schemas.build_article())
+
 DynamicSupervisor.start_child(
   MyApp.DocumentSupervisor,
   {ProsemirrorEx.Authority.Server,
    name: {:via, Registry, {MyApp.DocRegistry, doc_id}},
-   schema: MyApp.Schemas.article(),
+   schema: ProsemirrorEx.Model.Schema.fetch!(:article),
    store: {MyApp.DocumentStore, doc_id: doc_id},
+   hydrate: :async,
+   snapshot_every: 200,
    broadcaster:
      {ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub,
       pubsub: MyApp.PubSub, topic: "doc:#{doc_id}"},
@@ -61,13 +68,29 @@ DynamicSupervisor.start_child(
 )
 ```
 
-With `:idle_timeout` and `restart: :transient`, inactive documents hibernate after 30 seconds and exit `:normal` after 15 minutes without being restarted by the supervisor, rehydrating cleanly from `:store` on the next user visit.
+Key production lifecycle options:
+
+- `hydrate: :async` — runs `Store.load/1` asynchronously via `handle_continue(:hydrate, state)` instead of blocking `DynamicSupervisor.start_child/2` on database I/O during cluster cold starts or deploys. (Defaults to `:sync` for backwards compatibility.)
+- `snapshot_every: N` — invokes `Store.save_snapshot/3` automatically every `N` accepted steps and on graceful shutdown (`terminate/2` / idle eviction) so future hydrations stay fast.
+- `:idle_timeout` + `restart: :transient` — inactive documents hibernate after `:hibernate_after` and exit `:normal` after `:idle_timeout` (only when no calls are queued and no local subscribers are attached) without being restarted by the supervisor, rehydrating cleanly from `:store` on the next user visit.
+- `Schema.register/2` / `Schema.fetch!/1` — caches compiled static schemas in `:persistent_term` so passing the same schema to 10,000 `Authority.Server` processes shares one read-only copy instead of copying the schema into each process heap.
+
+> #### Multi-Node Clustering Warning {: .warning}
+>
+> **Never** pair a node-local Elixir `Registry` (`{:via, Registry, ...}`) with `Phoenix.PubSub` across **2 or more BEAM nodes** without single-writer routing!
+>
+> Behind a load balancer, two nodes using a local `Registry` will each start an independent `Authority.Server` for the same `doc_id`, accept diverging steps at the same version `V -> V + 1`, broadcast both over `Phoenix.PubSub`, and corrupt collaborative state.
+>
+> For multi-node deployments, you **must** combine **both**:
+>
+> 1. **Cluster-wide single-writer routing** — register and route each `doc_id` to a single authority process across the cluster using `Horde.Registry` / `Horde.DynamicSupervisor`, `Syn`, `:global`, or consistent hashing across a distributed supervisor.
+> 2. **Database optimistic version fencing (`expected_version`)** — enforce a unique/optimistic version constraint in your `Store.append_steps/5` (where `expected_version = new_version - length(steps_json)`) so that even during a brief netsplit, a fenced-out zombie authority cannot write stale steps. When your store detects a version conflict or lost lease, return `{:error, :stale_authority}`: `Authority.Server` immediately stops itself with reason `{:stale_authority, version}` and returns `{:error, :stale_authority}` to the caller so clients reconnect to the current authoritative owner.
 
 ### Pluggable Broadcasting (`Authority.Broadcaster`)
 
 By default, local processes can subscribe via `Authority.Server.subscribe/2` (receiving `{:authority_update, %{version: v, steps: steps_json, client_ids: ids}}` messages, automatically cleaned up on subscriber exit).
 
-For multi-node Phoenix deployments, pass a `ProsemirrorEx.Authority.Broadcaster` implementation such as `ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub`:
+For Phoenix applications (and multi-node clusters using single-writer authority routing as described above), pass `ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub`:
 
 ```elixir
 broadcaster: {
@@ -104,7 +127,11 @@ defmodule MyApp.DocumentStore do
 
   @impl true
   def append_steps(%{doc_id: doc_id}, new_version, steps_json, client_ids, doc_json) do
-    MyApp.Docs.persist_batch(doc_id, new_version, steps_json, client_ids, doc_json)
+    expected_version = new_version - length(steps_json)
+
+    # Enforce optimistic version fencing in SQL (e.g. WHERE version = $expected_version).
+    # Return {:error, :stale_authority} if another node already advanced the row!
+    MyApp.Docs.persist_batch(doc_id, expected_version, new_version, steps_json, client_ids, doc_json)
   end
 
   @impl true
@@ -114,7 +141,11 @@ defmodule MyApp.DocumentStore do
 end
 ```
 
-If `append_steps/5` returns `{:error, reason}`, `Authority.Server` rolls back in-memory state, skips broadcasting, and returns `{:error, {:store_failed, reason}}` to the caller so clients and durable storage never diverge.
+Failure semantics for `append_steps/5`:
+
+- `{:error, :stale_authority}` — signals that this server was fenced out by a newer authority (e.g. after a netsplit or failover). `Authority.Server` skips broadcasting, replies `{:error, :stale_authority}`, and **stops itself** so a supervisor / router can rehydrate from durable storage.
+- `{:error, reason}` — explicit clean rejection before commit; `Authority.Server` rolls back in-memory state, skips broadcasting, and returns `{:error, {:store_failed, reason}}`.
+- Ambiguous store crashes / timeouts (exceptions or exits when persistence outcome is unknown) — do not silently continue serving stale in-memory state if your database may have committed the batch; let the process exit and rehydrate from durable storage.
 
 ### Atomic Catch-Up on Version Mismatch
 

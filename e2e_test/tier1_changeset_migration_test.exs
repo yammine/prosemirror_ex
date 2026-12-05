@@ -300,6 +300,10 @@ defmodule ProsemirrorEx.E2E.Tier1ChangesetMigrationTest do
       {final_doc, _final_cursor, emitted_steps} =
         Enum.reduce(chunks, {doc0, cursor0, []}, fn chunk, {cur_doc, cur_cursor, steps_acc} ->
           case cursor_insert!(cur_cursor, cur_doc, chunk) do
+            {:ok, %Transform{} = tr, next_cursor} ->
+              E2EHelper.assert_valid_doc!(tr.doc)
+              {tr.doc, next_cursor, steps_acc ++ Transform.steps(tr)}
+
             {%Transform{} = tr, next_cursor} ->
               E2EHelper.assert_valid_doc!(tr.doc)
               {tr.doc, next_cursor, steps_acc ++ Transform.steps(tr)}
@@ -343,6 +347,7 @@ defmodule ProsemirrorEx.E2E.Tier1ChangesetMigrationTest do
 
       {final_doc, _c1} =
         case cursor_insert!(mapped_cursor, user_tr.doc, "AI_TOKEN") do
+          {:ok, %Transform{} = tr, next_cursor} -> {tr.doc, next_cursor}
           {%Transform{} = tr, next_cursor} -> {tr.doc, next_cursor}
           {next_doc, next_cursor, _steps} -> {next_doc, next_cursor}
           %{doc: next_doc, cursor: next_cursor} -> {next_doc, next_cursor}

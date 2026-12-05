@@ -21,10 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Server-side port of `prosemirror-tables`: `add_table_nodes/1-2`, `create_table/3-4`, `TableMap`, `fix_tables/1-2`, row/column insertion & deletion, cell merge/split, `set_cell_attr/4`, and header toggles.
 - **Search & Replace (`ProsemirrorEx.Search`)**
   - Server-side port of `prosemirror-search`: literal and ReDoS-bounded `%Regex{}` search across mark boundaries, mark-preserving `replace/4`, `replace_next/4`, `replace_all/4` with capture interpolation, and `map_results/3` position tracking.
+- **Zero-Dependency JSON on Elixir 1.18+**
+  - Uses Elixir 1.18+ stdlib `JSON` (with `JSON.Encoder` implementations on model and step structs) by default, making `:jason` optional (used as a fallback on Elixir 1.17 or when configured via `:json_library`) so `prosemirror_ex` has **zero required runtime dependencies** on Elixir 1.18+.
 - **Changeset, Document Diff & AI Streaming (`ProsemirrorEx.Changeset`, `ProsemirrorEx.Transform.Diff`, `ProsemirrorEx.Changeset.StreamCursor`)**
   - `ProsemirrorEx.Changeset` port of `prosemirror-changeset` with author-attributed `Change` and `Span` tracking.
   - `ProsemirrorEx.Transform.Diff` / `Transform.diff/2` computing minimal, valid, invertible `Transform` step sequences between two documents.
-  - `ProsemirrorEx.Changeset.StreamCursor` for streaming token-by-token AI/LLM insertions that rebase safely across concurrent collaborative edits.
+  - `ProsemirrorEx.Changeset.StreamCursor` for streaming token-by-token AI/LLM insertions that rebase safely across concurrent collaborative edits, returning consistent tagged `{:ok, tr, cursor} | {:error, reason}` tuples from `insert/3`, `replace/3`, and `cancel/2`.
 - **Builder & Testing DSL (`ProsemirrorEx.Builder`, `ProsemirrorEx.Testing`)**
   - Schema-agnostic document builder with `"<a>"` / `"<b>"` UTF-16 position tag tracking (`Builder.node/2-5`, `Builder.mark/2-4`, `Builder.builders/2`).
   - Public structural testing helpers (`assert_eq/2`, `assert_valid/1`, `assert_transform/3-4`, `ist/2-3`, `tag/2`) usable inside or outside `ExUnit`.
@@ -36,9 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Composable sequential JSON document upcasters with schema decoding and validation.
 - **Production Authority Features (`ProsemirrorEx.Authority`, `ProsemirrorEx.Authority.Server`)**
   - Pluggable `Authority.Broadcaster` behaviour with `Broadcaster.Process` and optional `Broadcaster.PhoenixPubSub`.
-  - Pluggable `Authority.Store` behaviour for durable step persistence, snapshots, and warm hydration (`:steps` / `:step_client_ids`).
+  - Pluggable `Authority.Store` behaviour for durable step persistence, periodic/shutdown snapshots (`:snapshot_every`), async hydration (`hydrate: :async`), `{:error, :stale_authority}` fencing stops, and warm hydration (`:steps` / `:step_client_ids`).
   - Atomic catch-up on version mismatch (`catch_up_on_mismatch: true`), `:before_receive` authorization hooks, `:max_steps_per_batch` / `:max_step_bytes` DoS guardrails, `Authority.Server.transform/4`, `:idle_timeout` / `:hibernate_after`, and retry idempotency (`idempotency_key:`).
   - `Authority.mapping_since/2` helper.
+- **API Ergonomics, BEAM Memory & Performance Hardening**
+  - Fail-fast `Keyword.validate!/2` option validation on public `HTML`, `Markdown`, `Search`, and `StreamCursor` entrypoints.
+  - Centralized `ProsemirrorEx.Model.Utf16.splits_surrogate?/2` and refc binary leak prevention (`:binary.copy/1` on retained sub-binaries in `Utf16.slice/3`, `HTML.Parser`, `HTML.Sanitizer`, `Markdown.BlockParser`, and `Search`).
+  - Zero-copy run-slicing inline escaping and nested iodata composition in `ProsemirrorEx.Markdown.Serializer`.
+  - Opt-in `:persistent_term` schema caching (`Schema.register/2`, `Schema.fetch/1`, `Schema.fetch!/1`, `Schema.unregister/1`) and elimination of packed schema ETF compression.
 - **Optional Ecto & Telemetry Integrations (`ProsemirrorEx.Ecto`, `ProsemirrorEx.Telemetry`)**
   - Optional `ProsemirrorEx.Ecto.Type` parameterized type and `ProsemirrorEx.Ecto.Validators` (`validate_document/3`, `validate_not_empty/3`, `validate_max_bytes/4`, `validate_max_depth/4`, `validate_allowed_nodes/4`, `validate_allowed_marks/4`).
   - Optional zero-overhead `:telemetry` instrumentation across `Transform`, `Authority`, and `Authority.Server`.
