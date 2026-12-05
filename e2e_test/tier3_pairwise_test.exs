@@ -391,7 +391,7 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
         @pm_schema :persistent_term.get(#{inspect(pt_key)})
 
         embedded_schema do
-          field :content, ProsemirrorEx.Ecto.Type, schema: @pm_schema
+          field :content, ProsemirrorEx.Ecto.Type, pm_schema: @pm_schema
         end
       end
       """
@@ -1085,7 +1085,7 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
     tr2 = tr1 |> call_sink_list_item!(mapped_b, list_item)
     E2EHelper.assert_valid_doc!(tr2.doc)
 
-    mapped_b2 = Mapping.map(tr2.mapping, mapped_b)
+    mapped_b2 = Mapping.map(tr2.mapping, end_b)
     tr3 = tr2 |> call_lift_list_item!(mapped_b2, list_item)
     E2EHelper.assert_valid_doc!(tr3.doc)
 
@@ -1459,7 +1459,7 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
 
     doc0 =
       Schema.node(schema, "doc", nil, [
-        Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Base")])
+        Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Base ")])
       ])
 
     server =
@@ -1479,7 +1479,7 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
     parsed = html_parse!(schema, "<script>evil()</script><p> safe</p>")
     E2EHelper.assert_valid_doc!(parsed)
     sanitized_frag = Node.child(parsed, 0).content
-    alice_step = ReplaceStep.new(5, 5, Slice.new(sanitized_frag, 0, 0))
+    alice_step = ReplaceStep.new(6, 6, Slice.new(sanitized_frag, 0, 0))
     alice_json = Step.to_json(alice_step)
 
     assert {:ok, 1} = Server.receive_steps(server, "alice", 0, [alice_json])

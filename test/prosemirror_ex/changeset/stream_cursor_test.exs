@@ -133,6 +133,20 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
       sm = StepMap.new([7, 0, 2])
       c_at_cursor = StreamCursor.map(c0, sm)
       assert c_at_cursor.pos == 9
+      # Empty cursor (nothing streamed yet) must not swallow concurrent insert at cursor
+      assert StreamCursor.range(c_at_cursor) == {9, 9}
+
+      # Non-empty streamed range must not swallow concurrent insert right before anchor
+      {ai_tr0, c_streamed} = StreamCursor.insert(c0, doc0, "AI")
+      assert StreamCursor.range(c_streamed) == {7, 9}
+
+      human_before_anchor =
+        Transform.new(ai_tr0.doc) |> Transform.insert(7, Schema.text(s, "HUMAN "))
+
+      c_mapped_streamed = StreamCursor.map(c_streamed, human_before_anchor)
+      assert StreamCursor.range(c_mapped_streamed) == {13, 15}
+      {cancel_tr, _} = StreamCursor.cancel(c_mapped_streamed, human_before_anchor.doc)
+      assert Node.text_content(cancel_tr.doc) == "Hello HUMAN  world"
 
       # Edit after cursor leaves pos unchanged (end of ">> Hello  world" is pos 16)
       tr_after = Transform.new(tr_before.doc) |> Transform.insert(16, Schema.text(s, "!!"))

@@ -138,8 +138,8 @@ defmodule ProsemirrorEx.Changeset.Change do
   end
 
   defp collect_cluster(old_rev, rem_old, new_rev, rem_new, m_end) do
-    {took_old?, old_rev, rem_old, m_end} = take_overlapping_old(old_rev, rem_old, m_end)
-    {took_new?, new_rev, rem_new, m_end} = take_overlapping_new(new_rev, rem_new, m_end)
+    {took_old?, old_rev, rem_old, m_end} = take_overlapping_old(old_rev, rem_old, m_end, false)
+    {took_new?, new_rev, rem_new, m_end} = take_overlapping_new(new_rev, rem_new, m_end, false)
 
     if took_old? or took_new? do
       collect_cluster(old_rev, rem_old, new_rev, rem_new, m_end)
@@ -148,17 +148,21 @@ defmodule ProsemirrorEx.Changeset.Change do
     end
   end
 
-  defp take_overlapping_old(old_rev, [next_old | rest], m_end) when next_old.from_b <= m_end do
-    take_overlapping_old([next_old | old_rev], rest, max(m_end, next_old.to_b))
+  defp take_overlapping_old(old_rev, [next_old | rest], m_end, _took?)
+       when next_old.from_b <= m_end do
+    take_overlapping_old([next_old | old_rev], rest, max(m_end, next_old.to_b), true)
   end
 
-  defp take_overlapping_old(old_rev, rem_old, m_end), do: {false, old_rev, rem_old, m_end}
+  defp take_overlapping_old(old_rev, rem_old, m_end, took?),
+    do: {took?, old_rev, rem_old, m_end}
 
-  defp take_overlapping_new(new_rev, [next_new | rest], m_end) when next_new.from_a <= m_end do
-    take_overlapping_new([next_new | new_rev], rest, max(m_end, next_new.to_a))
+  defp take_overlapping_new(new_rev, [next_new | rest], m_end, _took?)
+       when next_new.from_a <= m_end do
+    take_overlapping_new([next_new | new_rev], rest, max(m_end, next_new.to_a), true)
   end
 
-  defp take_overlapping_new(new_rev, rem_new, m_end), do: {false, new_rev, rem_new, m_end}
+  defp take_overlapping_new(new_rev, rem_new, m_end, took?),
+    do: {took?, new_rev, rem_new, m_end}
 
   defp merge_cluster(old_cluster, new_cluster, off_a, off_b, combine) do
     first_old = hd(old_cluster)

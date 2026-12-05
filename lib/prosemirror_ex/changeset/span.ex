@@ -101,7 +101,10 @@ defmodule ProsemirrorEx.Changeset.Span do
   end
 
   def try_combine(nil, nil, combine) when is_function(combine, 2) do
-    if combine.(nil, nil) == false, do: :no_merge, else: {:ok, nil}
+    case combine.(nil, nil) do
+      false -> :no_merge
+      merged -> {:ok, merged}
+    end
   end
 
   def try_combine(data_a, data_b, combine) when is_function(combine, 2) do
