@@ -184,6 +184,20 @@ defmodule ProsemirrorEx.Model.Mark do
   end
 
   @doc """
+  Safely deserialize a mark from its JSON representation.
+
+  Returns `{:ok, mark}` on success or `{:error, reason}` on invalid input.
+  """
+  @spec decode(Schema.t(), term()) :: {:ok, t()} | {:error, String.t()}
+  def decode(%Schema{} = schema, json) do
+    {:ok, from_json(schema, json)}
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
+
+  def decode(_schema, _json), do: {:error, "Invalid schema"}
+
+  @doc """
   The empty set of marks.
   """
   @spec none() :: [t()]

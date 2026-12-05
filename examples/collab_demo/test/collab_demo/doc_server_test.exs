@@ -1,0 +1,215 @@
+defmodule CollabDemo.DocServerTest do
+  use ExUnit.Case, async: true
+
+  alias CollabDemo.DocServer
+  alias ProsemirrorEx.Model.{Node, Schema}
+  alias ProsemirrorEx.Transform.{Step, Transform}
+
+  defp insert_text_step(schema, doc, pos, text) do
+    tr = Transform.new(doc) |> Transform.insert(pos, Schema.text(schema, text))
+    [step] = Transform.steps(tr)
+    {Step.to_json(step), tr.doc}
+  end
+
+  defp start_isolated_server(opts \\ []) do
+    unique_id = {:doc_server, System.unique_integer([:positive])}
+
+    server_opts =
+      Keyword.merge(
+        [name: nil, id: unique_id, broadcaster: nil],
+        opts
+      )
+
+    start_supervised!({DocServer, server_opts})
+  end
+
+  describe "build_schema/0 and initial_doc/1" do
+    test "builds Tiptap-compatible schema with expected marks and ordered_list start attr" do
+      schema = DocServer.build_schema()
+
+      assert Map.keys(schema.marks) |> Enum.sort() == ["bold", "code", "italic", "strike"]
+
+      ordered_list = schema.nodes["ordered_list"]
+      assert ordered_list != nil
+      assert ordered_list.attrs["start"].default == 1
+
+      heading = schema.nodes["heading"]
+      assert heading != nil
+      assert heading.attrs["level"].default == 1
+
+      for node_name <-
+            ~w(doc paragraph heading blockquote bullet_list ordered_list list_item horizontal_rule code_block hard_break text) do
+        assert Map.has_key?(schema.nodes, node_name), "expected node #{node_name} in schema"
+      end
+    end
+
+    test "initial_doc/1 produces valid heading + paragraph document" do
+      schema = DocServer.build_schema()
+      doc = DocServer.initial_doc(schema)
+
+      assert Node.check(doc) == :ok
+      assert doc.type.name == "doc"
+      assert Node.child_count(doc) == 2
+
+      heading = Node.child(doc, 0)
+      assert heading.type.name == "heading"
+      assert heading.attrs["level"] == 1
+      assert Node.text_content(heading) == "Collaborative Editing Demo"
+
+      paragraph = Node.child(doc, 1)
+      assert paragraph.type.name == "paragraph"
+      assert Node.text_content(paragraph) == "Type in either editor — changes sync in real time."
+    end
+  end
+
+  describe "child_spec/1 and isolated startup" do
+    test "child_spec/1 defaults restart to :transient and derives id" do
+      spec = DocServer.child_spec([])
+      assert spec.id == DocServer
+      assert spec.restart == :transient
+      assert spec.start == {DocServer, :start_link, [[]]}
+
+      named_spec = DocServer.child_spec(name: :custom_doc)
+      assert named_spec.id == :custom_doc
+      assert named_spec.restart == :transient
+
+      custom_id_spec = DocServer.child_spec(id: :my_id, name: nil, restart: :temporary)
+      assert custom_id_spec.id == :my_id
+      assert custom_id_spec.restart == :temporary
+    end
+
+    test "child_spec/1 and start_link/1 accept non-list legacy arguments like :ok" do
+      expected = %{
+        id: DocServer,
+        restart: :transient,
+        start: {DocServer, :start_link, [[]]}
+      }
+
+      assert DocServer.child_spec(:ok) == expected
+      assert Supervisor.child_spec({DocServer, :ok}, []) == expected
+
+      default_pid = Process.whereis(DocServer)
+      assert is_pid(default_pid)
+      assert {:error, {:already_started, ^default_pid}} = DocServer.start_link(:ok)
+    end
+
+    test "rejects conflicting :doc and :doc_json options instead of silently dropping :doc" do
+      Process.flag(:trap_exit, true)
+      schema = DocServer.build_schema()
+      doc = DocServer.initial_doc(schema)
+      doc_json = Node.to_json(doc)
+
+      assert {:error, {:invalid_option, "Pass either :doc or :doc_json, not both"}} =
+               DocServer.start_link(name: nil, broadcaster: nil, doc: doc, doc_json: doc_json)
+    end
+
+    test "name: nil starts multiple isolated unnamed processes" do
+      s1 = start_isolated_server()
+      s2 = start_isolated_server()
+
+      assert is_pid(s1)
+      assert is_pid(s2)
+      assert s1 != s2
+
+      {doc1, v1} = DocServer.get_doc(s1)
+      {doc2, v2} = DocServer.get_doc(s2)
+
+      assert v1 == 0
+      assert v2 == 0
+      assert doc1 == doc2
+    end
+
+    test "application-supervised default CollabDemo.DocServer is alive" do
+      assert Process.whereis(DocServer) != nil
+      {doc_json, version} = DocServer.get_doc()
+      assert is_map(doc_json)
+      assert version == DocServer.get_version()
+    end
+  end
+
+  describe "receive_steps/4, PhoenixPubSub broadcast, and catch_up_on_mismatch" do
+    test "accepts valid steps, updates doc & version, and broadcasts {:authority_update, payload}" do
+      topic = "collab:test:#{System.unique_integer([:positive])}"
+      :ok = Phoenix.PubSub.subscribe(CollabDemo.PubSub, topic)
+
+      server = start_isolated_server(broadcaster: nil, pubsub: CollabDemo.PubSub)
+      # Start a second server using the default PhoenixPubSub broadcaster on the test topic
+      pubsub_server =
+        start_supervised!(
+          {DocServer,
+           name: nil, id: {:pubsub_srv, topic}, pubsub: CollabDemo.PubSub, topic: topic}
+        )
+
+      schema = DocServer.build_schema()
+      initial = DocServer.initial_doc(schema)
+      {step_json, expected_doc} = insert_text_step(schema, initial, 27, "!")
+
+      assert {:ok, 1} = DocServer.receive_steps(pubsub_server, "client-a", 0, [step_json])
+      assert DocServer.get_version(pubsub_server) == 1
+
+      {doc_json, 1} = DocServer.get_doc(pubsub_server)
+      assert doc_json == Node.to_json(expected_doc)
+
+      assert_receive {:authority_update,
+                      %{version: 1, steps: [^step_json], client_ids: ["client-a"]}}
+
+      # Isolated server without broadcaster remains untouched at version 0
+      assert DocServer.get_version(server) == 0
+    end
+
+    test "catch_up_on_mismatch returns missed steps and client_ids atomically" do
+      server = start_isolated_server()
+      schema = DocServer.build_schema()
+      doc0 = DocServer.initial_doc(schema)
+
+      {step1_json, doc1} = insert_text_step(schema, doc0, 27, " A")
+      {step2_json, _doc2} = insert_text_step(schema, doc1, 29, " B")
+
+      assert {:ok, 1} = DocServer.receive_steps(server, "client-a", 0, [step1_json])
+      assert {:ok, 2} = DocServer.receive_steps(server, "client-b", 1, [step2_json])
+
+      # Stale client at version 0 receives atomic catch-up payload
+      assert {:error,
+              {:version_mismatch,
+               %{
+                 version: 2,
+                 steps: [^step1_json, ^step2_json],
+                 client_ids: ["client-a", "client-b"]
+               }}} = DocServer.receive_steps(server, "client-c", 0, [step1_json])
+    end
+
+    test "steps_since/2 returns 3-tuple and respects max_history trimming" do
+      server = start_isolated_server(max_history: 1)
+      schema = DocServer.build_schema()
+      doc0 = DocServer.initial_doc(schema)
+
+      {step1_json, doc1} = insert_text_step(schema, doc0, 27, "1")
+      {step2_json, _doc2} = insert_text_step(schema, doc1, 28, "2")
+
+      assert {:ok, 1} = DocServer.receive_steps(server, "client-a", 0, [step1_json])
+      assert {:ok, 2} = DocServer.receive_steps(server, "client-b", 1, [step2_json])
+
+      assert {:ok, [^step2_json], ["client-b"]} = DocServer.steps_since(server, 1)
+      assert {:error, :history_unavailable} = DocServer.steps_since(server, 0)
+
+      assert {:error, :history_unavailable} =
+               DocServer.receive_steps(server, "c", 0, [step1_json])
+
+      assert {:error, :invalid_version} = DocServer.steps_since(server, 3)
+    end
+
+    test "rejects invalid version and invalid step JSON" do
+      server = start_isolated_server()
+
+      assert {:error, :invalid_version} = DocServer.receive_steps(server, "c1", -1, [])
+      assert {:error, :invalid_version} = DocServer.receive_steps(server, "c1", 99, [])
+      assert {:error, :invalid_version} = DocServer.receive_steps(server, "c1", "0", [])
+
+      assert {:error, :invalid_step, _msg} =
+               DocServer.receive_steps(server, "c1", 0, [%{"stepType" => "nonexistent"}])
+
+      assert {:error, :invalid_step, _msg} =
+               DocServer.receive_steps(server, "c1", 0, "not-a-list")
+    end
+  end
+end

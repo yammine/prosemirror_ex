@@ -82,7 +82,8 @@ defmodule ProsemirrorEx.Model.NodeType do
   @spec allows_mark_type(t(), MarkType.t()) :: boolean()
   def allows_mark_type(%__MODULE__{mark_set: nil}, _mark_type), do: true
 
-  def allows_mark_type(%__MODULE__{mark_set_names: %MapSet{} = names}, %MarkType{name: name}) do
+  def allows_mark_type(%__MODULE__{mark_set_names: names}, %MarkType{name: name})
+      when not is_nil(names) do
     MapSet.member?(names, name)
   end
 
@@ -240,10 +241,12 @@ defmodule ProsemirrorEx.Model.NodeType do
     computed_attrs = compute_attrs(type, attrs)
     frag = Fragment.from(content)
     mark_list = Mark.set_from(marks)
+    cm = ContentMatch.with_schema(type.content_match, type.schema)
+    type = if type.schema == nil, do: ContentMatch.hydrate_self(cm, type), else: type
 
     frag =
       if frag.size > 0 do
-        case ContentMatch.fill_before(type.content_match, frag) do
+        case ContentMatch.fill_before(cm, frag) do
           nil -> nil
           before -> Fragment.append(before, frag)
         end
@@ -254,7 +257,7 @@ defmodule ProsemirrorEx.Model.NodeType do
     if frag == nil do
       nil
     else
-      matched = ContentMatch.match_fragment(type.content_match, frag)
+      matched = ContentMatch.match_fragment(cm, frag)
       after_frag = matched && ContentMatch.fill_before(matched, Fragment.empty(), true)
 
       if after_frag == nil do

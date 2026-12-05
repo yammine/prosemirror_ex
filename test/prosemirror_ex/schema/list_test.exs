@@ -12,8 +12,10 @@ defmodule ProsemirrorEx.Schema.ListTest do
   end
 
   describe "base specs" do
-    test "ordered_list/0 has order attribute default 1" do
-      assert List.ordered_list() == %{"attrs" => %{"order" => %{"default" => 1}}}
+    test "ordered_list/0 has order attribute default 1 and validate number" do
+      assert List.ordered_list() == %{
+               "attrs" => %{"order" => %{"default" => 1, "validate" => "number"}}
+             }
     end
 
     test "bullet_list/0 is an empty base spec" do
@@ -67,11 +69,11 @@ defmodule ProsemirrorEx.Schema.ListTest do
       assert spec["defining"] == true
     end
 
-    test "ordered_list spec includes order attribute default" do
+    test "ordered_list spec includes order attribute default and validate" do
       nodes = Basic.nodes() |> List.add_list_nodes("paragraph block*", "block")
       {_name, spec} = Enum.find(nodes, fn {name, _} -> name == "ordered_list" end)
 
-      assert spec["attrs"] == %{"order" => %{"default" => 1}}
+      assert spec["attrs"] == %{"order" => %{"default" => 1, "validate" => "number"}}
     end
 
     test "deduplicates existing list node names without duplicating entries" do
@@ -158,6 +160,18 @@ defmodule ProsemirrorEx.Schema.ListTest do
       content = Fragment.from([blockquote])
 
       refute NodeType.valid_content(schema.nodes["list_item"], content)
+    end
+
+    test "R3.4 validates ordered_list order attribute is a number", %{schema: schema} do
+      assert_raise RuntimeError, ~r/Expected value of type number for attribute order/, fn ->
+        Node.from_json(schema, %{
+          "type" => "ordered_list",
+          "attrs" => %{"order" => "1"},
+          "content" => [
+            %{"type" => "list_item", "content" => [%{"type" => "paragraph"}]}
+          ]
+        })
+      end
     end
   end
 

@@ -1,0 +1,666 @@
+defmodule ProsemirrorEx.HTMLTest do
+  use ExUnit.Case, async: true
+
+  alias ProsemirrorEx.HTML
+  alias ProsemirrorEx.HTML.Sanitizer
+  alias ProsemirrorEx.Model.{Fragment, Node, Schema}
+  alias ProsemirrorEx.Schema.{Basic, List, Tiptap}
+
+  defp list_schema do
+    Schema.new(%{
+      "nodes" => Basic.nodes() |> List.add_list_nodes("paragraph block*", "block"),
+      "marks" => Basic.marks()
+    })
+  end
+
+  defp custom_mention_schema do
+    mention_spec = %{
+      "inline" => true,
+      "group" => "inline",
+      "atom" => true,
+      "attrs" => %{
+        "id" => %{"default" => "", "validate" => "string"},
+        "label" => %{"default" => "", "validate" => "string"}
+      },
+      "toDOM" => fn node ->
+        {"span", %{"class" => "mention", "data-mention-id" => node.attrs["id"]},
+         [node.attrs["label"]]}
+      end,
+      "parseDOM" => [
+        %{
+          "tag" => "span.mention[data-mention-id]",
+          "getAttrs" => fn dom ->
+            %{"id" => dom.attrs["data-mention-id"], "label" => extract_el_text(dom)}
+          end
+        }
+      ]
+    }
+
+    nodes = Basic.nodes() ++ [{"mention", mention_spec}]
+    Schema.new(%{"nodes" => nodes, "marks" => Basic.marks()})
+  end
+
+  defp extract_el_text(%{children: children}) do
+    Enum.map_join(children, fn
+      {:text, t} -> t
+      %{children: _} = child -> extract_el_text(child)
+    end)
+  end
+
+  describe "Sanitizer.escape_html/1 and decode_entities/1" do
+    test "escapes all 5 special HTML characters" do
+      assert HTML.escape_html(~s{<script>alert("xss" & '1')</script>}) ==
+               "&lt;script&gt;alert(&quot;xss&quot; &amp; &#39;1&#39;)&lt;/script&gt;"
+    end
+
+    test "preserves UTF-8 emoji and CJK without mangling" do
+      assert HTML.escape_html("Hello 🚀 中文 & more") == "Hello 🚀 中文 &amp; more"
+    end
+
+    test "decodes named, decimal, and hex entities safely" do
+      assert Sanitizer.decode_entities("&lt;a&gt;&amp;&quot;&#39;&colon;&Tab;&NewLine;") ==
+               "<a>&\"':\t\n"
+
+      assert Sanitizer.decode_entities("&#106;&#x61;&#X76;&#0000097") == "java"
+      assert Sanitizer.decode_entities("&#0;&#xD800;&#xDFFF;&#x110000;&unknown;") == "&unknown;"
+    end
+  end
+
+  describe "Sanitizer.sanitize_url/1,2" do
+    test "allows safe schemes and relative URLs" do
+      for safe <- [
+            "http://example.com",
+            "https://example.com/path?a=1&b=2#sec",
+            "mailto:user@example.com",
+            "tel:+1-555-0100",
+            "/docs/guide",
+            "./image.png",
+            "../parent",
+            "#section",
+            "?page=2",
+            "assets/logo.png"
+          ] do
+        assert HTML.sanitize_url(safe) == safe
+      end
+    end
+
+    test "rejects dangerous and obfuscated URL schemes" do
+      for bad <- [
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "  \t\njavascript:alert(1)",
+            "java\tscript:alert(1)",
+            "java&#x09;script:alert(1)",
+            "java&#10;script:alert(1)",
+            "&#x6a;avascript:alert(1)",
+            "&#0000106avascript:alert(1)",
+            "java&Tab;script:alert(1)",
+            "javascript&colon;alert(1)",
+            "javascript%3aalert(1)",
+            "%4Aavascript:alert(1)",
+            "%4A%41%56%41%53%43%52%49%50%74:alert(1)",
+            "%4Aavascript%3Aalert(1)",
+            "%56bscript:msgbox(1)",
+            "%44ata:text/html,<script>alert(1)</script>",
+            "%44ata:image/svg+xml,<svg onload=alert(1)>",
+            "java%09script:alert(1)",
+            "java%00script:alert(1)",
+            "java%20script:alert(1)",
+            "%20javascript:alert(1)",
+            "%254Aavascript:alert(1)",
+            "&#x25;4Aavascript:alert(1)",
+            "java%26%23x09%3bscript:alert(1)",
+            "vbscript:msgbox(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "data:image/svg+xml,<svg onload=alert(1)>",
+            "file:///etc/passwd",
+            "blob:https://example.com/123",
+            "",
+            "   ",
+            nil,
+            123
+          ] do
+        assert HTML.sanitize_url(bad) == nil, "Expected #{inspect(bad)} to be rejected"
+      end
+    end
+
+    test "supports allow_data_images for raster images only and custom allowed_schemes" do
+      png_data = "data:image/png;base64,iVBORw0KGgo="
+      svg_data = "data:image/svg+xml;base64,PHN2Zz4="
+      html_data = "data:text/html;base64,PHNjcmlwdD4="
+
+      assert HTML.sanitize_url(png_data) == nil
+      assert HTML.sanitize_url(png_data, allow_data_images: true) == png_data
+      assert HTML.sanitize_url(svg_data, allow_data_images: true) == nil
+      assert HTML.sanitize_url(html_data, allow_data_images: true) == nil
+
+      assert HTML.sanitize_url("%44ata:image/svg+xml,<svg onload=alert(1)>",
+               allow_data_images: true
+             ) == nil
+
+      assert HTML.sanitize_url("%44ata:text/html,<script>alert(1)</script>",
+               allow_data_images: true
+             ) == nil
+
+      assert HTML.sanitize_url("ipfs://QmHash", allowed_schemes: ["https", "ipfs"]) ==
+               "ipfs://QmHash"
+
+      assert HTML.sanitize_url("http://example.com", allowed_schemes: ["https"]) == nil
+    end
+
+    test "strips uppercase percent-encoded dangerous schemes on parse and serialize" do
+      schema = Basic.schema()
+
+      for bad <- [
+            "%4Aavascript:alert(1)",
+            "%4A%41%56%41%53%43%52%49%50%74:alert(1)",
+            "%56bscript:msgbox(1)",
+            "%44ata:text/html,<script>alert(1)</script>",
+            "java%09script:alert(1)"
+          ] do
+        assert {:ok, parsed_link} = HTML.parse(schema, ~s|<p><a href="#{bad}">click</a></p>|)
+        assert :ok == Node.check(parsed_link)
+        assert HTML.to_html(parsed_link) == "<p>click</p>"
+
+        bad_link = Schema.mark(schema, "link", %{"href" => bad})
+
+        untrusted_doc =
+          Schema.node(schema, "doc", nil, [
+            Schema.node(schema, "paragraph", nil, [Schema.text(schema, "click", [bad_link])])
+          ])
+
+        assert HTML.to_html(untrusted_doc) == "<p><a>click</a></p>"
+      end
+    end
+  end
+
+  describe "HTML serialization (to_html, to_iodata, to_heex)" do
+    test "serializes Basic + List nodes and coalesces compatible marks" do
+      schema = list_schema()
+      em = Schema.mark(schema, "em")
+      strong = Schema.mark(schema, "strong")
+      code = Schema.mark(schema, "code")
+
+      link =
+        Schema.mark(schema, "link", %{"href" => "https://elixir-lang.org", "title" => "Lang"})
+
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "heading", %{"level" => 3}, [Schema.text(schema, "Title")]),
+          Schema.node(schema, "paragraph", nil, [
+            Schema.text(schema, "A", [link, em]),
+            Schema.text(schema, "B", [link, strong]),
+            Schema.text(schema, "C", [code])
+          ]),
+          Schema.node(schema, "ordered_list", nil, [
+            Schema.node(schema, "list_item", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "First")])
+            ])
+          ]),
+          Schema.node(schema, "ordered_list", %{"order" => 4}, [
+            Schema.node(schema, "list_item", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Fourth")])
+            ])
+          ]),
+          Schema.node(schema, "horizontal_rule")
+        ])
+
+      html = HTML.to_html(doc)
+
+      assert html ==
+               ~s{<h3>Title</h3><p><a href="https://elixir-lang.org" title="Lang"><em>A</em><strong>B</strong></a>} <>
+                 ~s{<code>C</code></p><ol><li><p>First</p></li></ol><ol start="4"><li><p>Fourth</p></li></ol><hr>}
+
+      assert IO.iodata_to_binary(HTML.to_iodata(doc)) == html
+      assert {:safe, heex_io} = HTML.to_heex(doc)
+      assert IO.iodata_to_binary(heex_io) == html
+    end
+
+    test "serializes non-spanning marks separately and supports xml_void_tags" do
+      schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"paragraph", %{"content" => "inline*", "group" => "block"}},
+            {"text", %{"group" => "inline"}},
+            {"hard_break", %{"inline" => true, "group" => "inline"}}
+          ],
+          "marks" => [
+            {"chip", %{"spanning" => false, "toDOM" => ["span", %{"class" => "chip"}, 0]}},
+            {"em", %{"toDOM" => fn _mark, _inline -> ["em", 0] end}}
+          ]
+        })
+
+      chip = Schema.mark(schema, "chip")
+      em = Schema.mark(schema, "em")
+
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [
+            Schema.text(schema, "a", [chip]),
+            Schema.text(schema, "b", [chip, em]),
+            Schema.node(schema, "hard_break")
+          ])
+        ])
+
+      assert HTML.to_html(doc) ==
+               "<p><span class=\"chip\">a</span><span class=\"chip\"><em>b</em></span><br></p>"
+
+      assert HTML.to_html(doc, xml_void_tags: true) ==
+               "<p><span class=\"chip\">a</span><span class=\"chip\"><em>b</em></span><br/></p>"
+    end
+
+    test "supports tuple DOMOutputSpec, 1-arity mark toDOM, and opts overrides" do
+      schema = custom_mention_schema()
+
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [
+            Schema.text(schema, "Hi "),
+            Schema.node(schema, "mention", %{"id" => "u1", "label" => "@alice"}),
+            Schema.text(schema, "!", [Schema.mark(schema, "em")])
+          ])
+        ])
+
+      assert HTML.to_html(doc) ==
+               "<p>Hi <span class=\"mention\" data-mention-id=\"u1\">@alice</span><em>!</em></p>"
+
+      overridden =
+        HTML.to_html(doc,
+          nodes: %{"paragraph" => fn _ -> {"div", %{"class" => "p"}, 0} end},
+          marks: %{"em" => fn _mark -> ["i", 0] end}
+        )
+
+      assert overridden ==
+               "<div class=\"p\">Hi <span class=\"mention\" data-mention-id=\"u1\">@alice</span><i>!</i></div>"
+
+      omitted_mark = HTML.to_html(doc, marks: %{"em" => nil})
+
+      assert omitted_mark ==
+               "<p>Hi <span class=\"mention\" data-mention-id=\"u1\">@alice</span>!</p>"
+
+      assert {:ok, parsed} = HTML.parse(schema, HTML.to_html(doc))
+      assert Node.eq(doc, parsed)
+    end
+
+    test "blocks suspicious array injection, dangerous tags, and unsafe attrs on serialize" do
+      schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"paragraph", %{"content" => "inline*", "group" => "block"}},
+            {"text", %{"group" => "inline"}},
+            {"bad_tag", %{"group" => "block", "toDOM" => ["script", 0]}},
+            {"bad_attr",
+             %{
+               "content" => "inline*",
+               "group" => "block",
+               "toDOM" => [
+                 "div",
+                 %{
+                   "onclick" => "alert(1)",
+                   "srcdoc" => "<svg>",
+                   "style" => "x:y",
+                   "data-ok" => "1"
+                 },
+                 0
+               ]
+             }},
+            {"echo",
+             %{
+               "group" => "block",
+               "attrs" => %{"raw" => %{"default" => ["img", %{"src" => "x"}]}},
+               "toDOM" => fn node -> node.attrs["raw"] end
+             }}
+          ],
+          "marks" => []
+        })
+
+      bad_tag_doc = Schema.node(schema, "doc", nil, [Schema.node(schema, "bad_tag")])
+      assert_raise ArgumentError, ~r/Disallowed HTML tag/, fn -> HTML.to_html(bad_tag_doc) end
+
+      echo_doc = Schema.node(schema, "doc", nil, [Schema.node(schema, "echo")])
+      assert_raise ArgumentError, ~r/matches a node attribute/, fn -> HTML.to_html(echo_doc) end
+
+      bad_attr_doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "bad_attr", nil, [Schema.text(schema, "safe")])
+        ])
+
+      assert HTML.to_html(bad_attr_doc) == "<div data-ok=\"1\">safe</div>"
+    end
+
+    test "sanitizes untrusted link href and image src during serialization" do
+      schema = Basic.schema()
+      bad_link = Schema.mark(schema, "link", %{"href" => "java\tscript:alert(1)"})
+
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [
+            Schema.text(schema, "click", [bad_link]),
+            Schema.node(schema, "image", %{
+              "src" => "data:text/html,<script>alert(1)</script>",
+              "alt" => "\" onerror=\"alert(1)"
+            })
+          ])
+        ])
+
+      html = HTML.to_html(doc)
+      refute String.contains?(String.downcase(html), "javascript:")
+      refute String.contains?(String.downcase(html), "data:text/html")
+      assert html == "<p><a>click</a><img alt=\"&quot; onerror=&quot;alert(1)\"></p>"
+    end
+
+    test "serializes Fragment directly and rejects invalid containers" do
+      schema = Basic.schema()
+      p = Schema.node(schema, "paragraph", nil, [Schema.text(schema, "frag")])
+      assert HTML.to_html(Fragment.from([p])) == "<p>frag</p>"
+      assert_raise ArgumentError, fn -> HTML.to_html("not a node") end
+      assert_raise ArgumentError, fn -> HTML.to_iodata(p, :bad_opts) end
+    end
+  end
+
+  describe "HTML parsing (parse, parse!, from_html, from_html!)" do
+    test "parses Tiptap StarterKit including codeBlock language, orderedList start, strike, and style marks" do
+      schema = Tiptap.schema()
+
+      html =
+        ~s{<h2>Title</h2>} <>
+          ~s{<p><b style="font-weight:bold">B</b> <span style="font-style:italic">I</span> } <>
+          ~s{<del>S</del> <span style="text-decoration:line-through">S2</span> } <>
+          ~s{<b style="font-weight:normal">not bold</b> } <>
+          ~s{<em><span style="font-style:normal">cleared</span></em></p>} <>
+          ~s{<ol start="7"><li><p>Item</p></li></ol>} <>
+          ~s{<pre><code class="language-elixir">IO.puts(1)\n  IO.puts(2)</code></pre>}
+
+      assert {:ok, doc} = HTML.from_html(schema, html)
+      assert :ok == Node.check(doc)
+
+      code_block = Node.child(doc, 3)
+      assert code_block.type.name == "codeBlock"
+      assert code_block.attrs["language"] == "elixir"
+      assert Node.text_content(code_block) == "IO.puts(1)\n  IO.puts(2)"
+
+      ol = Node.child(doc, 2)
+      assert ol.type.name == "orderedList"
+      assert ol.attrs["start"] == 7
+
+      roundtrip = HTML.to_html(doc)
+
+      assert roundtrip =~
+               "<pre><code class=\"language-elixir\">IO.puts(1)\n  IO.puts(2)</code></pre>"
+
+      assert roundtrip =~ "<ol start=\"7\">"
+      assert Node.eq(doc, HTML.from_html!(schema, roundtrip))
+    end
+
+    test "coerces malformed ordered_list start and heading levels safely" do
+      schema = list_schema()
+
+      html =
+        "<ol start=\"abc\"><li>one</li></ol>" <>
+          "<ol start=\"-5\"><li>two</li></ol>" <>
+          "<ol start=\"0\"><li>zero</li></ol>"
+
+      doc = HTML.parse!(schema, html)
+      assert :ok == Node.check(doc)
+      assert Node.child(doc, 0).attrs["order"] == 1
+      assert Node.child(doc, 1).attrs["order"] == 1
+      assert Node.child(doc, 2).attrs["order"] == 0
+    end
+
+    test "handles HTML5 quirks: comments, doctype, nested lists, implicit p/li closing, literal <" do
+      schema = list_schema()
+
+      html =
+        "<!DOCTYPE html><!-- comment --><p>a < 5 &amp; b > 2<p>second" <>
+          "<ul><li>top<ul><li>nested</li></ul><li>sibling</li></ul>" <>
+          "<p><a href=\"https://example.com\" title=\"a>b\">link</a></p>"
+
+      assert {:ok, doc} = HTML.parse(schema, html)
+      assert :ok == Node.check(doc)
+      assert Node.child_count(doc) == 4
+      assert Node.text_content(Node.child(doc, 0)) == "a < 5 & b > 2"
+      assert Node.text_content(Node.child(doc, 1)) == "second"
+
+      ul = Node.child(doc, 2)
+      assert ul.type.name == "bullet_list"
+      assert Node.child_count(ul) == 2
+      first_li = Node.child(ul, 0)
+      assert Node.child(first_li, 1).type.name == "bullet_list"
+    end
+
+    test "handles script/style with < inside and nested dangerous subtrees" do
+      schema = Basic.schema()
+
+      html =
+        ~s[<script>if (a < b && c > d) { alert('</fake>'); }</script>] <>
+          ~s[<style>.x > .y { content: "<p>bad</p>"; }</style>] <>
+          ~s[<textarea><p>hidden</p></textarea>] <>
+          ~s[<noscript><img src="https://evil.test/x.png"></noscript>] <>
+          ~s[<form action="https://evil.test"><input value="x"><button>Submit</button></form>] <>
+          ~s[<p>clean</p>]
+
+      assert {:ok, doc} = HTML.parse(schema, html)
+      assert :ok == Node.check(doc)
+      assert Node.text_content(doc) == "clean"
+      assert HTML.to_html(doc) == "<p>clean</p>"
+    end
+
+    test "supports parseDOM context, priority, consuming, ignore, skip, and preserveWhitespace" do
+      schema = Basic.schema()
+
+      rules = [
+        %{"tag" => "div.ignored", "ignore" => true, "priority" => 80},
+        %{"tag" => "div.unwrap", "skip" => true, "priority" => 80},
+        %{
+          "tag" => "p",
+          "context" => "blockquote/",
+          "node" => "heading",
+          "attrs" => %{"level" => 4},
+          "priority" => 90
+        }
+      ]
+
+      html =
+        "<div class=\"ignored\"><p>secret</p></div>" <>
+          "<div class=\"unwrap\"><p>kept</p></div>" <>
+          "<blockquote><p>inside quote</p></blockquote>"
+
+      doc = HTML.parse!(schema, html, rules: rules)
+      assert :ok == Node.check(doc)
+      refute Node.text_content(doc) =~ "secret"
+      assert Node.child(doc, 0).type.name == "paragraph"
+      assert Node.text_content(Node.child(doc, 0)) == "kept"
+
+      bq = Node.child(doc, 1)
+      assert bq.type.name == "blockquote"
+      assert Node.first_child(bq).type.name == "heading"
+      assert Node.first_child(bq).attrs["level"] == 4
+    end
+
+    test "supports preserve_whitespace: true with linebreak_replacement and :full" do
+      schema = Basic.schema()
+
+      doc_br = HTML.parse!(schema, "<p>line1\nline2</p>", preserve_whitespace: true)
+      assert :ok == Node.check(doc_br)
+      p_br = Node.child(doc_br, 0)
+      assert Enum.map(p_br.content.content, & &1.type.name) == ["text", "hard_break", "text"]
+
+      doc_full = HTML.parse!(schema, "<p>a\n  b</p>", preserve_whitespace: :full)
+      assert :ok == Node.check(doc_full)
+      assert Node.text_content(doc_full) == "a\n  b"
+    end
+
+    test "returns error tuples or raises on invalid arguments" do
+      schema = Basic.schema()
+      bad_html = Process.get(:unused_bad_html, 123)
+      bad_schema = Process.get(:unused_bad_schema, :not_a_schema)
+
+      assert {:error, _} = HTML.parse(bad_schema, "<p>x</p>")
+      assert {:error, _} = HTML.parse(schema, bad_html)
+      assert {:error, _} = HTML.parse(schema, "<p>x</p>", :bad_opts)
+
+      assert_raise ArgumentError, fn -> HTML.parse!(schema, bad_html) end
+      assert_raise ArgumentError, fn -> HTML.from_html!(bad_schema, "<p>x</p>") end
+    end
+
+    test "isolates dangerous subtrees against implicit and mismatched tag closures" do
+      schema = list_schema()
+
+      cases = [
+        {"<p>hello<svg><p>leaked</p></svg></p>", "<p>hello</p>"},
+        {"<p>hello<iframe><p>leaked</p></iframe></p>", "<p>hello</p>"},
+        {"<p>hello<template><p>leaked</p></template></p>", "<p>hello</p>"},
+        {"<p>hello<math><p>leaked</p></math></p>", "<p>hello</p>"},
+        {"<p>hello<object><p>leaked</p></object></p>", "<p>hello</p>"},
+        {"<p>hello<form><p>leaked</p></form></p>", "<p>hello</p>"},
+        {"<p><b><svg></b>leaked</svg></p>", "<p></p>"},
+        {"<p>before<svg><p><a href=\"https://evil.com\">phish</a></p></svg>after</p>",
+         "<p>beforeafter</p>"},
+        {"<ul><li>before<svg><li><a href=\"https://evil.com\">phish</a></li></svg>after</li></ul>",
+         "<ul><li><p>beforeafter</p></li></ul>"},
+        {"<p>before<svg></p><a href=\"https://evil.com\">phish</a></svg></p>", "<p>before</p>"},
+        {"<ul><li>before<svg></li><li><a href=\"https://evil.com\">phish</a></li></svg></ul>",
+         "<ul><li><p>before</p></li></ul>"},
+        {"<p>before<svg><svg>inner</svg>still_inside</svg>after</p>", "<p>beforeafter</p>"},
+        {"<p>before<svg><div><math>inner</svg>after</p>", "<p>beforeafter</p>"},
+        {"<p>before<svg><p>leaked</p>", "<p>before</p>"}
+      ]
+
+      for {input, expected} <- cases do
+        assert {:ok, doc} = HTML.parse(schema, input)
+        assert :ok == Node.check(doc)
+        assert HTML.to_html(doc) == expected
+      end
+    end
+
+    test "does not leak preserveWhitespace across close_to_depth when closing <pre>" do
+      schema = Basic.schema()
+
+      assert {:ok, doc1} = HTML.parse(schema, "<pre>code<blockquote><p>a\n  b</p></blockquote>")
+      assert :ok == Node.check(doc1)
+
+      assert HTML.to_html(doc1) ==
+               "<pre><code>code</code></pre><blockquote><p>a b</p></blockquote>"
+
+      assert {:ok, doc2} = HTML.parse(schema, "<pre>line1<br>\n  line2</pre>")
+      assert :ok == Node.check(doc2)
+      assert HTML.to_html(doc2) == "<pre><code>line1</code></pre><p><br>line2</p>"
+
+      assert {:ok, doc3} =
+               HTML.parse(
+                 schema,
+                 "<pre><img src=\"https://ok.com/a.png\">\n  hello\n  world</pre>"
+               )
+
+      assert :ok == Node.check(doc3)
+
+      assert HTML.to_html(doc3) ==
+               "<pre><code></code></pre><p><img src=\"https://ok.com/a.png\">hello world</p>"
+
+      assert {:ok, doc4} = HTML.parse(schema, "<pre>code<hr>\n  after\n  hr</pre>")
+      assert :ok == Node.check(doc4)
+      assert HTML.to_html(doc4) == "<pre><code>code</code></pre><hr><p>after hr</p>"
+    end
+
+    test "honors boolean false for consuming and preserveWhitespace parseDOM rules" do
+      base_nodes = Basic.nodes()
+      base_marks = Basic.marks()
+
+      cons_marks =
+        Enum.map(base_marks, fn
+          {"em", spec} ->
+            {"em",
+             Map.put(spec, "parseDOM", [
+               %{"tag" => "span.both", "consuming" => false, "priority" => 60}
+             ])}
+
+          {"strong", spec} ->
+            {"strong",
+             Map.put(spec, "parseDOM", [
+               %{"tag" => "span.both", "priority" => 50}
+             ])}
+
+          {"code", spec} ->
+            {"code",
+             Map.put(spec, "parseDOM", [
+               %{"tag" => "span.both", "priority" => 40}
+             ])}
+
+          other ->
+            other
+        end)
+
+      cons_schema = Schema.new(%{"nodes" => base_nodes, "marks" => cons_marks})
+
+      assert {:ok, cons_doc} = HTML.parse(cons_schema, "<p><span class=\"both\">hi</span></p>")
+      assert :ok == Node.check(cons_doc)
+      assert HTML.to_html(cons_doc) == "<p><em><strong>hi</strong></em></p>"
+
+      pws_nodes =
+        Enum.map(base_nodes, fn
+          {"paragraph", spec} ->
+            {"paragraph",
+             Map.put(spec, "parseDOM", [
+               %{"tag" => "p", "preserveWhitespace" => false}
+             ])}
+
+          other ->
+            other
+        end)
+
+      pws_schema = Schema.new(%{"nodes" => pws_nodes, "marks" => base_marks})
+
+      assert {:ok, pws_doc} =
+               HTML.parse(pws_schema, "<p>a   \n   b</p>", preserve_whitespace: true)
+
+      assert :ok == Node.check(pws_doc)
+      assert HTML.to_html(pws_doc) == "<p>a b</p>"
+
+      assert {:ok, inline_style_override_doc} =
+               HTML.parse(pws_schema, "<p style=\"white-space: pre\">a   \n   b</p>")
+
+      assert :ok == Node.check(inline_style_override_doc)
+      assert HTML.to_html(inline_style_override_doc) == "<p>a b</p>"
+    end
+
+    test "does not leak preserveWhitespace in with_temp_preserve_ws across wrappers, frame replacements, or nesting" do
+      basic = Basic.schema()
+      bl = list_schema()
+
+      cases = [
+        {"<div style=\"white-space: pre\">a</div><p>c   \n  d</p>", "<p>a</p><p>c d</p>"},
+        {"<span style=\"white-space: pre\">a</span><p>c   \n  d</p>", "<p>a</p><p>c d</p>"},
+        {"<b style=\"white-space: pre\">a</b><p>c   \n  d</p>",
+         "<p><strong>a</strong></p><p>c d</p>"},
+        {"<blockquote><span style=\"white-space: pre\">a</span><p>c   \n  d</p></blockquote>",
+         "<blockquote><p>a</p><p>c d</p></blockquote>"},
+        {"<pre><span style=\"white-space: pre\">a<p>b</p></span>c   \n  d</pre>",
+         "<pre><code>a</code></pre><p>b</p><p>c d</p>"},
+        {"<pre><span style=\"white-space: pre\">a<br>b</span>\n  after\n  span</pre>",
+         "<pre><code>a</code></pre><p><br>b after span</p>"},
+        {"<pre><span style=\"white-space: pre\">a<br>b</span>   </pre>",
+         "<pre><code>a</code></pre><p><br>b</p>"},
+        {"<pre><em style=\"white-space: pre\">a<br>b</em>\n  after</pre>",
+         "<pre><code>a</code></pre><p><em><br>b</em> after</p>"},
+        {"<pre><span style=\"white-space: pre\">a<hr>b</span>\n  c</pre>",
+         "<pre><code>a</code></pre><hr><p>b c</p>"},
+        {"<span style=\"white-space: pre\">a   \n  b</span>c   \n  d", "<p>a   \n  bc d</p>"},
+        {"<div style=\"white-space: pre\">a   </div><p>c   \n  d</p>", "<p>a   </p><p>c d</p>"},
+        {"<div style=\"white-space: pre\"><span style=\"white-space: normal\">a   \n  b</span>c   \n  d</div><p>e   \n  f</p>",
+         "<p>a bc   \n  d</p><p>e f</p>"},
+        {"<div style=\"white-space: pre\"><b style=\"white-space: pre\">a   \n  b</b>c   \n  d</div><p>e   \n  f</p>",
+         "<p><strong>a   \n  b</strong>c   \n  d</p><p>e f</p>"},
+        {"<pre><span style=\"white-space: normal\">a   \n  b</span>\n  c</pre>",
+         "<pre><code>a b\n  c</code></pre>"}
+      ]
+
+      for schema <- [basic, bl], {html, expected} <- cases do
+        assert {:ok, doc} = HTML.parse(schema, html)
+        assert :ok == Node.check(doc)
+        assert HTML.to_html(doc) == expected
+      end
+    end
+  end
+end

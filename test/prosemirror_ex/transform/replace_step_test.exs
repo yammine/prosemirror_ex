@@ -3,8 +3,8 @@ defmodule ProsemirrorEx.Transform.ReplaceStepTest do
 
   import ProsemirrorEx.TestHelpers
 
-  alias ProsemirrorEx.Model.{Fragment, Slice, Node, Schema, NodeType}
-  alias ProsemirrorEx.Transform.{Step, StepMap, ReplaceStep, ReplaceAroundStep}
+  alias ProsemirrorEx.Model.{Fragment, Node, NodeType, Schema, Slice}
+  alias ProsemirrorEx.Transform.{ReplaceAroundStep, ReplaceStep, Step, StepMap}
 
   # Helper to test step JSON round-trip
   defp test_step_json(doc_node, step) do
@@ -417,11 +417,11 @@ defmodule ProsemirrorEx.Transform.ReplaceStepTest do
     test "map returns nil when gap collapses outside mapped from..to" do
       step = ReplaceAroundStep.new(2, 10, 4, 8, Slice.empty(), 0)
 
-      # Delete 2..5 (collapses from..gap_from cleanly? Wait: delete 4..9 so gap_from maps to 4, gap_to maps to 4, wait:
-      # If deletion is 1..6 (pos 2->1 with assoc 1, pos 4->1? No, pos 4 with assoc -1 -> 1; what if 0..5 is deleted and 7..12?))
-      # Deletion 3..11: from=2->2, to=10->3 (assoc -1 -> 3), gap_from=4->3 (assoc -1), gap_to=8->11? No, 8 maps to 3 (assoc 1 -> 3).
+      # Delete 2..5 (collapses from..gap_from cleanly? Wait: delete 4..9 so gap_from -> 4, gap_to -> 4)
+      # If deletion is 1..6 (pos 2->1 with assoc 1, pos 4 with assoc -1 -> 1; what if 0..5 & 7..12?):
+      # Deletion 3..11: from=2->2, to=10->3 (assoc -1 -> 3), gap_from=4->3 (assoc -1), gap_to=8->3 (assoc 1 -> 3).
       # Better: delete 1..5 -> from=2 maps to 1, gap_from=4 maps to 1; insert at 2?
-      # Delete 3..9: from=2->2, to=10->4, gap_from=4->3 (Wait: 4 with assoc -1 -> 3), wait if from=2, gap_from=2, to=10, gap_to=8:
+      # Delete 3..9: from=2->2, to=10->4, gap_from=4->3 (4 with assoc -1 -> 3), if from=2, gap_from=2, to=10, gap_to=8:
       # Actually: if step has from=2, gap_from=3, gap_to=7, to=8, and map deletes 1..4 [1, 3, 0]:
       # from (2, +1) -> 1? No, 2 is inside [1,4], so from=1, gap_from(3,-1)->1.
       # To get gap_from < from.pos: insert at 2? No, from=2(+1)->5, gap_from=3(-1)->6?
@@ -433,8 +433,8 @@ defmodule ProsemirrorEx.Transform.ReplaceStepTest do
       # What if map is [2, 2, 0] and step has from=2, gap_from=3, gap_to=7, to=10, followed by [3, 0, 5]?:
       # Wait: if mapping has [2, 0, 4] (pure insertion at 2) and step has from=2, gap_from=3... no, 3>2 so 3->7.
       # How does gap_from < from.pos happen?
-      # When from == 2 (assoc +1 -> moves AFTER insertion at 2 -> 6) and gap_from == 2? No, if from == gap_from, code sets gap_from = from.pos!
-      # Wait: if from=2, gap_from=3, and map deletes 2..4 [2, 2, 0]: from(2, +1) -> 2, gap_from(3, -1) -> 2. Still equal.
+      # When from == 2 (assoc +1 -> 6) and gap_from == 2? No, if from == gap_from, code sets gap_from = from.pos!
+      # Wait: if from=2, gap_from=3, and map deletes 2..4 [2, 2, 0]: from(2,+1)->2, gap_from(3,-1)->2. Still equal.
       # What if map is [1, 4, 5] (replaces 1..5 with size 5):
       # from=2 (inside 1..5, assoc +1) -> 1 + 5 = 6!
       # gap_from=3 (inside 1..5, assoc -1) -> 1 + 0 = 1!

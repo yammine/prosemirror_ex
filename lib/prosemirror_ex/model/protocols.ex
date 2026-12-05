@@ -23,8 +23,7 @@ defimpl Inspect, for: ProsemirrorEx.Model.Mark do
       "#{name}"
     else
       attrs_str =
-        mark.attrs
-        |> Enum.map_join(", ", fn {k, v} -> "#{k}=#{Kernel.inspect(v)}" end)
+        Enum.map_join(mark.attrs, ", ", fn {k, v} -> "#{k}=#{Kernel.inspect(v)}" end)
 
       "#{name}(#{attrs_str})"
     end
@@ -76,8 +75,7 @@ defimpl String.Chars, for: ProsemirrorEx.Model.Mark do
       "#{name}"
     else
       attrs_str =
-        mark.attrs
-        |> Enum.map_join(", ", fn {k, v} -> "#{k}=#{Kernel.inspect(v)}" end)
+        Enum.map_join(mark.attrs, ", ", fn {k, v} -> "#{k}=#{Kernel.inspect(v)}" end)
 
       "#{name}(#{attrs_str})"
     end
@@ -115,7 +113,7 @@ end
 defimpl Jason.Encoder, for: ProsemirrorEx.Model.Fragment do
   def encode(fragment, opts) do
     case ProsemirrorEx.Model.Fragment.to_json(fragment) do
-      nil -> Jason.Encode.list([], opts)
+      nil -> Jason.Encode.atom(nil, opts)
       json -> Jason.Encode.list(json, opts)
     end
   end
@@ -132,7 +130,7 @@ end
 defimpl Jason.Encoder, for: ProsemirrorEx.Model.Slice do
   def encode(slice, opts) do
     case ProsemirrorEx.Model.Slice.to_json(slice) do
-      nil -> Jason.Encode.map(%{}, opts)
+      nil -> Jason.Encode.atom(nil, opts)
       json -> Jason.Encode.map(json, opts)
     end
   end

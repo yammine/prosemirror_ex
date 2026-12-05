@@ -4,13 +4,14 @@ defmodule ProsemirrorEx.Authority.ServerTest do
   import ProsemirrorEx.TestHelpers
 
   alias ProsemirrorEx.Authority.Server
-  alias ProsemirrorEx.Model.{Schema, Node, Fragment, Slice, MarkType}
+  alias ProsemirrorEx.Model.{Fragment, MarkType, Node, Schema, Slice}
 
   alias ProsemirrorEx.Transform.{
-    Step,
-    ReplaceStep,
     AddMarkStep,
-    Mapping
+    Mapping,
+    ReplaceStep,
+    Step,
+    Transform
   }
 
   defp make_schema, do: test_schema()
@@ -372,6 +373,15 @@ defmodule ProsemirrorEx.Authority.ServerTest do
       assert {:error, :invalid_step, _} =
                Server.receive_steps(server, "c2", 1, "not_a_list")
 
+      # Improper list steps returns :invalid_step cleanly without crashing GenServer
+      improper = [%{"stepType" => "replace", "from" => 1, "to" => 1} | :bad_tail]
+
+      assert {:error, :invalid_step, "steps must be a list"} =
+               Server.receive_steps(server, "c2", 1, improper)
+
+      assert Process.alive?(server)
+      assert Server.get_version(server) == 1
+
       # Batch exceeding max_history returns :batch_too_large before deserialization
       assert {:error, :batch_too_large} =
                Server.receive_steps(server, "c2", 1, [%{"invalid" => true}, %{"invalid" => true}])
@@ -386,6 +396,20 @@ defmodule ProsemirrorEx.Authority.ServerTest do
 
       assert {:error, :step_failed, _msg} =
                Server.receive_steps(server, "c1", 0, [bad_step_json])
+    end
+
+    test "rejects improper list in receive_steps without max_history without crashing" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      server = start_server(schema: schema, doc: doc_node)
+
+      improper = [make_insert_step_json(schema, "!", 6) | :bad_tail]
+
+      assert {:error, :invalid_step, "steps must be a list"} =
+               Server.receive_steps(server, "c1", 0, improper)
+
+      assert Process.alive?(server)
+      assert Server.get_version(server) == 0
     end
   end
 
@@ -459,6 +483,9 @@ defmodule ProsemirrorEx.Authority.ServerTest do
       assert :ok = Server.subscribe(server)
       assert :ok = Server.subscribe(server)
 
+      assert {:monitors, [{:process, self_pid}]} = Process.info(server, :monitors)
+      assert self_pid == self()
+
       step_json = make_insert_step_json(schema, " world", 6)
       assert {:ok, 1} = Server.receive_steps(server, "clientA", 0, [step_json])
 
@@ -524,6 +551,536 @@ defmodule ProsemirrorEx.Authority.ServerTest do
       assert {:error, :history_unavailable} = Server.steps_since(server, 0)
       assert {:ok, steps, ["c2"]} = Server.steps_since(server, 1)
       assert length(steps) == 1
+    end
+  end
+
+  describe "unexpected messages (R2.5)" do
+    test "handles unexpected handle_info messages without crashing and continues operating" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      server = start_server(schema: schema, doc: doc_node)
+
+      assert :ok = Server.subscribe(server)
+
+      send(server, :unexpected_atom)
+      send(server, {:arbitrary, 123, "payload"})
+      send(server, "raw_string_message")
+
+      # Synchronize mailbox via GenServer.call
+      assert Server.get_version(server) == 0
+      assert Process.alive?(server)
+
+      step_json = make_insert_step_json(schema, "!", 6)
+      assert {:ok, 1} = Server.receive_steps(server, "clientA", 0, [step_json])
+      assert_receive {:authority_update, %{version: 1, steps: [_], client_ids: ["clientA"]}}
+    end
+
+    test "ignores spoofed :DOWN with wrong monitor ref while genuine exit still unsubscribes" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      server = start_server(schema: schema, doc: doc_node)
+
+      sub =
+        spawn(fn ->
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      assert :ok = Server.subscribe(server, self())
+      assert :ok = Server.subscribe(server, sub)
+
+      {:monitors, monitors_before} = Process.info(server, :monitors)
+      assert {:process, self()} in monitors_before
+      assert {:process, sub} in monitors_before
+
+      # Spoofed :DOWN messages with wrong monitor refs must not unsubscribe live subscribers
+      send(server, {:DOWN, make_ref(), :process, self(), :spoofed})
+      send(server, {:DOWN, make_ref(), :process, sub, :spoofed})
+
+      assert Server.get_version(server) == 0
+      {:monitors, monitors_after_spoof} = Process.info(server, :monitors)
+      assert {:process, self()} in monitors_after_spoof
+      assert {:process, sub} in monitors_after_spoof
+
+      step1 = make_insert_step_json(schema, "!", 6)
+      assert {:ok, 1} = Server.receive_steps(server, "clientA", 0, [step1])
+      assert_receive {:authority_update, %{version: 1}}
+
+      # Genuine exit of `sub` still unsubscribes `sub` without affecting `self()`
+      sub_ref = Process.monitor(sub)
+      send(sub, :stop)
+      assert_receive {:DOWN, ^sub_ref, :process, ^sub, _}
+
+      # Synchronize mailbox and verify `sub` monitor was cleaned up while `self()` stays active
+      assert Server.get_version(server) == 1
+      {:monitors, monitors_after_exit} = Process.info(server, :monitors)
+      assert {:process, self()} in monitors_after_exit
+      refute {:process, sub} in monitors_after_exit
+
+      step2 = make_insert_step_json(schema, "?", 7)
+      assert {:ok, 2} = Server.receive_steps(server, "clientB", 1, [step2])
+      assert_receive {:authority_update, %{version: 2}}
+    end
+  end
+
+  describe "untrusted slice/mark validation at receive_steps boundary (R2.6)" do
+    defp conflict_mark_schema do
+      Schema.new(%{
+        "nodes" => [
+          {"doc", %{"content" => "block+"}},
+          {"paragraph", %{"content" => "inline*", "group" => "block"}},
+          {"blockquote", %{"content" => "block+", "group" => "block"}},
+          {"text", %{"group" => "inline"}}
+        ],
+        "marks" => [
+          {"em", %{}},
+          {"code", %{"excludes" => "_"}}
+        ]
+      })
+    end
+
+    defp conflict_doc(schema) do
+      p_node = Schema.node(schema, "paragraph", nil, [Schema.text(schema, "hello")])
+      Schema.node(schema, "doc", nil, [p_node])
+    end
+
+    test "rejects ReplaceStep and ReplaceAroundStep with invalid closed subtrees" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      server = start_server(schema: schema, doc: doc_node)
+
+      # ReplaceStep inserting closed empty blockquote (requires block+)
+      bad_replace = %{
+        "stepType" => "replace",
+        "from" => 0,
+        "to" => 0,
+        "slice" => %{"content" => [%{"type" => "blockquote"}]}
+      }
+
+      assert {:error, :invalid_step, _msg} =
+               Server.receive_steps(server, "c1", 0, [bad_replace])
+
+      # ReplaceAroundStep with an invalid closed blockquote sibling alongside open wrapper
+      bad_replace_around = %{
+        "stepType" => "replaceAround",
+        "from" => 0,
+        "to" => 7,
+        "gapFrom" => 0,
+        "gapTo" => 7,
+        "insert" => 1,
+        "structure" => true,
+        "slice" => %{
+          "content" => [
+            %{"type" => "blockquote"},
+            %{"type" => "blockquote"}
+          ]
+        }
+      }
+
+      assert {:error, :invalid_step, _msg} =
+               Server.receive_steps(server, "c1", 0, [bad_replace_around])
+
+      assert Server.get_version(server) == 0
+      assert Server.get_doc(server) == {Node.to_json(doc_node), 0}
+    end
+
+    test "rejects ReplaceStep and ReplaceAroundStep with invalid open depths and out-of-bounds insert" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      server = start_server(schema: schema, doc: doc_node)
+
+      # openStart too deep for 1-level paragraph -> text leaf
+      bad_leaf_open = %{
+        "stepType" => "replace",
+        "from" => 1,
+        "to" => 1,
+        "slice" => %{
+          "content" => [
+            %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "x"}]}
+          ],
+          "openStart" => 2,
+          "openEnd" => 0
+        }
+      }
+
+      assert {:error, :invalid_step, _msg} =
+               Server.receive_steps(server, "c1", 0, [bad_leaf_open])
+
+      # openStart too deep for empty paragraph
+      bad_empty_open = %{
+        "stepType" => "replace",
+        "from" => 1,
+        "to" => 1,
+        "slice" => %{
+          "content" => [%{"type" => "paragraph"}],
+          "openStart" => 2,
+          "openEnd" => 0
+        }
+      }
+
+      assert {:error, :invalid_step, _msg} =
+               Server.receive_steps(server, "c1", 0, [bad_empty_open])
+
+      # ReplaceAroundStep with invalid openStart depth
+      bad_around_open = %{
+        "stepType" => "replaceAround",
+        "from" => 0,
+        "to" => 7,
+        "gapFrom" => 0,
+        "gapTo" => 7,
+        "insert" => 1,
+        "slice" => %{
+          "content" => [%{"type" => "blockquote"}],
+          "openStart" => 2,
+          "openEnd" => 0
+        }
+      }
+
+      assert {:error, :invalid_step, _msg} =
+               Server.receive_steps(server, "c1", 0, [bad_around_open])
+
+      # ReplaceAroundStep with out-of-bounds insert
+      bad_around_insert = %{
+        "stepType" => "replaceAround",
+        "from" => 0,
+        "to" => 7,
+        "gapFrom" => 0,
+        "gapTo" => 7,
+        "insert" => 99,
+        "slice" => %{"content" => [%{"type" => "blockquote"}]}
+      }
+
+      assert {:error, :invalid_step, _msg} =
+               Server.receive_steps(server, "c1", 0, [bad_around_insert])
+
+      assert Server.get_version(server) == 0
+      assert Server.get_doc(server) == {Node.to_json(doc_node), 0}
+    end
+
+    test "rejects ReplaceStep and ReplaceAroundStep with duplicate marks" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      server = start_server(schema: schema, doc: doc_node)
+
+      dup_marks = [%{"type" => "em"}, %{"type" => "em"}]
+
+      dup_replace = %{
+        "stepType" => "replace",
+        "from" => 1,
+        "to" => 1,
+        "slice" => %{
+          "content" => [%{"type" => "text", "text" => "x", "marks" => dup_marks}]
+        }
+      }
+
+      assert {:error, :invalid_step, _msg} =
+               Server.receive_steps(server, "c1", 0, [dup_replace])
+
+      dup_replace_around = %{
+        "stepType" => "replaceAround",
+        "from" => 0,
+        "to" => 7,
+        "gapFrom" => 0,
+        "gapTo" => 7,
+        "insert" => 1,
+        "slice" => %{
+          "content" => [
+            %{"type" => "blockquote"},
+            %{
+              "type" => "paragraph",
+              "content" => [%{"type" => "text", "text" => "x", "marks" => dup_marks}]
+            }
+          ]
+        }
+      }
+
+      assert {:error, :invalid_step, _msg} =
+               Server.receive_steps(server, "c1", 0, [dup_replace_around])
+
+      assert Server.get_version(server) == 0
+      assert Server.get_doc(server) == {Node.to_json(doc_node), 0}
+    end
+
+    test "rejects ReplaceStep and ReplaceAroundStep with conflicting/excluded marks" do
+      schema = conflict_mark_schema()
+      doc_node = conflict_doc(schema)
+      server = start_server(schema: schema, doc: doc_node)
+
+      conflict_marks = [%{"type" => "code"}, %{"type" => "em"}]
+
+      conflict_replace = %{
+        "stepType" => "replace",
+        "from" => 1,
+        "to" => 1,
+        "slice" => %{
+          "content" => [%{"type" => "text", "text" => "x", "marks" => conflict_marks}]
+        }
+      }
+
+      assert {:error, :invalid_step, _msg} =
+               Server.receive_steps(server, "c1", 0, [conflict_replace])
+
+      conflict_replace_around = %{
+        "stepType" => "replaceAround",
+        "from" => 0,
+        "to" => 7,
+        "gapFrom" => 0,
+        "gapTo" => 7,
+        "insert" => 1,
+        "slice" => %{
+          "content" => [
+            %{"type" => "blockquote"},
+            %{
+              "type" => "paragraph",
+              "content" => [%{"type" => "text", "text" => "x", "marks" => conflict_marks}]
+            }
+          ]
+        }
+      }
+
+      assert {:error, :invalid_step, _msg} =
+               Server.receive_steps(server, "c1", 0, [conflict_replace_around])
+
+      assert Server.get_version(server) == 0
+      assert Server.get_doc(server) == {Node.to_json(doc_node), 0}
+    end
+
+    test "multi-step batch [valid_step, bad_step] is atomic and does not notify subscribers" do
+      schema = conflict_mark_schema()
+      doc_node = conflict_doc(schema)
+      server = start_server(schema: schema, doc: doc_node)
+
+      assert :ok = Server.subscribe(server)
+
+      valid_step = make_insert_step_json(schema, "!", 6)
+
+      bad_step = %{
+        "stepType" => "replace",
+        "from" => 1,
+        "to" => 1,
+        "slice" => %{
+          "content" => [
+            %{
+              "type" => "text",
+              "text" => "bad",
+              "marks" => [%{"type" => "code"}, %{"type" => "em"}]
+            }
+          ]
+        }
+      }
+
+      assert {:error, :invalid_step, _msg} =
+               Server.receive_steps(server, "c1", 0, [valid_step, bad_step])
+
+      assert Server.get_version(server) == 0
+      assert Server.get_doc(server) == {Node.to_json(doc_node), 0}
+      refute_receive {:authority_update, _}, 50
+    end
+  end
+
+  describe "catch_up_on_mismatch (R3.6)" do
+    test "returns missed steps atomically when enabled and handles trimmed/invalid bounds" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+
+      server =
+        start_server(schema: schema, doc: doc_node, max_history: 2, catch_up_on_mismatch: true)
+
+      s1 = make_insert_step_json(schema, " a", 6)
+      s2 = make_insert_step_json(schema, " b", 8)
+      s3 = make_insert_step_json(schema, " c", 10)
+
+      assert {:ok, 2} = Server.receive_steps(server, "c1", 0, [s1, s2])
+
+      stale = make_insert_step_json(schema, "!", 1)
+
+      assert {:error,
+              {:version_mismatch, %{version: 2, steps: [^s1, ^s2], client_ids: ["c1", "c1"]}}} =
+               Server.receive_steps(server, "c2", 0, [stale])
+
+      assert {:ok, 3} = Server.receive_steps(server, "c3", 2, [s3])
+      assert Server.first_version(server) == 1
+
+      assert {:error, :history_unavailable} = Server.receive_steps(server, "c2", 0, [stale])
+      assert {:error, :invalid_version} = Server.receive_steps(server, "c2", -1, [stale])
+      assert {:error, :invalid_version} = Server.receive_steps(server, "c2", 99, [stale])
+      assert {:error, :invalid_version} = Server.receive_steps(server, "c2", "0", [stale])
+    end
+  end
+
+  describe "lifecycle: transient, idle_timeout, hibernate_after (R3.8)" do
+    test "child_spec uses restart: :transient and idle_timeout resets on activity" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["idle"])])
+
+      spec = Server.child_spec(schema: schema, id: :idle_srv)
+      assert spec.restart == :transient
+
+      {:ok, sup} =
+        Supervisor.start_link(
+          [{Server, schema: schema, doc: doc_node, idle_timeout: 100, id: :idle_srv}],
+          strategy: :one_for_one
+        )
+
+      Process.unlink(sup)
+      on_exit(fn -> if Process.alive?(sup), do: Supervisor.stop(sup) end)
+
+      [{:idle_srv, pid1, :worker, [Server]}] = Supervisor.which_children(sup)
+
+      # Client activity keeps server alive past initial 100ms timeout
+      for idx <- 1..3 do
+        Process.sleep(50)
+        assert Process.alive?(pid1)
+
+        assert {:ok, ^idx} =
+                 Server.receive_steps(pid1, "c1", idx - 1, [
+                   make_insert_step_json(schema, ".", idx + 4)
+                 ])
+      end
+
+      # Unexpected handle_info does NOT keep process alive forever
+      send(pid1, :noise)
+      ref = Process.monitor(pid1)
+      assert_receive {:DOWN, ^ref, :process, ^pid1, :normal}, 500
+    end
+
+    test "hibernate_after hibernates and wakes cleanly alongside idle_timeout" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hib"])])
+
+      server =
+        start_server(schema: schema, doc: doc_node, hibernate_after: 20, idle_timeout: 500)
+
+      Process.sleep(60)
+      assert Process.alive?(server)
+
+      assert Process.info(server, :current_function) in [
+               {:current_function, {:erlang, :hibernate, 3}},
+               {:current_function, {:gen_server, :loop_hibernate, 4}}
+             ]
+
+      assert {_doc, 0} = Server.get_doc(server)
+    end
+  end
+
+  describe "before_receive and DoS guardrails (R3.9)" do
+    defmodule AuthGate do
+      def check(ctx, allowed_id) do
+        if ctx.client_id == allowed_id, do: :ok, else: {:error, :denied_by_mfa}
+      end
+    end
+
+    test "supports 1-arity, 2-arity, MFA hooks and resiliently handles raises/unexpected returns" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["auth"])])
+      step_json = make_insert_step_json(schema, "!", 5)
+      malformed = %{"stepType" => "unknown_type"}
+
+      srv1 =
+        start_server(
+          schema: schema,
+          doc: doc_node,
+          id: :h1,
+          before_receive: fn ctx ->
+            case ctx.client_id do
+              "ok" -> :ok
+              "raise" -> raise "boom"
+              "weird" -> :unexpected
+              _ -> {:error, :unauthorized, "blocked"}
+            end
+          end
+        )
+
+      assert {:error, :unauthorized, "blocked"} =
+               Server.receive_steps(srv1, "bad", 0, [malformed])
+
+      assert {:error, {:before_receive_failed, "boom"}} =
+               Server.receive_steps(srv1, "raise", 0, [step_json])
+
+      assert {:error, {:invalid_before_receive_return, :unexpected}} =
+               Server.receive_steps(srv1, "weird", 0, [step_json])
+
+      assert {:ok, 1} = Server.receive_steps(srv1, "ok", 0, [step_json])
+
+      srv2 =
+        start_server(
+          schema: schema,
+          doc: doc_node,
+          id: :h2,
+          before_receive: fn cid, _ctx -> if cid == "ed", do: :ok, else: {:error, :forbidden} end
+        )
+
+      assert {:error, :forbidden} = Server.receive_steps(srv2, "viewer", 0, [step_json])
+      assert {:ok, 1} = Server.receive_steps(srv2, "ed", 0, [step_json])
+
+      srv3 =
+        start_server(
+          schema: schema,
+          doc: doc_node,
+          id: :h3,
+          before_receive: {AuthGate, :check, ["mfa"]}
+        )
+
+      assert {:error, :denied_by_mfa} = Server.receive_steps(srv3, "other", 0, [step_json])
+      assert {:ok, 1} = Server.receive_steps(srv3, "mfa", 0, [step_json])
+    end
+
+    test "enforces max_steps_per_batch and max_step_bytes before Step.decode" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["dos"])])
+      malformed = %{"stepType" => "nonexistent"}
+      oversized = %{"stepType" => "nonexistent", "pad" => String.duplicate("x", 300)}
+
+      server =
+        start_server(
+          schema: schema,
+          doc: doc_node,
+          max_steps_per_batch: 1,
+          max_step_bytes: 128
+        )
+
+      assert {:error, :batch_too_large} =
+               Server.receive_steps(server, "c1", 0, [malformed, malformed])
+
+      assert {:error, :step_too_large} = Server.receive_steps(server, "c1", 0, [oversized])
+      assert Server.get_version(server) == 0
+    end
+  end
+
+  describe "Server.transform/3,4 (R3.10)" do
+    test "applies multi-step transforms chronologically, supports empty no-ops, and rolls back failures" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      server = start_server(schema: schema, doc: doc_node)
+      assert :ok = Server.subscribe(server)
+
+      # Empty transform is a no-op with no broadcast
+      assert {:ok, 0} = Server.transform(server, "srv", fn d -> Transform.new(d) end)
+      refute_receive {:authority_update, _}, 50
+
+      # Multi-step transform applies in chronological order
+      assert {:ok, 2} =
+               Server.transform(server, "srv", fn d ->
+                 {:ok,
+                  Transform.new(d)
+                  |> Transform.insert(6, Schema.text(schema, " world"))
+                  |> Transform.insert(12, Schema.text(schema, "!"))}
+               end)
+
+      assert_receive {:authority_update, %{version: 2, steps: [_, _], client_ids: ["srv", "srv"]}}
+      {doc_json, 2} = Server.get_doc(server)
+      assert Node.text_content(Node.from_json(schema, doc_json)) == "hello world!"
+
+      # Error tuple, invalid return, and raised exception roll back without broadcast
+      assert {:error, :nope} = Server.transform(server, "srv", fn _ -> {:error, :nope} end)
+      assert {:error, :invalid_transform} = Server.transform(server, "srv", fn _ -> :bad end)
+
+      assert {:error, {:transform_failed, "boom"}} =
+               Server.transform(server, "srv", fn _ -> raise "boom" end)
+
+      assert Server.get_version(server) == 2
+      refute_receive {:authority_update, _}, 50
     end
   end
 end

@@ -1,99 +1,93 @@
 defmodule CollabDemo.DocServer do
-  use GenServer
+  @moduledoc """
+  Document collaboration server for `CollabDemo`, backed by
+  `ProsemirrorEx.Authority.Server`.
+  """
 
-  alias ProsemirrorEx.Model.{Schema, Node}
-  alias ProsemirrorEx.Authority
+  alias ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub
+  alias ProsemirrorEx.Authority.Server
+  alias ProsemirrorEx.Model.Schema
 
-  def start_link(_), do: GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
-  def get_doc, do: GenServer.call(__MODULE__, :get_doc)
+  @default_pubsub CollabDemo.PubSub
+  @default_topic "collab:doc"
 
-  def receive_steps(client_id, version, steps_json),
-    do: GenServer.call(__MODULE__, {:receive_steps, client_id, version, steps_json})
+  @forwarded_opts [
+    :max_history,
+    :idle_timeout,
+    :hibernate_after,
+    :before_receive,
+    :max_steps_per_batch,
+    :max_step_bytes,
+    :store,
+    :version,
+    :steps,
+    :step_client_ids
+  ]
 
-  def steps_since(version), do: GenServer.call(__MODULE__, {:steps_since, version})
+  @doc """
+  Returns the supervision child specification, delegating to
+  `ProsemirrorEx.Authority.Server.child_spec/1` with `:transient` restart.
+  """
+  def child_spec(opts \\ [])
 
-  @impl true
-  def init(:ok) do
-    ProsemirrorEx.Transform.StepRegistry.ensure_registered()
-    schema = build_schema()
+  def child_spec(opts) when is_list(opts) do
+    id = Keyword.get(opts, :id) || Keyword.get(opts, :name) || __MODULE__
+    restart = Keyword.get(opts, :restart, :transient)
 
-    doc =
-      Schema.node(schema, "doc", nil, [
-        Schema.node(schema, "heading", %{"level" => 1}, [
-          Schema.text(schema, "Collaborative Editing Demo")
-        ]),
-        Schema.node(schema, "paragraph", nil, [
-          Schema.text(schema, "Type in either editor — changes sync in real time.")
-        ])
-      ])
-
-    {:ok, %{auth: Authority.new(schema, doc), schema: schema}}
+    opts
+    |> Keyword.put(:id, id)
+    |> Keyword.put(:restart, restart)
+    |> Server.child_spec()
+    |> Map.put(:start, {__MODULE__, :start_link, [opts]})
   end
 
-  @impl true
-  def handle_call(:get_doc, _from, state) do
-    {:reply, {Node.to_json(state.auth.doc), state.auth.version}, state}
+  def child_spec(_opts), do: child_spec([])
+
+  @doc """
+  Starts the document authority server linked to the calling process.
+  """
+  def start_link(opts \\ [])
+
+  def start_link(opts) when is_list(opts) do
+    opts
+    |> build_server_opts()
+    |> Server.start_link()
   end
 
-  def handle_call({:receive_steps, client_id, version, steps_json}, _from, state) do
-    with :ok <- validate_receive_args(state.auth, version, steps_json),
-         {:ok, steps} <- deserialize_steps(state.schema, steps_json),
-         {:ok, new_auth} <- Authority.receive_steps(state.auth, client_id, version, steps) do
-      {:ok, new_steps, client_ids} = Authority.steps_since(new_auth, version)
-      steps_out = Enum.map(new_steps, & &1.__struct__.to_json(&1))
+  def start_link(_opts), do: start_link([])
 
-      Phoenix.PubSub.broadcast(
-        CollabDemo.PubSub,
-        "collab:doc",
-        {:new_steps, %{version: new_auth.version, steps: steps_out, client_ids: client_ids}}
-      )
-
-      {:reply, {:ok, new_auth.version}, %{state | auth: new_auth}}
-    else
-      {:error, reason} -> {:reply, {:error, reason}, state}
-      {:error, reason, message} -> {:reply, {:error, reason, message}, state}
-    end
+  @doc """
+  Returns `{doc_json, version}` for the current document.
+  """
+  def get_doc(server \\ __MODULE__) do
+    Server.get_doc(server)
   end
 
-  def handle_call({:steps_since, version}, _from, state) do
-    case Authority.steps_since(state.auth, version) do
-      {:ok, steps, client_ids} ->
-        {:reply,
-         {:ok, Enum.map(steps, & &1.__struct__.to_json(&1)), client_ids, state.auth.version},
-         state}
-
-      error ->
-        {:reply, error, state}
-    end
+  @doc """
+  Returns the current document version.
+  """
+  def get_version(server \\ __MODULE__) do
+    Server.get_version(server)
   end
 
-  defp validate_receive_args(auth, version, steps_json) do
-    cond do
-      not is_integer(version) ->
-        {:error, :invalid_version}
-
-      version != auth.version ->
-        {:error, :version_mismatch}
-
-      not is_list(steps_json) ->
-        {:error, :invalid_step, "steps must be a list"}
-
-      is_integer(auth.max_history) and length(steps_json) > auth.max_history ->
-        {:error, :batch_too_large}
-
-      true ->
-        :ok
-    end
+  @doc """
+  Submits client steps JSON to the authority server.
+  """
+  def receive_steps(server \\ __MODULE__, client_id, version, steps_json) do
+    Server.receive_steps(server, client_id, version, steps_json)
   end
 
-  defp deserialize_steps(schema, steps_json) do
-    steps = Enum.map(steps_json, &ProsemirrorEx.Transform.Step.from_json(schema, &1))
-    {:ok, steps}
-  rescue
-    e -> {:error, :invalid_step, Exception.message(e)}
+  @doc """
+  Returns `{:ok, steps_json, client_ids}` since `version`, or `{:error, reason}`.
+  """
+  def steps_since(server \\ __MODULE__, version) do
+    Server.steps_since(server, version)
   end
 
-  defp build_schema do
+  @doc """
+  Builds the Tiptap-compatible ProseMirror schema used by the demo editor.
+  """
+  def build_schema do
     Schema.new(%{
       "nodes" => [
         {"doc", %{"content" => "block+"}},
@@ -125,5 +119,60 @@ defmodule CollabDemo.DocServer do
         {"strike", %{}}
       ]
     })
+  end
+
+  @doc """
+  Builds the initial demo document for the given `schema`.
+  """
+  def initial_doc(schema) do
+    Schema.node(schema, "doc", nil, [
+      Schema.node(schema, "heading", %{"level" => 1}, [
+        Schema.text(schema, "Collaborative Editing Demo")
+      ]),
+      Schema.node(schema, "paragraph", nil, [
+        Schema.text(schema, "Type in either editor — changes sync in real time.")
+      ])
+    ])
+  end
+
+  defp build_server_opts(opts) do
+    schema = Keyword.get(opts, :schema) || build_schema()
+
+    doc_opt =
+      case {Keyword.has_key?(opts, :doc), Keyword.has_key?(opts, :doc_json)} do
+        {false, false} -> [doc: initial_doc(schema)]
+        _ -> Keyword.take(opts, [:doc, :doc_json])
+      end
+
+    broadcaster =
+      if Keyword.has_key?(opts, :broadcaster) do
+        Keyword.get(opts, :broadcaster)
+      else
+        pubsub = Keyword.get(opts, :pubsub, @default_pubsub)
+        topic = Keyword.get(opts, :topic, @default_topic)
+
+        broadcaster_opts =
+          case Keyword.fetch(opts, :event) do
+            {:ok, event} -> [pubsub: pubsub, topic: topic, event: event]
+            :error -> [pubsub: pubsub, topic: topic]
+          end
+
+        {PhoenixPubSub, broadcaster_opts}
+      end
+
+    base_opts =
+      [
+        schema: schema,
+        name: Keyword.get(opts, :name, __MODULE__),
+        broadcaster: broadcaster,
+        catch_up_on_mismatch: Keyword.get(opts, :catch_up_on_mismatch, true)
+      ] ++ doc_opt
+
+    Enum.reduce(@forwarded_opts, base_opts, fn key, acc ->
+      case Keyword.fetch(opts, key) do
+        {:ok, val} -> Keyword.put(acc, key, val)
+        :error -> acc
+      end
+    end)
   end
 end

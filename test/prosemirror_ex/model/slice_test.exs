@@ -3,8 +3,8 @@ defmodule ProsemirrorEx.Model.SliceTest do
 
   import ProsemirrorEx.TestHelpers
 
-  alias ProsemirrorEx.Model.Node, as: PmNode
   alias ProsemirrorEx.Model.Fragment
+  alias ProsemirrorEx.Model.Node, as: PmNode
   alias ProsemirrorEx.Model.Slice
 
   describe "Node.slice" do
@@ -604,6 +604,160 @@ defmodule ProsemirrorEx.Model.SliceTest do
       slice = Slice.new(Fragment.from(p_node), 1, 1)
       {nested_p, _} = p(["bad"])
       assert Slice.insert_at(slice, 2, Fragment.from(nested_p)) == nil
+    end
+
+    test "R2.6 Slice.from_json rejects invalid closed/open subtrees and open leaf depth" do
+      schema = test_schema()
+
+      # Closed invalid subtree (paragraph inside paragraph)
+      assert_raise RuntimeError, ~r/Invalid content/, fn ->
+        Slice.from_json(schema, %{
+          "content" => [%{"type" => "paragraph", "content" => [%{"type" => "paragraph"}]}]
+        })
+      end
+
+      # Closed empty blockquote without :insert
+      assert_raise RuntimeError, ~r/Invalid content/, fn ->
+        Slice.from_json(schema, %{"content" => [%{"type" => "blockquote"}]})
+      end
+
+      # Closed invalid subtree inside open node
+      assert_raise RuntimeError, ~r/Invalid content/, fn ->
+        Slice.from_json(schema, %{
+          "content" => [
+            %{
+              "type" => "blockquote",
+              "content" => [%{"type" => "paragraph", "content" => [%{"type" => "paragraph"}]}]
+            }
+          ],
+          "openStart" => 1,
+          "openEnd" => 1
+        })
+      end
+
+      # Open node with impossible child
+      assert_raise ArgumentError, ~r/Invalid content/, fn ->
+        Slice.from_json(schema, %{
+          "content" => [%{"type" => "paragraph", "content" => [%{"type" => "paragraph"}]}],
+          "openStart" => 1,
+          "openEnd" => 1
+        })
+      end
+
+      # Open leaf node (openStart: 2 on p("hello") or openStart: 1 on text/hr)
+      assert_raise ArgumentError, ~r/Invalid open depth for leaf node/, fn ->
+        Slice.from_json(schema, %{
+          "content" => [
+            %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "hello"}]}
+          ],
+          "openStart" => 2,
+          "openEnd" => 0
+        })
+      end
+
+      assert_raise ArgumentError, ~r/Invalid open depth for leaf node/, fn ->
+        Slice.from_json(schema, %{
+          "content" => [%{"type" => "horizontal_rule"}],
+          "openStart" => 1,
+          "openEnd" => 0
+        })
+      end
+
+      # Ordered section schema for prefix/suffix checks
+      sec_schema =
+        ProsemirrorEx.Model.Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "section+"}},
+            {"section", %{"content" => "heading paragraph+"}},
+            {"heading", %{"content" => "text*"}},
+            {"paragraph", %{"content" => "text*"}},
+            {"text", %{"group" => "inline"}}
+          ]
+        })
+
+      # Open suffix (openStart: 1, openEnd: 0) missing required paragraph at end
+      assert_raise ArgumentError, ~r/Invalid content/, fn ->
+        Slice.from_json(sec_schema, %{
+          "content" => [%{"type" => "section", "content" => [%{"type" => "heading"}]}],
+          "openStart" => 1,
+          "openEnd" => 0
+        })
+      end
+
+      # Open prefix (openStart: 0, openEnd: 1) missing required heading at start
+      assert_raise ArgumentError, ~r/Invalid content/, fn ->
+        Slice.from_json(sec_schema, %{
+          "content" => [%{"type" => "section", "content" => [%{"type" => "paragraph"}]}],
+          "openStart" => 0,
+          "openEnd" => 1
+        })
+      end
+
+      # ReplaceAroundStep wrapper slice with sibling closed invalid blockquote is rejected
+      assert_raise ArgumentError, fn ->
+        ProsemirrorEx.Transform.ReplaceAroundStep.from_json(schema, %{
+          "stepType" => "replaceAround",
+          "from" => 0,
+          "to" => 4,
+          "gapFrom" => 0,
+          "gapTo" => 4,
+          "insert" => 1,
+          "slice" => %{
+            "content" => [%{"type" => "blockquote"}, %{"type" => "blockquote"}]
+          }
+        })
+      end
+
+      # ReplaceAroundStep out-of-bounds insert is rejected
+      assert_raise ArgumentError, fn ->
+        ProsemirrorEx.Transform.ReplaceAroundStep.from_json(schema, %{
+          "stepType" => "replaceAround",
+          "from" => 0,
+          "to" => 4,
+          "gapFrom" => 0,
+          "gapTo" => 4,
+          "insert" => 5,
+          "slice" => %{"content" => [%{"type" => "blockquote"}]}
+        })
+      end
+    end
+
+    test "R2.6 Authority.Server rejects untrusted ReplaceStep with invalid slice or duplicate marks" do
+      schema = test_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      {:ok, pid} = ProsemirrorEx.Authority.Server.start_link(schema: schema, doc: doc_node)
+
+      bad_slice_step = %{
+        "stepType" => "replace",
+        "from" => 0,
+        "to" => 0,
+        "slice" => %{"content" => [%{"type" => "blockquote"}]}
+      }
+
+      assert {:error, :invalid_step, _} =
+               ProsemirrorEx.Authority.Server.receive_steps(pid, "c1", 0, [bad_slice_step])
+
+      bad_marks_step = %{
+        "stepType" => "replace",
+        "from" => 1,
+        "to" => 1,
+        "slice" => %{
+          "content" => [
+            %{
+              "type" => "text",
+              "text" => "bad",
+              "marks" => [%{"type" => "em"}, %{"type" => "em"}]
+            }
+          ]
+        }
+      }
+
+      assert {:error, :invalid_step, _} =
+               ProsemirrorEx.Authority.Server.receive_steps(pid, "c1", 0, [bad_marks_step])
+
+      assert {doc_json, 0} = ProsemirrorEx.Authority.Server.get_doc(pid)
+      assert doc_json == ProsemirrorEx.Model.Node.to_json(doc_node)
+      GenServer.stop(pid)
     end
   end
 end

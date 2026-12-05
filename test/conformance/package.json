@@ -1,0 +1,14 @@
+{
+  "name": "prosemirror-ex-conformance",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node verify.mjs"
+  },
+  "dependencies": {
+    "prosemirror-model": "1.25.4",
+    "prosemirror-schema-basic": "1.2.4",
+    "prosemirror-schema-list": "1.5.1",
+    "prosemirror-transform": "1.11.0"
+  }
+}

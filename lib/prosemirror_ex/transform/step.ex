@@ -12,7 +12,20 @@ defmodule ProsemirrorEx.Transform.Step do
   """
 
   alias ProsemirrorEx.Model.{Mark, Node, Schema, Slice}
-  alias ProsemirrorEx.Transform.{Mappable, StepMap, StepResult}
+
+  alias ProsemirrorEx.Transform.{
+    AddMarkStep,
+    AddNodeMarkStep,
+    AttrStep,
+    DocAttrStep,
+    Mappable,
+    RemoveMarkStep,
+    RemoveNodeMarkStep,
+    ReplaceAroundStep,
+    ReplaceStep,
+    StepMap,
+    StepResult
+  }
 
   @registry_key {__MODULE__, :registry}
 
@@ -49,6 +62,22 @@ defmodule ProsemirrorEx.Transform.Step do
 
   @doc "Deserialize a step from its JSON representation."
   @callback from_json(schema :: Schema.t() | nil, json :: map()) :: step()
+
+  @doc """
+  Injects `@behaviour ProsemirrorEx.Transform.Step` and default overridable
+  implementations for `step_map/1` (returning `StepMap.empty()`) and
+  `merge/2` (returning `nil`).
+  """
+  defmacro __using__(_opts) do
+    quote do
+      @behaviour ProsemirrorEx.Transform.Step
+
+      def step_map(_step), do: unquote(StepMap).empty()
+      def merge(_step, _other), do: nil
+
+      defoverridable step_map: 1, merge: 2
+    end
+  end
 
   # ── Behaviour dispatch helpers ───────────────────────────────────────
 
@@ -119,28 +148,28 @@ defmodule ProsemirrorEx.Transform.Step do
               "Invalid input for Step.from_json: invalid stepType #{inspect(step_type)}"
 
       {:ok, "replace"} ->
-        ProsemirrorEx.Transform.ReplaceStep.from_json(schema, json)
+        ReplaceStep.from_json(schema, json)
 
       {:ok, "replaceAround"} ->
-        ProsemirrorEx.Transform.ReplaceAroundStep.from_json(schema, json)
+        ReplaceAroundStep.from_json(schema, json)
 
       {:ok, "addMark"} ->
-        ProsemirrorEx.Transform.AddMarkStep.from_json(schema, json)
+        AddMarkStep.from_json(schema, json)
 
       {:ok, "removeMark"} ->
-        ProsemirrorEx.Transform.RemoveMarkStep.from_json(schema, json)
+        RemoveMarkStep.from_json(schema, json)
 
       {:ok, "addNodeMark"} ->
-        ProsemirrorEx.Transform.AddNodeMarkStep.from_json(schema, json)
+        AddNodeMarkStep.from_json(schema, json)
 
       {:ok, "removeNodeMark"} ->
-        ProsemirrorEx.Transform.RemoveNodeMarkStep.from_json(schema, json)
+        RemoveNodeMarkStep.from_json(schema, json)
 
       {:ok, "attr"} ->
-        ProsemirrorEx.Transform.AttrStep.from_json(schema, json)
+        AttrStep.from_json(schema, json)
 
       {:ok, "docAttr"} ->
-        ProsemirrorEx.Transform.DocAttrStep.from_json(schema, json)
+        DocAttrStep.from_json(schema, json)
 
       {:ok, step_type} ->
         case Map.get(get_registry(), step_type) do
@@ -153,6 +182,20 @@ defmodule ProsemirrorEx.Transform.Step do
   def from_json(_schema, _json) do
     raise ArgumentError, "Invalid input for Step.from_json"
   end
+
+  @doc """
+  Safely deserialize a step from its JSON representation.
+
+  Returns `{:ok, step}` on success or `{:error, reason}` on invalid input.
+  """
+  @spec decode(Schema.t(), term()) :: {:ok, step()} | {:error, String.t()}
+  def decode(%Schema{} = schema, json) do
+    {:ok, from_json(schema, json)}
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
+
+  def decode(_schema, _json), do: {:error, "Invalid schema"}
 
   # ── Shared JSON validation helpers for step implementations ────────────
 
@@ -184,39 +227,43 @@ defmodule ProsemirrorEx.Transform.Step do
   end
 
   @doc false
-  @spec parse_slice!(Schema.t() | nil, term(), String.t()) :: Slice.t()
-  def parse_slice!(schema, slice_json, step_name) do
+  @spec parse_slice!(Schema.t() | nil, term(), String.t(), keyword()) :: Slice.t()
+  def parse_slice!(schema, slice_json, step_name, opts \\ []) do
+    unless match?(%Schema{}, schema) do
+      raise ArgumentError, "Invalid schema for #{step_name}.fromJSON"
+    end
+
     unless is_nil(slice_json) or (is_map(slice_json) and not is_struct(slice_json)) do
       raise ArgumentError, "Invalid input for #{step_name}.fromJSON"
     end
 
-    try do
-      Slice.from_json(schema, slice_json)
-    rescue
-      e in [ArgumentError] ->
-        reraise e, __STACKTRACE__
+    Slice.from_json(schema, slice_json, opts)
+  rescue
+    e in [ArgumentError] ->
+      reraise e, __STACKTRACE__
 
-      e in [RuntimeError] ->
-        raise ArgumentError, Exception.message(e)
-    end
+    e in [RuntimeError] ->
+      reraise ArgumentError, Exception.message(e), __STACKTRACE__
   end
 
   @doc false
   @spec parse_mark!(Schema.t() | nil, term(), String.t()) :: Mark.t()
   def parse_mark!(schema, mark_json, step_name) do
+    unless match?(%Schema{}, schema) do
+      raise ArgumentError, "Invalid schema for #{step_name}.fromJSON"
+    end
+
     unless is_map(mark_json) and not is_struct(mark_json) do
       raise ArgumentError, "Invalid input for #{step_name}.fromJSON"
     end
 
-    try do
-      Schema.mark_from_json(schema, mark_json)
-    rescue
-      e in [ArgumentError] ->
-        reraise e, __STACKTRACE__
+    Schema.mark_from_json(schema, mark_json)
+  rescue
+    e in [ArgumentError] ->
+      reraise e, __STACKTRACE__
 
-      e in [RuntimeError] ->
-        raise ArgumentError, Exception.message(e)
-    end
+    e in [RuntimeError] ->
+      reraise ArgumentError, Exception.message(e), __STACKTRACE__
   end
 
   defp get_registry do

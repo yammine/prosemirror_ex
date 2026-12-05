@@ -1,7 +1,7 @@
 defmodule ProsemirrorEx.Transform.StepMapTest do
   use ExUnit.Case, async: true
 
-  alias ProsemirrorEx.Transform.{StepMap, MapResult, Mappable}
+  alias ProsemirrorEx.Transform.{Mappable, MapResult, StepMap}
 
   describe "empty/0" do
     test "returns a StepMap with empty ranges" do

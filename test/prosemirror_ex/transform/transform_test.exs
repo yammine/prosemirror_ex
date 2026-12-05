@@ -3,16 +3,17 @@ defmodule ProsemirrorEx.Transform.TransformTest do
 
   import ProsemirrorEx.TestHelpers
 
+  alias ProsemirrorEx.Model.{Fragment, Mark, MarkType, Node, Schema, Slice}
+
   alias ProsemirrorEx.Transform.{
-    Transform,
-    TransformError,
     AddMarkStep,
     AttrStep,
     Mapping,
-    ReplaceStep
+    ReplaceStep,
+    Step,
+    Transform,
+    TransformError
   }
-
-  alias ProsemirrorEx.Model.{Mark, MarkType, Node, Schema, Slice}
 
   describe "Transform.new/1" do
     test "creates a transform with empty steps and docs" do
@@ -79,7 +80,7 @@ defmodule ProsemirrorEx.Transform.TransformTest do
 
       assert length(tr.steps) == 1
       assert length(tr.docs) == 1
-      assert tr.docs == [document]
+      assert Transform.docs(tr) == [document]
     end
 
     test "raises TransformError on failure" do
@@ -238,6 +239,91 @@ defmodule ProsemirrorEx.Transform.TransformTest do
       tr5 = Transform.new(document) |> Transform.set_block_type(1, 10, heading, %{"level" => 3})
       assert Node.child(tr5.doc, 0).attrs["level"] == 3
       assert Node.child(tr5.doc, 1).attrs["level"] == 3
+    end
+  end
+
+  describe "Transform.steps/1, Transform.docs/1, and Transform.add_step/3 (R2.11 & R3.4)" do
+    test "returns steps and docs in chronological order and preserves before/1" do
+      {doc0, _} = doc([p(["hello"])])
+      schema = test_schema()
+
+      tr =
+        Transform.new(doc0)
+        |> Transform.insert(6, Schema.text(schema, " a"))
+        |> Transform.insert(8, Schema.text(schema, " b"))
+        |> Transform.insert(10, Schema.text(schema, " c"))
+
+      steps = Transform.steps(tr)
+      docs = Transform.docs(tr)
+
+      assert length(steps) == 3
+      assert length(docs) == 3
+      assert Enum.map(steps, & &1.from) == [6, 8, 10]
+      assert Transform.before(tr) == doc0
+      assert hd(docs) == doc0
+      assert Node.text_content(Node.child(Enum.at(docs, 1), 0)) == "hello a"
+      assert Node.text_content(Node.child(Enum.at(docs, 2), 0)) == "hello a b"
+      assert Transform.changed_range(tr) == %{from: 6, to: 12}
+    end
+
+    test "Transform.add_step/3 is public and works with Transform and custom transform_like maps" do
+      {doc0, _} = doc([p(["hello"])])
+      schema = test_schema()
+      step1 = ReplaceStep.new(6, 6, Slice.new(Fragment.from(Schema.text(schema, "!")), 0, 0))
+      doc1 = Step.apply(step1, doc0).doc
+
+      custom_tr = %{
+        doc: doc0,
+        steps: [],
+        docs: [],
+        mapping: Mapping.new(),
+        extra: :kept
+      }
+
+      updated = Transform.add_step(custom_tr, step1, doc1)
+      assert updated.extra == :kept
+      assert updated.doc == doc1
+      assert Transform.steps(updated) == [step1]
+      assert Transform.docs(updated) == [doc0]
+      assert Transform.before(updated) == doc0
+      assert Transform.doc_changed?(updated)
+      assert Mapping.map(updated.mapping, 7) == 8
+    end
+
+    test "Transform append scales in O(1) amortized time across 10,000 steps" do
+      schema = test_schema()
+      {doc0, _} = doc([p(["hello"])])
+      slice_a = Slice.new(Fragment.from(Schema.text(schema, "a")), 0, 0)
+      step_replace_1 = ReplaceStep.new(1, 2, slice_a)
+      new_doc = Step.apply(step_replace_1, doc0).doc
+
+      measure = fn n ->
+        start_reds = elem(Process.info(self(), :reductions), 1)
+
+        {us, tr} =
+          :timer.tc(fn ->
+            Enum.reduce(1..n, Transform.new(doc0), fn _i, acc ->
+              Transform.add_step(acc, step_replace_1, new_doc)
+            end)
+          end)
+
+        end_reds = elem(Process.info(self(), :reductions), 1)
+        {us, end_reds - start_reds, tr}
+      end
+
+      # Warmup
+      _ = measure.(200)
+
+      {small_us, small_reds, _} = measure.(1_000)
+      {large_us, large_reds, large_tr} = measure.(10_000)
+
+      assert large_us / max(small_us, 5_000) < 25.0
+      assert large_reds / max(small_reds, 1) < 25.0
+
+      steps = Transform.steps(large_tr)
+      assert length(steps) == 10_000
+      assert Transform.before(large_tr) == doc0
+      assert Mapping.map(large_tr.mapping, 5) == 5
     end
   end
 end

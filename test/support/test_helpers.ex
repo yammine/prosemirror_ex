@@ -2,9 +2,10 @@ defmodule ProsemirrorEx.TestHelpers do
   @moduledoc """
   Test helpers for ProseMirror document building, ported from prosemirror-test-builder.
 
-  Provides a standard test schema and builder functions that create nodes with
-  position tags for testing. Tags track positions within documents, corresponding
-  to `<a>`, `<b>`, etc. markers in string children.
+  Provides the standard test schema (`test_schema/0`) and convenience builder
+  functions delegating to `ProsemirrorEx.Builder` and `ProsemirrorEx.Testing`.
+  Tags track UTF-16 positions within documents, corresponding to `<a>`, `<b>`,
+  etc. markers in string children.
 
   ## Usage
 
@@ -15,7 +16,8 @@ defmodule ProsemirrorEx.TestHelpers do
       # tags["a"] => 6 (position of <a> marker in the document)
   """
 
-  alias ProsemirrorEx.Model.{Schema, Node, Fragment, Mark, NodeType, MarkType, Utf16}
+  alias ProsemirrorEx.{Builder, Testing}
+  alias ProsemirrorEx.Model.Schema
 
   @doc "Returns the standard test schema matching JS prosemirror-test-builder."
   def test_schema do
@@ -77,82 +79,80 @@ defmodule ProsemirrorEx.TestHelpers do
   # ── Node builders ─────────────────────────────────────────────────────
 
   @doc "Build a doc node. Returns `{node, tags}`."
-  def doc(children), do: build_node("doc", %{}, children)
+  def doc(children), do: Builder.node(get_schema(), "doc", nil, children)
 
   @doc "Build a paragraph node. Returns `{node, tags}`."
-  def p(children \\ []), do: build_node("paragraph", %{}, children)
+  def p(children \\ []), do: Builder.node(get_schema(), "paragraph", nil, children)
 
   @doc "Build a blockquote node. Returns `{node, tags}`."
-  def blockquote(children), do: build_node("blockquote", %{}, children)
+  def blockquote(children), do: Builder.node(get_schema(), "blockquote", nil, children)
 
   @doc "Build a heading node with level 1. Returns `{node, tags}`."
-  def h1(children), do: build_node("heading", %{"level" => 1}, children)
+  def h1(children), do: Builder.node(get_schema(), "heading", %{"level" => 1}, children)
 
   @doc "Build a heading node with level 2. Returns `{node, tags}`."
-  def h2(children), do: build_node("heading", %{"level" => 2}, children)
+  def h2(children), do: Builder.node(get_schema(), "heading", %{"level" => 2}, children)
 
   @doc "Build a heading node with level 3. Returns `{node, tags}`."
-  def h3(children), do: build_node("heading", %{"level" => 3}, children)
+  def h3(children), do: Builder.node(get_schema(), "heading", %{"level" => 3}, children)
 
   @doc "Build a code_block node. Returns `{node, tags}`."
-  def pre(children \\ []), do: build_node("code_block", %{}, children)
+  def pre(children \\ []), do: Builder.node(get_schema(), "code_block", nil, children)
 
   @doc "Build a bullet_list node. Returns `{node, tags}`."
-  def ul(children), do: build_node("bullet_list", %{}, children)
+  def ul(children), do: Builder.node(get_schema(), "bullet_list", nil, children)
 
   @doc "Build an ordered_list node. Returns `{node, tags}`."
-  def ol(children), do: build_node("ordered_list", %{}, children)
+  def ol(children), do: Builder.node(get_schema(), "ordered_list", nil, children)
 
   @doc "Build a list_item node. Returns `{node, tags}`."
-  def li(children), do: build_node("list_item", %{}, children)
+  def li(children), do: Builder.node(get_schema(), "list_item", nil, children)
 
   # ── Leaf node builders ────────────────────────────────────────────────
 
   @doc "Build a horizontal_rule node. Returns `{node, tags}`."
-  def hr, do: build_leaf("horizontal_rule", %{})
+  def hr, do: Builder.leaf(get_schema(), "horizontal_rule")
 
   @doc "Build a hard_break node. Returns `{node, tags}`."
-  def br, do: build_leaf("hard_break", %{})
+  def br, do: Builder.leaf(get_schema(), "hard_break")
 
   @doc "Build an image node with default attrs. Returns `{node, tags}`."
-  def img, do: build_leaf("image", %{"src" => "img.png"})
+  def img, do: Builder.leaf(get_schema(), "image", %{"src" => "img.png"})
 
   @doc "Build an image node with custom attrs. Returns `{node, tags}`."
-  def img(attrs) when is_map(attrs),
-    do: build_leaf("image", Map.merge(%{"src" => "img.png"}, attrs))
+  def img(attrs) when is_map(attrs) do
+    Builder.leaf(get_schema(), "image", Map.merge(%{"src" => "img.png"}, attrs))
+  end
 
   # ── Mark builders ─────────────────────────────────────────────────────
 
   @doc "Wrap children with an `em` mark. Returns `{flat_nodes, tags}`."
-  def em(children), do: build_mark("em", %{}, children)
+  def em(children), do: Builder.mark(get_schema(), "em", nil, children)
 
   @doc "Wrap children with a `strong` mark. Returns `{flat_nodes, tags}`."
-  def strong(children), do: build_mark("strong", %{}, children)
+  def strong(children), do: Builder.mark(get_schema(), "strong", nil, children)
 
   @doc "Wrap children with a `code` mark. Returns `{flat_nodes, tags}`."
-  def code_mark(children), do: build_mark("code", %{}, children)
+  def code_mark(children), do: Builder.mark(get_schema(), "code", nil, children)
 
   @doc "Wrap children with a `link` mark using default attrs. Returns `{flat_nodes, tags}`."
-  def a(children), do: build_mark("link", %{"href" => "foo"}, children)
+  def a(children), do: Builder.mark(get_schema(), "link", %{"href" => "foo"}, children)
 
   @doc "Wrap children with a `link` mark with custom attrs. Returns `{flat_nodes, tags}`."
-  def a(attrs, children) when is_map(attrs),
-    do: build_mark("link", Map.merge(%{"href" => "foo"}, attrs), children)
+  def a(attrs, children) when is_map(attrs) do
+    Builder.mark(get_schema(), "link", Map.merge(%{"href" => "foo"}, attrs), children)
+  end
 
-  # ── Equality helper ──────────────────────────────────────────────────
+  # ── Equality & tag helpers ────────────────────────────────────────────
 
   @doc "Test structural equality of two nodes."
-  def eq(a, b), do: Node.eq(a, b)
-
-  # ── Tag access helpers ───────────────────────────────────────────────
+  def eq(a, b), do: Testing.eq(a, b)
 
   @doc "Get a tag position from a `{node, tags}` result."
-  def tag({_node, tags}, name), do: Map.fetch!(tags, name)
+  def tag(built, name), do: Testing.tag(built, name)
 
   @doc "Get the node from a `{node, tags}` result."
-  def node({node, _tags}), do: node
-
-  # ── Internal builder implementation ──────────────────────────────────
+  def node(built), do: Testing.node(built)
 
   defp get_schema do
     case Process.get(:_pm_test_schema) do
@@ -163,109 +163,6 @@ defmodule ProsemirrorEx.TestHelpers do
 
       schema ->
         schema
-    end
-  end
-
-  defp build_node(type_name, attrs, children) do
-    schema = get_schema()
-    node_type = Schema.node_type(schema, type_name)
-    {nodes, tags} = flatten(schema, children)
-
-    computed_attrs = NodeType.compute_attrs(node_type, if(attrs == %{}, do: nil, else: attrs))
-    content = Fragment.from(nodes)
-    node = NodeType.create(node_type, computed_attrs, content, nil)
-    {node, tags}
-  end
-
-  defp build_leaf(type_name, attrs) do
-    schema = get_schema()
-    node_type = Schema.node_type(schema, type_name)
-    computed_attrs = NodeType.compute_attrs(node_type, if(attrs == %{}, do: nil, else: attrs))
-    node = NodeType.create(node_type, computed_attrs, nil, nil)
-    {node, %{}}
-  end
-
-  defp build_mark(mark_name, attrs, children) do
-    schema = get_schema()
-    mark_type = schema.marks[mark_name]
-    mark = MarkType.create(mark_type, if(attrs == %{}, do: nil, else: attrs))
-    {nodes, tags} = flatten(schema, children)
-
-    # Add the mark to each node
-    marked_nodes =
-      Enum.map(nodes, fn node ->
-        new_marks = Mark.add_to_set(mark, node.marks || [])
-        %{node | marks: new_marks}
-      end)
-
-    # Return as a flat result (not a node, but a list of marked nodes + tags)
-    # Mark builders return {flat_nodes, tags} which flatten will handle
-    {:flat, marked_nodes, tags}
-  end
-
-  defp flatten(schema, children) when is_list(children) do
-    Enum.reduce(children, {[], %{}, 0}, fn child, {nodes, tags, pos} ->
-      case child do
-        str when is_binary(str) ->
-          {text, new_tags} = extract_tags(str, pos)
-
-          if text != "" do
-            text_node = %{Schema.text(schema, text) | text_size: Utf16.length(text)}
-            {nodes ++ [text_node], Map.merge(tags, new_tags), pos + Node.node_size(text_node)}
-          else
-            {nodes, Map.merge(tags, new_tags), pos}
-          end
-
-        {:flat, flat_nodes, flat_tags} ->
-          # Result from a mark builder
-          offset_tags = Map.new(flat_tags, fn {k, v} -> {k, v + pos} end)
-
-          child_size =
-            Enum.reduce(flat_nodes, 0, fn n, acc -> acc + Node.node_size(n) end)
-
-          {nodes ++ flat_nodes, Map.merge(tags, offset_tags), pos + child_size}
-
-        {child_node, child_tags} when is_map(child_tags) ->
-          # Result from a node builder (tuple of {node, tags})
-          # Add +1 for the child's opening token if it's a non-text, non-inline-leaf node
-          # (matching JS prosemirror-test-builder behavior)
-          extra =
-            if Node.is_text(child_node) do
-              0
-            else
-              1
-            end
-
-          offset_tags = Map.new(child_tags, fn {k, v} -> {k, v + extra + pos} end)
-
-          {nodes ++ [child_node], Map.merge(tags, offset_tags), pos + Node.node_size(child_node)}
-      end
-    end)
-    |> then(fn {nodes, tags, _pos} -> {nodes, tags} end)
-  end
-
-  @tag_regex ~r/<(\w+)>/
-
-  defp extract_tags(str, base_pos) do
-    do_extract_tags(str, base_pos, "", %{})
-  end
-
-  defp do_extract_tags(str, base_pos, text_acc, tags) do
-    case Regex.run(@tag_regex, str, return: :index) do
-      nil ->
-        {text_acc <> str, tags}
-
-      [{match_start, match_len}, {cap_start, cap_len}] ->
-        tag_name = binary_part(str, cap_start, cap_len)
-        before = binary_part(str, 0, match_start)
-        after_start = match_start + match_len
-        after_str = binary_part(str, after_start, byte_size(str) - after_start)
-
-        new_text = text_acc <> before
-        tag_pos = base_pos + Utf16.length(new_text)
-        new_tags = Map.put(tags, tag_name, tag_pos)
-
-        do_extract_tags(after_str, base_pos, new_text, new_tags)
     end
   end
 end

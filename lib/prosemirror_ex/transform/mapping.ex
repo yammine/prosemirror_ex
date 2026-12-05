@@ -11,14 +11,22 @@ defmodule ProsemirrorEx.Transform.Mapping do
 
   alias ProsemirrorEx.Transform.{Mappable, MapResult, StepMap}
 
-  defstruct maps: [], mirror: nil, mirror_map: nil, from: 0, to: 0
+  defstruct maps: [],
+            mirror: nil,
+            mirror_map: nil,
+            from: 0,
+            to: 0,
+            map_count: nil,
+            maps_by_index: nil
 
   @type t :: %__MODULE__{
           maps: [StepMap.t()],
           mirror: [non_neg_integer()] | nil,
           mirror_map: %{optional(non_neg_integer()) => non_neg_integer()} | nil,
           from: non_neg_integer(),
-          to: non_neg_integer()
+          to: non_neg_integer(),
+          map_count: non_neg_integer() | nil,
+          maps_by_index: %{optional(non_neg_integer()) => StepMap.t()} | nil
         }
 
   @doc """
@@ -28,7 +36,7 @@ defmodule ProsemirrorEx.Transform.Mapping do
   @spec new([StepMap.t()], [non_neg_integer()] | nil, non_neg_integer(), non_neg_integer() | nil) ::
           t()
   def new(maps \\ [], mirror \\ nil, from \\ 0, to \\ nil) when is_list(maps) do
-    len = length(maps)
+    {rev_maps, maps_by_index, len} = index_forward_maps(maps, 0, [], %{})
     to = if to == nil, do: len, else: to
 
     unless is_integer(from) and is_integer(to) and from >= 0 and from <= to and to <= len do
@@ -36,21 +44,46 @@ defmodule ProsemirrorEx.Transform.Mapping do
             "Invalid slice range #{inspect(from)}..#{inspect(to)} for mapping of length #{len}"
     end
 
-    mirror_map = build_mirror_map(mirror)
+    mirror_map = build_mirror_map(mirror, len)
 
     %__MODULE__{
-      maps: maps,
+      maps: rev_maps,
       mirror: mirror,
       mirror_map: mirror_map,
       from: from,
-      to: to
+      to: to,
+      map_count: len,
+      maps_by_index: maps_by_index
     }
+  end
+
+  @doc "Return the step maps in chronological order."
+  @spec maps(t()) :: [StepMap.t()]
+  def maps(%__MODULE__{maps: maps, maps_by_index: nil}), do: maps
+  def maps(%__MODULE__{maps: rev_maps}), do: Enum.reverse(rev_maps)
+
+  @doc false
+  @spec active_maps(t()) :: [StepMap.t()]
+  def active_maps(%__MODULE__{from: from, to: to}) when from >= to, do: []
+
+  def active_maps(%__MODULE__{maps: maps, maps_by_index: nil, from: from, to: to}) do
+    maps |> Enum.drop(from) |> Enum.take(to - from)
+  end
+
+  def active_maps(%__MODULE__{maps_by_index: idx_map, from: from, to: to}) do
+    collect_active_maps(to - 1, from, idx_map, [])
+  end
+
+  defp collect_active_maps(i, from, _idx_map, acc) when i < from, do: acc
+
+  defp collect_active_maps(i, from, idx_map, acc) do
+    collect_active_maps(i - 1, from, idx_map, [Map.fetch!(idx_map, i) | acc])
   end
 
   @doc "Create a mapping that maps only through a part of this one."
   @spec slice(t(), non_neg_integer(), non_neg_integer() | nil) :: t()
   def slice(%__MODULE__{} = mapping, from \\ 0, to \\ nil) do
-    max_to = length(mapping.maps)
+    max_to = total_maps(mapping)
     to = if to == nil, do: max_to, else: to
 
     unless is_integer(from) and is_integer(to) and from >= 0 and from <= to and to <= max_to do
@@ -67,13 +100,21 @@ defmodule ProsemirrorEx.Transform.Mapping do
   """
   @spec append_map(t(), StepMap.t(), non_neg_integer() | nil) :: t()
   def append_map(%__MODULE__{} = mapping, %StepMap{} = map, mirrors \\ nil) do
-    new_maps = mapping.maps ++ [map]
-    new_to = length(new_maps)
+    %{maps: rev_maps, map_count: count, maps_by_index: idx_map} =
+      mapping = ensure_indexed(mapping)
 
-    mapping = %{mapping | maps: new_maps, to: new_to}
+    new_to = count + 1
+
+    mapping = %{
+      mapping
+      | maps: [map | rev_maps],
+        map_count: new_to,
+        maps_by_index: Map.put(idx_map, count, map),
+        to: new_to
+    }
 
     if mirrors != nil do
-      set_mirror(mapping, new_to - 1, mirrors)
+      set_mirror(mapping, count, mirrors)
     else
       mapping
     end
@@ -85,42 +126,53 @@ defmodule ProsemirrorEx.Transform.Mapping do
   @spec append_mapping(t(), t()) :: t()
   def append_mapping(%__MODULE__{} = mapping, %__MODULE__{maps: []}), do: mapping
 
-  def append_mapping(%__MODULE__{} = mapping, %__MODULE__{maps: other_maps} = other) do
-    start_size = length(mapping.maps)
-    rev_maps = Enum.reverse(mapping.maps)
-    rev_mirror = init_rev_mirror(mapping.mirror)
+  def append_mapping(%__MODULE__{} = mapping, %__MODULE__{} = other) do
+    %{maps: rev_maps, map_count: start_size, maps_by_index: idx_map, mirror: cur_mirror} =
+      mapping = ensure_indexed(mapping)
+
     mirror_map = ensure_mirror_map(mapping)
+    other_forward = maps(other)
 
-    {rev_maps, rev_mirror, mirror_map, total_len} =
-      do_append_mapping(other_maps, other, 0, start_size, rev_maps, rev_mirror, mirror_map)
+    {rev_maps, idx_map, mirror, mirror_map, total_len} =
+      do_append_mapping(
+        other_forward,
+        other,
+        0,
+        start_size,
+        rev_maps,
+        idx_map,
+        cur_mirror,
+        mirror_map
+      )
 
-    mirror = finalize_mirror(rev_mirror)
     final_mirror_map = if mirror == nil, do: nil, else: mirror_map
 
     %{
       mapping
-      | maps: Enum.reverse(rev_maps),
+      | maps: rev_maps,
+        map_count: total_len,
+        maps_by_index: idx_map,
         mirror: mirror,
         mirror_map: final_mirror_map,
         to: total_len
     }
   end
 
-  defp do_append_mapping([], _other, _i, idx, rev_maps, rev_mirror, mirror_map) do
-    {rev_maps, rev_mirror, mirror_map, idx}
+  defp do_append_mapping([], _other, _i, idx, rev_maps, idx_map, mirror, mirror_map) do
+    {rev_maps, idx_map, mirror, mirror_map, idx}
   end
 
-  defp do_append_mapping([map | rest], other, i, idx, rev_maps, rev_mirror, mirror_map) do
+  defp do_append_mapping([map | rest], other, i, idx, rev_maps, idx_map, mirror, mirror_map) do
     mirr = get_mirror(other, i)
 
-    {rev_mirror, mirror_map} =
+    {mirror, mirror_map} =
       if mirr != nil and mirr < i do
         partner = idx - i + mirr
 
-        {[{partner, idx} | rev_mirror],
+        {[partner, idx | mirror || []],
          mirror_map |> Map.put(idx, partner) |> Map.put(partner, idx)}
       else
-        {rev_mirror, mirror_map}
+        {mirror, mirror_map}
       end
 
     do_append_mapping(
@@ -129,7 +181,8 @@ defmodule ProsemirrorEx.Transform.Mapping do
       i + 1,
       idx + 1,
       [map | rev_maps],
-      rev_mirror,
+      Map.put(idx_map, idx, map),
+      mirror,
       mirror_map
     )
   end
@@ -154,7 +207,7 @@ defmodule ProsemirrorEx.Transform.Mapping do
   @doc false
   @spec set_mirror(t(), non_neg_integer(), non_neg_integer()) :: t()
   def set_mirror(%__MODULE__{} = mapping, n, m) do
-    mirror = (mapping.mirror || []) ++ [n, m]
+    mirror = [n, m | mapping.mirror || []]
 
     mirror_map =
       mapping
@@ -171,89 +224,79 @@ defmodule ProsemirrorEx.Transform.Mapping do
   @spec append_mapping_inverted(t(), t()) :: t()
   def append_mapping_inverted(%__MODULE__{} = mapping, %__MODULE__{maps: []}), do: mapping
 
-  def append_mapping_inverted(%__MODULE__{} = mapping, %__MODULE__{maps: other_maps} = other) do
-    start_size = length(mapping.maps)
-    other_len = length(other_maps)
+  def append_mapping_inverted(%__MODULE__{} = mapping, %__MODULE__{} = other) do
+    %{maps: rev_maps, map_count: start_size, maps_by_index: idx_map, mirror: cur_mirror} =
+      mapping = ensure_indexed(mapping)
+
+    other_len = total_maps(other)
     total_size = start_size + other_len
-    rev_maps = Enum.reverse(mapping.maps)
-    rev_mirror = init_rev_mirror(mapping.mirror)
     mirror_map = ensure_mirror_map(mapping)
 
-    {rev_maps, rev_mirror, mirror_map} =
+    other_reversed =
+      if other.maps_by_index != nil do
+        other.maps
+      else
+        Enum.reverse(other.maps)
+      end
+
+    {rev_maps, idx_map, mirror, mirror_map} =
       do_append_inverted(
-        Enum.reverse(other_maps),
-        other,
+        other_reversed,
+        {other, total_size},
         other_len - 1,
         start_size,
-        total_size,
-        rev_maps,
-        rev_mirror,
-        mirror_map
+        {rev_maps, idx_map, cur_mirror, mirror_map}
       )
 
-    mirror = finalize_mirror(rev_mirror)
     final_mirror_map = if mirror == nil, do: nil, else: mirror_map
 
     %{
       mapping
-      | maps: Enum.reverse(rev_maps),
+      | maps: rev_maps,
+        map_count: total_size,
+        maps_by_index: idx_map,
         mirror: mirror,
         mirror_map: final_mirror_map,
         to: total_size
     }
   end
 
-  defp do_append_inverted(
-         [],
-         _other,
-         _i,
-         _cur_idx,
-         _total_size,
-         rev_maps,
-         rev_mirror,
-         mirror_map
-       ) do
-    {rev_maps, rev_mirror, mirror_map}
-  end
+  defp do_append_inverted([], _ctx, _i, _cur_idx, acc), do: acc
 
   defp do_append_inverted(
          [map | rest],
-         other,
+         {other, total_size} = ctx,
          i,
          cur_idx,
-         total_size,
-         rev_maps,
-         rev_mirror,
-         mirror_map
+         {rev_maps, idx_map, mirror, mirror_map}
        ) do
     mirr = get_mirror(other, i)
 
-    {rev_mirror, mirror_map} =
+    {mirror, mirror_map} =
       if mirr != nil and mirr > i do
         partner = total_size - mirr - 1
 
-        {[{partner, cur_idx} | rev_mirror],
+        {[partner, cur_idx | mirror || []],
          mirror_map |> Map.put(cur_idx, partner) |> Map.put(partner, cur_idx)}
       else
-        {rev_mirror, mirror_map}
+        {mirror, mirror_map}
       end
+
+    inv_map = StepMap.invert(map)
 
     do_append_inverted(
       rest,
-      other,
+      ctx,
       i - 1,
       cur_idx + 1,
-      total_size,
-      [StepMap.invert(map) | rev_maps],
-      rev_mirror,
-      mirror_map
+      {[inv_map | rev_maps], Map.put(idx_map, cur_idx, inv_map), mirror, mirror_map}
     )
   end
 
   @doc "Create an inverted version of this mapping."
   @spec invert(t()) :: t()
   def invert(%__MODULE__{} = mapping) do
-    new() |> append_mapping_inverted(mapping)
+    append_mapping_inverted(new(), mapping)
   end
 
   @doc "Map a position through this mapping."
@@ -266,14 +309,29 @@ defmodule ProsemirrorEx.Transform.Mapping do
     end
   end
 
-  defp map_simple(%__MODULE__{maps: maps, from: from, to: to}, pos, assoc) do
-    if from >= to do
-      pos
-    else
-      maps
-      |> Enum.drop(from)
-      |> do_map_simple(to - from, pos, assoc)
-    end
+  defp map_simple(%__MODULE__{from: from, to: to}, pos, _assoc) when from >= to, do: pos
+
+  defp map_simple(%__MODULE__{maps_by_index: %{} = idx_map, from: from, to: to}, pos, assoc) do
+    do_map_simple_indexed(idx_map, from, to, pos, assoc)
+  end
+
+  defp map_simple(%__MODULE__{maps: maps, maps_by_index: nil, from: from, to: to}, pos, assoc) do
+    maps
+    |> Enum.drop(from)
+    |> do_map_simple(to - from, pos, assoc)
+  end
+
+  defp do_map_simple_indexed(_idx_map, i, to, pos, _assoc) when i >= to, do: pos
+
+  defp do_map_simple_indexed(idx_map, i, to, pos, assoc) do
+    next_pos =
+      case Map.get(idx_map, i) do
+        nil -> pos
+        %StepMap{} = step_map -> StepMap.do_map(step_map, pos, assoc, true)
+        other -> Mappable.map(other, pos, assoc)
+      end
+
+    do_map_simple_indexed(idx_map, i + 1, to, next_pos, assoc)
   end
 
   defp do_map_simple(_maps, 0, pos, _assoc), do: pos
@@ -298,20 +356,73 @@ defmodule ProsemirrorEx.Transform.Mapping do
   @doc false
   @spec do_map(t(), integer(), integer(), true) :: integer()
   @spec do_map(t(), integer(), integer(), false) :: MapResult.t()
-  def do_map(%__MODULE__{maps: maps, from: from, to: to} = mapping, pos, assoc, simple) do
+  def do_map(%__MODULE__{from: from, to: to} = mapping, pos, assoc, simple) do
     {final_pos, del_info} =
-      if from >= to do
-        {pos, 0}
-      else
-        maps
-        |> Enum.drop(from)
-        |> do_map_walk(from, to, mapping, pos, assoc, 0)
+      cond do
+        from >= to ->
+          {pos, 0}
+
+        mapping.maps_by_index != nil ->
+          do_map_walk_indexed(mapping.maps_by_index, from, to, mapping, pos, assoc, 0)
+
+        true ->
+          mapping.maps
+          |> Enum.drop(from)
+          |> do_map_walk(from, to, mapping, pos, assoc, 0)
       end
 
     if simple do
       final_pos
     else
       %MapResult{pos: final_pos, del_info: del_info, recover: nil}
+    end
+  end
+
+  defp do_map_walk_indexed(_idx_map, i, to, _mapping, pos, _assoc, del_info) when i >= to do
+    {pos, del_info}
+  end
+
+  defp do_map_walk_indexed(idx_map, i, to, mapping, pos, assoc, del_info) do
+    case Map.get(idx_map, i) do
+      nil ->
+        {pos, del_info}
+
+      step_map ->
+        result =
+          case step_map do
+            %StepMap{} -> StepMap.do_map(step_map, pos, assoc, false)
+            other -> Mappable.map_result(other, pos, assoc)
+          end
+
+        if result.recover != nil do
+          corr = get_mirror(mapping, i)
+
+          if corr != nil and corr > i and corr < to do
+            corr_map = Map.fetch!(idx_map, corr)
+            recovered_pos = StepMap.recover(corr_map, result.recover)
+            do_map_walk_indexed(idx_map, corr + 1, to, mapping, recovered_pos, assoc, del_info)
+          else
+            do_map_walk_indexed(
+              idx_map,
+              i + 1,
+              to,
+              mapping,
+              result.pos,
+              assoc,
+              bor(del_info, result.del_info)
+            )
+          end
+        else
+          do_map_walk_indexed(
+            idx_map,
+            i + 1,
+            to,
+            mapping,
+            result.pos,
+            assoc,
+            bor(del_info, result.del_info)
+          )
+        end
     end
   end
 
@@ -345,40 +456,63 @@ defmodule ProsemirrorEx.Transform.Mapping do
 
   # ── Private helpers ──────────────────────────────────────────────────
 
+  defp index_forward_maps([], idx, rev_maps, idx_map), do: {rev_maps, idx_map, idx}
+
+  defp index_forward_maps([map | rest], idx, rev_maps, idx_map) do
+    index_forward_maps(rest, idx + 1, [map | rev_maps], Map.put(idx_map, idx, map))
+  end
+
+  defp total_maps(%__MODULE__{map_count: count}) when is_integer(count), do: count
+  defp total_maps(%__MODULE__{maps: maps}), do: length(maps)
+
+  defp ensure_indexed(%__MODULE__{maps_by_index: %{}, map_count: count} = mapping)
+       when is_integer(count) do
+    mapping
+  end
+
+  defp ensure_indexed(%__MODULE__{maps: forward_maps} = mapping) do
+    {rev_maps, maps_by_index, len} = index_forward_maps(forward_maps, 0, [], %{})
+
+    %{
+      mapping
+      | maps: rev_maps,
+        map_count: len,
+        maps_by_index: maps_by_index,
+        mirror_map: ensure_mirror_map_or_nil(mapping)
+    }
+  end
+
+  defp ensure_mirror_map_or_nil(%__MODULE__{mirror: nil}), do: nil
+  defp ensure_mirror_map_or_nil(%__MODULE__{mirror_map: %{} = mm}), do: mm
+  defp ensure_mirror_map_or_nil(%__MODULE__{mirror: mirror}), do: build_mirror_map(mirror, nil)
+
   defp drop_leading(list, 0), do: list
   defp drop_leading([_ | rest], n) when n > 0, do: drop_leading(rest, n - 1)
 
-  defp build_mirror_map(nil), do: nil
+  defp build_mirror_map(nil, _max_len), do: nil
 
-  defp build_mirror_map(mirror) when is_list(mirror) do
-    do_build_mirror_map(mirror, %{})
+  defp build_mirror_map(mirror, max_len) when is_list(mirror) do
+    do_build_mirror_map(mirror, max_len, %{})
   end
 
-  defp build_mirror_map(_), do: raise(ArgumentError, "Invalid mirror list")
+  defp build_mirror_map(_, _max_len), do: raise(ArgumentError, "Invalid mirror list")
 
-  defp do_build_mirror_map([], acc), do: acc
+  defp do_build_mirror_map([], _max_len, acc), do: acc
 
-  defp do_build_mirror_map([a, b | rest], acc) when is_integer(a) and is_integer(b) do
-    do_build_mirror_map(rest, acc |> Map.put(a, b) |> Map.put(b, a))
+  defp do_build_mirror_map([a, b | rest], max_len, acc) when is_integer(a) and is_integer(b) do
+    if is_integer(max_len) and not (a >= 0 and a < max_len and b >= 0 and b < max_len) do
+      raise ArgumentError,
+            "Invalid mirror index #{inspect(a)} / #{inspect(b)} for mapping of length #{max_len}"
+    end
+
+    do_build_mirror_map(rest, max_len, acc |> Map.put(a, b) |> Map.put(b, a))
   end
 
-  defp do_build_mirror_map(_, _acc), do: raise(ArgumentError, "Invalid mirror list")
+  defp do_build_mirror_map(_, _max_len, _acc), do: raise(ArgumentError, "Invalid mirror list")
 
   defp ensure_mirror_map(%__MODULE__{mirror_map: %{} = mirror_map}), do: mirror_map
   defp ensure_mirror_map(%__MODULE__{mirror: nil}), do: %{}
-  defp ensure_mirror_map(%__MODULE__{mirror: mirror}), do: build_mirror_map(mirror)
-
-  defp init_rev_mirror(nil), do: []
-  defp init_rev_mirror(mirror), do: pair_reverse(mirror, [])
-
-  defp pair_reverse([], acc), do: acc
-  defp pair_reverse([a, b | rest], acc), do: pair_reverse(rest, [{b, a} | acc])
-
-  defp finalize_mirror([]), do: nil
-
-  defp finalize_mirror(rev_pairs) do
-    Enum.reduce(rev_pairs, [], fn {b, a}, acc -> [a, b | acc] end)
-  end
+  defp ensure_mirror_map(%__MODULE__{mirror: mirror}), do: build_mirror_map(mirror, nil)
 end
 
 # ── Mappable protocol implementation ─────────────────────────────────

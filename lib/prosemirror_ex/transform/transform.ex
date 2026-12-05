@@ -10,6 +10,9 @@ defmodule ProsemirrorEx.Transform.Transform do
   """
 
   alias ProsemirrorEx.Model.{Fragment, Mark, MarkType, Node, NodeRange, NodeType, Slice}
+  alias ProsemirrorEx.Telemetry
+  alias ProsemirrorEx.Transform.Diff
+  alias ProsemirrorEx.Transform.Mark, as: TransformMark
 
   alias ProsemirrorEx.Transform.{
     AddNodeMarkStep,
@@ -17,9 +20,11 @@ defmodule ProsemirrorEx.Transform.Transform do
     DocAttrStep,
     Mapping,
     RemoveNodeMarkStep,
+    Replace,
     Step,
     StepMap,
     StepResult,
+    Structure,
     TransformError
   }
 
@@ -47,13 +52,22 @@ defmodule ProsemirrorEx.Transform.Transform do
 
   @doc "The starting document (before any steps were applied)."
   @spec before(transform_like()) :: Node.t()
-  def before(%{docs: [first_doc | _]}), do: first_doc
+  def before(%{docs: [], doc: doc}), do: doc
+  def before(%{docs: [_ | _] = docs}), do: List.last(docs)
   def before(%{doc: doc}), do: doc
 
   @doc "True when the document has been changed (when there are any steps)."
   @spec doc_changed?(transform_like()) :: boolean()
   def doc_changed?(%{steps: [_ | _]}), do: true
   def doc_changed?(%{steps: []}), do: false
+
+  @doc "Return the applied steps in chronological order."
+  @spec steps(transform_like()) :: [Step.step()]
+  def steps(%{steps: steps}) when is_list(steps), do: Enum.reverse(steps)
+
+  @doc "Return the pre-step documents in chronological order."
+  @spec docs(transform_like()) :: [Node.t()]
+  def docs(%{docs: docs}) when is_list(docs), do: Enum.reverse(docs)
 
   @doc """
   Apply a new step in this transform, saving the result. Raises a
@@ -76,6 +90,26 @@ defmodule ProsemirrorEx.Transform.Transform do
   """
   @spec maybe_step(tr, Step.step()) :: {tr, StepResult.t()} when tr: transform_like()
   def maybe_step(%{doc: _doc, steps: _steps, docs: _docs, mapping: _mapping} = tr, step_struct) do
+    if Telemetry.enabled?() do
+      start_time = System.monotonic_time()
+      {next_tr, result} = do_maybe_step(tr, step_struct)
+      duration = System.monotonic_time() - start_time
+
+      meta =
+        if result.failed do
+          %{step_type: step_struct.__struct__, status: :error, reason: result.failed}
+        else
+          %{step_type: step_struct.__struct__, status: :ok}
+        end
+
+      Telemetry.execute([:prosemirror_ex, :transform, :step], %{duration: duration}, meta)
+      {next_tr, result}
+    else
+      do_maybe_step(tr, step_struct)
+    end
+  end
+
+  defp do_maybe_step(tr, step_struct) do
     result = Step.apply(step_struct, tr.doc)
 
     if result.failed do
@@ -83,6 +117,24 @@ defmodule ProsemirrorEx.Transform.Transform do
     else
       {add_step(tr, step_struct, result.doc), result}
     end
+  end
+
+  @doc "Append an already-applied step and its resulting document to the transform in O(1) time."
+  @spec add_step(tr, Step.step(), Node.t()) :: tr when tr: transform_like()
+  def add_step(
+        %{doc: doc, steps: steps, docs: docs, mapping: mapping} = tr,
+        step_struct,
+        new_doc
+      ) do
+    step_map = Step.step_map(step_struct)
+
+    %{
+      tr
+      | doc: new_doc,
+        steps: [step_struct | steps],
+        docs: [doc | docs],
+        mapping: Mapping.append_map(mapping, step_map)
+    }
   end
 
   @doc """
@@ -94,9 +146,16 @@ defmodule ProsemirrorEx.Transform.Transform do
   @spec changed_range(transform_like()) :: %{from: non_neg_integer(), to: non_neg_integer()} | nil
   def changed_range(%{steps: [], mapping: _mapping}), do: nil
 
+  def changed_range(%{mapping: %Mapping{} = mapping}) do
+    do_changed_range(Mapping.active_maps(mapping))
+  end
+
   def changed_range(%{mapping: %{maps: maps, from: from_idx, to: to_idx}}) do
     active_maps = maps |> Enum.drop(from_idx) |> Enum.take(max(0, to_idx - from_idx))
+    do_changed_range(active_maps)
+  end
 
+  defp do_changed_range(active_maps) do
     range =
       Enum.reduce(active_maps, nil, fn step_map, acc ->
         mapped_acc =
@@ -123,24 +182,6 @@ defmodule ProsemirrorEx.Transform.Transform do
       nil -> nil
       {from, to} -> %{from: from, to: to}
     end
-  end
-
-  # ── Internal ──────────────────────────────────────────────────────────
-
-  defp add_step(
-         %{doc: doc, steps: steps, docs: docs, mapping: mapping} = tr,
-         step_struct,
-         new_doc
-       ) do
-    step_map = Step.step_map(step_struct)
-
-    %{
-      tr
-      | doc: new_doc,
-        steps: steps ++ [step_struct],
-        docs: docs ++ [doc],
-        mapping: Mapping.append_map(mapping, step_map)
-    }
   end
 
   # ── Mark helper delegates ────────────────────────────────────────────
@@ -170,7 +211,7 @@ defmodule ProsemirrorEx.Transform.Transform do
   @spec clear_incompatible(tr, non_neg_integer(), NodeType.t(), term(), boolean()) :: tr
         when tr: transform_like()
   def clear_incompatible(tr, pos, parent_type, match \\ nil, clear_newlines \\ true) do
-    ProsemirrorEx.Transform.Mark.clear_incompatible(tr, pos, parent_type, match, clear_newlines)
+    TransformMark.clear_incompatible(tr, pos, parent_type, match, clear_newlines)
   end
 
   # ── Replace helper delegates ──────────────────────────────────────
@@ -181,7 +222,7 @@ defmodule ProsemirrorEx.Transform.Transform do
   def replace(tr, from, to \\ nil, slice \\ nil) do
     to = to || from
     slice = slice || Slice.empty()
-    step_val = ProsemirrorEx.Transform.Replace.replace_step(tr.doc, from, to, slice)
+    step_val = Replace.replace_step(tr.doc, from, to, slice)
     if step_val, do: step(tr, step_val), else: tr
   end
 
@@ -212,20 +253,20 @@ defmodule ProsemirrorEx.Transform.Transform do
   @spec replace_range(tr, non_neg_integer(), non_neg_integer(), Slice.t()) :: tr
         when tr: transform_like()
   def replace_range(tr, from, to, slice) do
-    ProsemirrorEx.Transform.Replace.replace_range(tr, from, to, slice)
+    Replace.replace_range(tr, from, to, slice)
   end
 
   @doc "WYSIWYG-aware replace with a single node."
   @spec replace_range_with(tr, non_neg_integer(), non_neg_integer(), Node.t()) :: tr
         when tr: transform_like()
   def replace_range_with(tr, from, to, node) do
-    ProsemirrorEx.Transform.Replace.replace_range_with(tr, from, to, node)
+    Replace.replace_range_with(tr, from, to, node)
   end
 
   @doc "Smart delete that expands to cover parent nodes when appropriate."
   @spec delete_range(tr, non_neg_integer(), non_neg_integer()) :: tr when tr: transform_like()
   def delete_range(tr, from, to) do
-    ProsemirrorEx.Transform.Replace.delete_range(tr, from, to)
+    Replace.delete_range(tr, from, to)
   end
 
   # ── Structure helper delegates ─────────────────────────────────────
@@ -233,13 +274,13 @@ defmodule ProsemirrorEx.Transform.Transform do
   @doc "Lift the content in the given range to the given target depth."
   @spec lift(tr, NodeRange.t(), non_neg_integer()) :: tr when tr: transform_like()
   def lift(tr, range, target) do
-    ProsemirrorEx.Transform.Structure.lift(tr, range, target)
+    Structure.lift(tr, range, target)
   end
 
   @doc "Wrap the content in the given range in the given wrapper nodes."
   @spec wrap(tr, NodeRange.t(), [map()]) :: tr when tr: transform_like()
   def wrap(tr, range, wrappers) do
-    ProsemirrorEx.Transform.Structure.wrap(tr, range, wrappers)
+    Structure.wrap(tr, range, wrappers)
   end
 
   @doc """
@@ -259,7 +300,7 @@ defmodule ProsemirrorEx.Transform.Transform do
         ) :: tr
         when tr: transform_like()
   def set_block_type(tr, from, to \\ nil, type, attrs \\ nil) do
-    ProsemirrorEx.Transform.Structure.set_block_type(tr, from, to || from, type, attrs)
+    Structure.set_block_type(tr, from, to || from, type, attrs)
   end
 
   @doc "Change the type, attributes, and/or marks of the node at `pos`."
@@ -272,20 +313,20 @@ defmodule ProsemirrorEx.Transform.Transform do
         ) :: tr
         when tr: transform_like()
   def set_node_markup(tr, pos, type \\ nil, attrs \\ nil, marks \\ nil) do
-    ProsemirrorEx.Transform.Structure.set_node_markup(tr, pos, type, attrs, marks)
+    Structure.set_node_markup(tr, pos, type, attrs, marks)
   end
 
   @doc "Split the node at the given position."
   @spec split(tr, non_neg_integer(), non_neg_integer(), [map() | nil] | nil) :: tr
         when tr: transform_like()
   def split(tr, pos, depth \\ 1, types_after \\ nil) do
-    ProsemirrorEx.Transform.Structure.split(tr, pos, depth, types_after)
+    Structure.split(tr, pos, depth, types_after)
   end
 
   @doc "Join the blocks around the given position."
   @spec join(tr, non_neg_integer(), non_neg_integer()) :: tr when tr: transform_like()
   def join(tr, pos, depth \\ 1) do
-    ProsemirrorEx.Transform.Structure.join(tr, pos, depth)
+    Structure.join(tr, pos, depth)
   end
 
   # ── Node mark & attribute steps ─────────────────────────────────────
@@ -341,5 +382,13 @@ defmodule ProsemirrorEx.Transform.Transform do
   @spec set_doc_attribute(tr, String.t(), any()) :: tr when tr: transform_like()
   def set_doc_attribute(tr, attr, value) do
     step(tr, DocAttrStep.new(attr, value))
+  end
+
+  @doc """
+  Compute a `Transform` that transforms `doc_a` into `doc_b` within the same schema.
+  """
+  @spec diff(Node.t(), Node.t(), keyword()) :: t()
+  def diff(doc_a, doc_b, opts \\ []) do
+    Diff.diff(doc_a, doc_b, opts)
   end
 end

@@ -11,6 +11,7 @@ defmodule ProsemirrorEx.Model.Node do
     Mark,
     MarkType,
     NodeType,
+    RangeError,
     Replace,
     ResolvedPos,
     Schema,
@@ -354,7 +355,7 @@ defmodule ProsemirrorEx.Model.Node do
           end
       end
     rescue
-      ProsemirrorEx.Model.RangeError -> nil
+      RangeError -> nil
     end
   end
 
@@ -743,9 +744,44 @@ defmodule ProsemirrorEx.Model.Node do
     do_from_json(schema, json, true)
   end
 
+  @doc """
+  Safely deserialize a node from its JSON representation.
+
+  Returns `{:ok, node}` on success or `{:error, reason}` on invalid input.
+  """
+  @spec decode(Schema.t(), term()) :: {:ok, t()} | {:error, String.t()}
+  def decode(%Schema{} = schema, json) do
+    {:ok, from_json(schema, json)}
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
+
+  def decode(_schema, _json), do: {:error, "Invalid schema"}
+
+  @doc """
+  Safely validate a node structure, attributes, marks, and content.
+
+  Returns `{:ok, node}` if valid, or `{:error, reason}` otherwise.
+  """
+  @spec validate(term()) :: {:ok, t()} | {:error, String.t()}
+  def validate(%__MODULE__{} = node) do
+    check(node)
+    {:ok, node}
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
+
+  def validate(_other), do: {:error, "Expected a ProsemirrorEx.Model.Node struct"}
+
   @doc false
   @spec from_json_for_slice(term(), term()) :: t()
   def from_json_for_slice(schema, json) do
+    do_from_json(schema, json, true)
+  end
+
+  @doc false
+  @spec from_json_in_slice(term(), term()) :: t()
+  def from_json_in_slice(schema, json) do
     do_from_json(schema, json, false)
   end
 
@@ -779,7 +815,16 @@ defmodule ProsemirrorEx.Model.Node do
         nil
 
       {:ok, mark_list} when is_list(mark_list) ->
-        Enum.map(mark_list, &Mark.from_json(schema, &1))
+        parsed = Enum.map(mark_list, &Mark.from_json(schema, &1))
+        sorted = Mark.set_from(parsed)
+        canonical = Enum.reduce(sorted, Mark.none(), &Mark.add_to_set/2)
+
+        unless Mark.same_set(canonical, sorted) do
+          mark_names = Enum.map_join(parsed, ", ", & &1.type.name)
+          raise "Invalid collection of marks: [#{mark_names}]"
+        end
+
+        sorted
 
       {:ok, _other} ->
         raise "Invalid mark data for Node.fromJSON"
@@ -827,11 +872,11 @@ defmodule ProsemirrorEx.Model.Node do
       if validate_content? do
         Fragment.from_json(schema, json["content"])
       else
-        Fragment.from_json_for_slice(schema, json["content"])
+        Fragment.from_json_in_slice(schema, json["content"])
       end
 
     node = NodeType.create(node_type, raw_attrs, content, marks)
-    NodeType.check_attrs(node.type, node.attrs || %{})
+    NodeType.check_attrs(node.type, node.attrs)
 
     if validate_content? do
       NodeType.check_content(node.type, content)

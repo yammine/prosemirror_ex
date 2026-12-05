@@ -1,9 +1,9 @@
 defmodule ProsemirrorEx.Model.NodeTest do
   use ExUnit.Case, async: true
 
-  alias ProsemirrorEx.Model.Node, as: PmNode
   alias ProsemirrorEx.Model.Fragment
   alias ProsemirrorEx.Model.Mark
+  alias ProsemirrorEx.Model.Node, as: PmNode
 
   # ── Type helpers ──────────────────────────────────────────────────────
 

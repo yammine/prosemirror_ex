@@ -209,8 +209,7 @@ defmodule ProsemirrorEx.Transform.StepMap do
   """
   @spec for_each(t(), (integer(), integer(), integer(), integer() -> a)) :: [a] when a: var
   def for_each(%__MODULE__{ranges: ranges, inverted: inverted}, f) do
-    for_each_loop(ranges, f, inverted, 0, [])
-    |> Enum.reverse()
+    Enum.reverse(for_each_loop(ranges, f, inverted, 0, []))
   end
 
   defp for_each_loop([], _f, _inverted, _diff, acc), do: acc

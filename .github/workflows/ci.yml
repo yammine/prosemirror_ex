@@ -76,4 +76,105 @@ jobs:
         run: mix compile --warnings-as-errors
 
       - name: Run tests
-        run: mix test
+        run: mix test --exclude conformance
+
+  quality:
+    name: Credo & Dialyzer
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.19.5"
+          otp-version: "28.4.1"
+
+      - name: Cache deps
+        uses: actions/cache@v4
+        with:
+          path: deps
+          key: deps-${{ runner.os }}-1.19.5-28.4.1-${{ hashFiles('mix.lock') }}
+          restore-keys: |
+            deps-${{ runner.os }}-1.19.5-28.4.1-
+
+      - name: Cache _build
+        uses: actions/cache@v4
+        with:
+          path: _build
+          key: build-quality-${{ runner.os }}-1.19.5-28.4.1-${{ hashFiles('mix.lock', 'mix.exs') }}-${{ hashFiles('lib/**/*.ex') }}
+          restore-keys: |
+            build-quality-${{ runner.os }}-1.19.5-28.4.1-${{ hashFiles('mix.lock', 'mix.exs') }}-
+            build-quality-${{ runner.os }}-1.19.5-28.4.1-
+
+      - name: Cache priv/plts
+        uses: actions/cache@v4
+        with:
+          path: priv/plts
+          key: plts-${{ runner.os }}-1.19.5-28.4.1-${{ hashFiles('mix.lock') }}
+          restore-keys: |
+            plts-${{ runner.os }}-1.19.5-28.4.1-
+
+      - name: Install dependencies
+        run: mix deps.get
+
+      - name: Compile
+        run: mix compile --warnings-as-errors
+
+      - name: Run Credo
+        run: mix credo --strict
+
+      - name: Run Dialyzer
+        run: mix dialyzer
+
+  conformance:
+    name: JS ProseMirror Conformance (Node.js)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.19.5"
+          otp-version: "28.4.1"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: test/conformance/package-lock.json
+
+      - name: Cache deps
+        uses: actions/cache@v4
+        with:
+          path: deps
+          key: deps-${{ runner.os }}-1.19.5-28.4.1-${{ hashFiles('mix.lock') }}
+          restore-keys: |
+            deps-${{ runner.os }}-1.19.5-28.4.1-
+
+      - name: Cache _build
+        uses: actions/cache@v4
+        with:
+          path: _build
+          key: build-conformance-${{ runner.os }}-1.19.5-28.4.1-${{ hashFiles('mix.lock', 'mix.exs') }}-${{ hashFiles('lib/**/*.ex', 'test/support/**/*.ex') }}
+          restore-keys: |
+            build-conformance-${{ runner.os }}-1.19.5-28.4.1-${{ hashFiles('mix.lock', 'mix.exs') }}-
+            build-conformance-${{ runner.os }}-1.19.5-28.4.1-
+
+      - name: Install Elixir dependencies
+        run: mix deps.get
+
+      - name: Install Node.js conformance dependencies
+        run: npm --prefix test/conformance ci
+
+      - name: Run JS oracle self-test
+        run: npm --prefix test/conformance test
+
+      - name: Compile
+        run: mix compile --warnings-as-errors
+
+      - name: Run Elixir <-> JS conformance suite
+        env:
+          PROSEMIRROR_CONFORMANCE: "1"
+        run: mix test --only conformance

@@ -60,9 +60,11 @@ defmodule ProsemirrorEx.Transform.TransformAlgosPropertiesTest do
 
     # 2. Invertibility restores original document
     inverted =
-      Enum.reduce((length(tr.steps) - 1)..0//-1, Transform.new(tr.doc), fn i, acc ->
-        step_struct = Enum.at(tr.steps, i)
-        inverted_step = step_struct.__struct__.invert(step_struct, Enum.at(tr.docs, i))
+      Transform.steps(tr)
+      |> Enum.zip(Transform.docs(tr))
+      |> Enum.reverse()
+      |> Enum.reduce(Transform.new(tr.doc), fn {step_struct, doc_before}, acc ->
+        inverted_step = step_struct.__struct__.invert(step_struct, doc_before)
         Transform.step(acc, inverted_step)
       end)
 
@@ -72,7 +74,7 @@ defmodule ProsemirrorEx.Transform.TransformAlgosPropertiesTest do
     schema = original_doc.type.schema
 
     replayed =
-      Enum.reduce(tr.steps, Transform.new(original_doc), fn step_struct, acc ->
+      Enum.reduce(Transform.steps(tr), Transform.new(original_doc), fn step_struct, acc ->
         json = step_struct.__struct__.to_json(step_struct)
         restored = Step.from_json(schema, json)
         Transform.step(acc, restored)
@@ -185,7 +187,7 @@ defmodule ProsemirrorEx.Transform.TransformAlgosPropertiesTest do
       first_block = Node.first_child(tr.doc)
       inline_pts = valid_inline_positions(first_block, 1)
 
-      if length(inline_pts) > 0 do
+      if inline_pts != [] do
         split_pos = Enum.at(inline_pts, rem(split_seed, length(inline_pts)))
 
         if Structure.can_split(tr.doc, split_pos) do

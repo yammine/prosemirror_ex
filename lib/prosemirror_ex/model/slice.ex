@@ -7,9 +7,12 @@ defmodule ProsemirrorEx.Model.Slice do
   Ported from ProseMirror's replace.ts Slice class.
   """
 
+  alias ProsemirrorEx.Model.ContentMatch
   alias ProsemirrorEx.Model.Fragment
   alias ProsemirrorEx.Model.Node, as: PmNode
+  alias ProsemirrorEx.Model.NodeType
   alias ProsemirrorEx.Model.RangeError, as: PmRangeError
+  alias ProsemirrorEx.Model.Schema
 
   defstruct [:content, :open_start, :open_end]
 
@@ -82,27 +85,57 @@ defmodule ProsemirrorEx.Model.Slice do
   end
 
   @doc "Deserialize a slice from its JSON representation."
-  @spec from_json(term(), term()) :: t()
-  def from_json(_schema, nil), do: empty()
-  def from_json(_schema, json) when json == %{}, do: empty()
+  @spec from_json(term(), term(), keyword()) :: t()
+  def from_json(schema, json, opts \\ [])
 
-  def from_json(schema, json) when is_map(json) and not is_struct(json) do
+  def from_json(_schema, nil, opts) do
+    slice = empty()
+    validate_insert_opt!(slice, Keyword.get(opts, :insert))
+    slice
+  end
+
+  def from_json(_schema, json, opts) when json == %{} do
+    slice = empty()
+    validate_insert_opt!(slice, Keyword.get(opts, :insert))
+    slice
+  end
+
+  def from_json(schema, json, opts) when is_map(json) and not is_struct(json) do
     open_start = parse_open_depth(json, "openStart")
     open_end = parse_open_depth(json, "openEnd")
 
-    content = Fragment.from_json_for_slice(schema, Map.get(json, "content"))
+    content = Fragment.from_json_in_slice(schema, Map.get(json, "content"))
     slice = new(content, open_start, open_end)
 
     if size(slice) < 0 do
       raise ArgumentError, "Invalid input for Slice.fromJSON"
     end
 
+    insert = Keyword.get(opts, :insert)
+    validate_insert_opt!(slice, insert)
+    validate_slice!(slice, insert)
     slice
   end
 
-  def from_json(_schema, _json) do
+  def from_json(_schema, _json, _opts) do
     raise ArgumentError, "Invalid input for Slice.fromJSON"
   end
+
+  @doc """
+  Safely deserialize a slice from its JSON representation.
+
+  Returns `{:ok, slice}` on success or `{:error, reason}` on invalid input.
+  """
+  @spec decode(Schema.t(), term(), keyword()) :: {:ok, t()} | {:error, String.t()}
+  def decode(schema, json, opts \\ [])
+
+  def decode(%Schema{} = schema, json, opts) do
+    {:ok, from_json(schema, json, opts)}
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
+
+  def decode(_schema, _json, _opts), do: {:error, "Invalid schema"}
 
   defp parse_open_depth(json, key) do
     case Map.get(json, key) do
@@ -203,6 +236,224 @@ defmodule ProsemirrorEx.Model.Slice do
       else
         nil
       end
+    end
+  end
+
+  defp validate_insert_opt!(_slice, nil), do: :ok
+
+  defp validate_insert_opt!(slice, insert) do
+    unless is_integer(insert) and insert >= 0 and insert <= size(slice) do
+      raise ArgumentError, "Invalid insert offset for Slice.fromJSON"
+    end
+
+    :ok
+  end
+
+  defp validate_slice!(
+         %__MODULE__{content: content, open_start: open_start, open_end: open_end},
+         insert
+       ) do
+    insert_dist = if insert != nil, do: insert + open_start, else: nil
+
+    validate_fragment!(
+      content,
+      open_start > 0,
+      open_end > 0,
+      open_start,
+      open_end,
+      insert_dist,
+      1
+    )
+  end
+
+  defp validate_fragment!(
+         %Fragment{content: children},
+         parent_on_start?,
+         parent_on_end?,
+         open_start,
+         open_end,
+         insert_dist,
+         depth
+       ) do
+    count = length(children)
+
+    _total =
+      children
+      |> Enum.with_index()
+      |> Enum.reduce(0, fn {child, idx}, pos ->
+        node_size = PmNode.node_size(child)
+        on_start? = parent_on_start? and idx == 0 and depth <= open_start
+        on_end? = parent_on_end? and idx == count - 1 and depth <= open_end
+
+        child_insert =
+          if insert_dist != nil and insert_dist > pos and insert_dist < pos + node_size do
+            insert_dist - pos - 1
+          else
+            nil
+          end
+
+        validate_slice_node!(child, on_start?, on_end?, open_start, open_end, child_insert, depth)
+        pos + node_size
+      end)
+
+    :ok
+  end
+
+  defp validate_slice_node!(node, false, false, _open_start, _open_end, nil, _depth) do
+    PmNode.check(node)
+  end
+
+  defp validate_slice_node!(node, on_start?, on_end?, open_start, open_end, child_insert, depth) do
+    if PmNode.is_leaf(node) do
+      if on_start? or on_end? do
+        raise ArgumentError, "Invalid open depth for leaf node #{node.type.name}"
+      end
+
+      :ok
+    else
+      child_content = node.content || Fragment.empty()
+      child_count = Fragment.child_count(child_content)
+
+      if on_start? and depth < open_start and child_count == 0 do
+        raise ArgumentError, "Invalid openStart depth for Slice.fromJSON"
+      end
+
+      if on_end? and depth < open_end and child_count == 0 do
+        raise ArgumentError, "Invalid openEnd depth for Slice.fromJSON"
+      end
+
+      Enum.each(child_content.content, fn gc ->
+        unless NodeType.allows_marks(node.type, gc.marks || []) do
+          raise ArgumentError, "Invalid content for node #{node.type.name}: disallowed mark"
+        end
+      end)
+
+      if child_insert != nil do
+        case locate_insert(child_content.content, child_insert) do
+          {:inside_element, _idx} ->
+            validate_node_content_match!(node, child_content, on_start?, on_end?)
+
+            validate_fragment!(
+              child_content,
+              on_start?,
+              on_end?,
+              open_start,
+              open_end,
+              child_insert,
+              depth + 1
+            )
+
+          {:at_boundary, prefix_end, suffix_start} ->
+            validate_content_with_gap!(
+              node,
+              child_content,
+              on_start?,
+              on_end?,
+              prefix_end,
+              suffix_start
+            )
+
+            validate_fragment!(
+              child_content,
+              on_start?,
+              on_end?,
+              open_start,
+              open_end,
+              nil,
+              depth + 1
+            )
+        end
+      else
+        validate_node_content_match!(node, child_content, on_start?, on_end?)
+
+        validate_fragment!(
+          child_content,
+          on_start?,
+          on_end?,
+          open_start,
+          open_end,
+          nil,
+          depth + 1
+        )
+      end
+    end
+  end
+
+  defp validate_node_content_match!(node, child_content, false, false) do
+    NodeType.check_content(node.type, child_content)
+  end
+
+  defp validate_node_content_match!(node, child_content, false, true) do
+    unless ContentMatch.match_fragment(node.type.content_match, child_content) != nil do
+      raise ArgumentError, "Invalid content for node #{node.type.name}"
+    end
+  end
+
+  defp validate_node_content_match!(node, child_content, true, false) do
+    unless ContentMatch.match_from_any_state?(node.type.content_match, child_content, true) do
+      raise ArgumentError, "Invalid content for node #{node.type.name}"
+    end
+  end
+
+  defp validate_node_content_match!(node, child_content, true, true) do
+    unless ContentMatch.match_from_any_state?(node.type.content_match, child_content, false) do
+      raise ArgumentError, "Invalid content for node #{node.type.name}"
+    end
+  end
+
+  defp validate_content_with_gap!(
+         node,
+         child_content,
+         on_start?,
+         on_end?,
+         prefix_end,
+         suffix_start
+       ) do
+    cm = node.type.content_match
+
+    prefix_matches =
+      if on_start? do
+        cm
+        |> ContentMatch.reachable_states()
+        |> Enum.map(&ContentMatch.match_fragment(&1, child_content, 0, prefix_end))
+        |> Enum.reject(&is_nil/1)
+      else
+        case ContentMatch.match_fragment(cm, child_content, 0, prefix_end) do
+          nil -> []
+          m -> [m]
+        end
+      end
+
+    valid_with_gap? =
+      Enum.any?(prefix_matches, fn m_p ->
+        ContentMatch.match_from_any_state?(m_p, child_content, not on_end?, suffix_start)
+      end)
+
+    unless valid_with_gap? do
+      raise ArgumentError, "Invalid content for node #{node.type.name}"
+    end
+  end
+
+  defp locate_insert(children, target_offset) do
+    do_locate_insert(children, target_offset, 0, 0)
+  end
+
+  defp do_locate_insert([], _target_offset, _pos, idx), do: {:at_boundary, idx, idx}
+
+  defp do_locate_insert([child | rest], target_offset, pos, idx) do
+    cond do
+      target_offset == pos ->
+        {:at_boundary, idx, idx}
+
+      target_offset < pos + PmNode.node_size(child) ->
+        if PmNode.is_text(child) do
+          {:at_boundary, idx + 1, idx + 1}
+        else
+          {:inside_element, idx}
+        end
+
+      true ->
+        do_locate_insert(rest, target_offset, pos + PmNode.node_size(child), idx + 1)
     end
   end
 end

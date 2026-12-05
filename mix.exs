@@ -15,7 +15,8 @@ defmodule ProsemirrorEx.MixProject do
       description: description(),
       package: package(),
       source_url: @source_url,
-      docs: docs()
+      docs: docs(),
+      dialyzer: dialyzer()
     ]
   end
 
@@ -65,6 +66,7 @@ defmodule ProsemirrorEx.MixProject do
           ProsemirrorEx.Model.ReplaceError
         ],
         "Document Transforms": [
+          ProsemirrorEx.Transform,
           ProsemirrorEx.Transform.Transform,
           ProsemirrorEx.Transform.Step,
           ProsemirrorEx.Transform.StepResult,
@@ -83,6 +85,7 @@ defmodule ProsemirrorEx.MixProject do
           ProsemirrorEx.Transform.Replace,
           ProsemirrorEx.Transform.Structure,
           ProsemirrorEx.Transform.Mark,
+          ProsemirrorEx.Transform.Diff,
           ProsemirrorEx.Transform.StepRegistry,
           ProsemirrorEx.Transform.TransformError
         ],
@@ -91,9 +94,41 @@ defmodule ProsemirrorEx.MixProject do
           ProsemirrorEx.Schema.Basic,
           ProsemirrorEx.Schema.List
         ],
+        Tables: [
+          ProsemirrorEx.Tables,
+          ProsemirrorEx.Tables.Schema,
+          ProsemirrorEx.Tables.TableMap,
+          ProsemirrorEx.Tables.Util,
+          ProsemirrorEx.Tables.FixTables,
+          ProsemirrorEx.Tables.RowCol,
+          ProsemirrorEx.Tables.Cells
+        ],
+        Search: [
+          ProsemirrorEx.Search,
+          ProsemirrorEx.Search.Query,
+          ProsemirrorEx.Search.Result
+        ],
+        Changeset: [
+          ProsemirrorEx.Changeset,
+          ProsemirrorEx.Changeset.Change,
+          ProsemirrorEx.Changeset.Span,
+          ProsemirrorEx.Changeset.Diff,
+          ProsemirrorEx.Changeset.StreamCursor
+        ],
         "Collaborative Authority": [
           ProsemirrorEx.Authority,
-          ProsemirrorEx.Authority.Server
+          ProsemirrorEx.Authority.Server,
+          ProsemirrorEx.Authority.Broadcaster,
+          ProsemirrorEx.Authority.Broadcaster.Process,
+          ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub,
+          ProsemirrorEx.Authority.Store
+        ],
+        Ecto: [
+          ProsemirrorEx.Ecto.Type,
+          ProsemirrorEx.Ecto.Validators
+        ],
+        Telemetry: [
+          ProsemirrorEx.Telemetry
         ]
       ]
     ]
@@ -105,8 +140,20 @@ defmodule ProsemirrorEx.MixProject do
   defp deps do
     [
       {:jason, "~> 1.4"},
+      {:ecto, "~> 3.11", optional: true},
+      {:phoenix_pubsub, "~> 2.1", optional: true},
+      {:telemetry, "~> 1.2", optional: true},
       {:stream_data, "~> 1.0", only: [:dev, :test]},
-      {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+      {:ex_doc, "~> 0.34", only: :dev, runtime: false},
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
+    ]
+  end
+
+  defp dialyzer do
+    [
+      plt_core_path: "priv/plts",
+      plt_local_path: "priv/plts"
     ]
   end
 end

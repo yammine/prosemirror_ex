@@ -39,7 +39,8 @@ defmodule ProsemirrorEx.Model.MarkType do
   @spec excludes(t(), t()) :: boolean()
   def excludes(%__MODULE__{excluded_names: :all}, _other), do: true
 
-  def excludes(%__MODULE__{excluded_names: %MapSet{} = names}, %__MODULE__{name: other_name}) do
+  def excludes(%__MODULE__{excluded_names: names}, %__MODULE__{name: other_name})
+      when not is_nil(names) and names != :all do
     MapSet.member?(names, other_name)
   end
 

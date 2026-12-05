@@ -3,15 +3,15 @@ defmodule ProsemirrorEx.Transform.MarkStepTest do
 
   import ProsemirrorEx.TestHelpers
 
-  alias ProsemirrorEx.Model.{Node, Mark, MarkType}
+  alias ProsemirrorEx.Model.{Mark, MarkType, Node}
 
   alias ProsemirrorEx.Transform.{
-    Step,
-    StepMap,
     AddMarkStep,
-    RemoveMarkStep,
     AddNodeMarkStep,
-    RemoveNodeMarkStep
+    RemoveMarkStep,
+    RemoveNodeMarkStep,
+    Step,
+    StepMap
   }
 
   # Helper to test step JSON round-trip

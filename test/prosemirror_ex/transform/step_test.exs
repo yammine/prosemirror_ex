@@ -62,13 +62,55 @@ defmodule ProsemirrorEx.Transform.StepTest.FakeStep do
   def from_json(_schema, _json), do: %{}
 end
 
+defmodule ProsemirrorEx.Transform.StepTest.MinimalUsingStep do
+  use ProsemirrorEx.Transform.Step
+  alias ProsemirrorEx.Transform.StepResult
+
+  defstruct [:label]
+
+  def apply(_step, doc), do: StepResult.ok(doc)
+  def invert(step, _doc), do: step
+  def to_json(step), do: %{"stepType" => "minimal_using", "label" => step.label}
+  def map(step, _mapping), do: step
+  def from_json(_schema, json), do: %__MODULE__{label: json["label"]}
+end
+
+defmodule ProsemirrorEx.Transform.StepTest.OverridingUsingStep do
+  use ProsemirrorEx.Transform.Step
+  alias ProsemirrorEx.Transform.{StepMap, StepResult}
+
+  defstruct [:val]
+
+  @impl true
+  def apply(_step, doc), do: StepResult.ok(doc)
+  @impl true
+  def invert(step, _doc), do: step
+  @impl true
+  def step_map(_step), do: StepMap.new([0, 0, 1])
+  @impl true
+  def to_json(step), do: %{"stepType" => "overriding_using", "val" => step.val}
+  @impl true
+  def merge(%__MODULE__{val: a}, %__MODULE__{val: b}), do: %__MODULE__{val: a + b}
+  @impl true
+  def map(step, _mapping), do: step
+  @impl true
+  def from_json(_schema, json), do: %__MODULE__{val: json["val"]}
+end
+
 defmodule ProsemirrorEx.Transform.StepTest do
   use ExUnit.Case, async: true
 
   import ProsemirrorEx.TestHelpers
 
-  alias ProsemirrorEx.Transform.{Step, StepResult, TransformError}
-  alias ProsemirrorEx.Transform.StepTest.{ConcurrentStep, FakeStep, OverrideStep}
+  alias ProsemirrorEx.Transform.{Step, StepMap, StepResult, TransformError}
+
+  alias ProsemirrorEx.Transform.StepTest.{
+    ConcurrentStep,
+    FakeStep,
+    MinimalUsingStep,
+    OverrideStep,
+    OverridingUsingStep
+  }
 
   describe "TransformError" do
     test "is an exception with a message" do
@@ -232,6 +274,23 @@ defmodule ProsemirrorEx.Transform.StepTest do
       assert_raise ArgumentError, ~r/Duplicate use of step JSON ID/, fn ->
         Step.json_id("duplicate_test_id", FakeStep)
       end
+    end
+  end
+
+  describe "use ProsemirrorEx.Transform.Step (R3.4)" do
+    test "provides default step_map/1 and merge/2 and supports overriding" do
+      {doc_node, _} = doc([p(["hello"])])
+      s1 = %MinimalUsingStep{label: "a"}
+      s2 = %MinimalUsingStep{label: "b"}
+
+      assert Step.step_map(s1) == StepMap.empty()
+      assert Step.merge(s1, s2) == nil
+      assert Step.apply(s1, doc_node).doc == doc_node
+
+      o1 = %OverridingUsingStep{val: 2}
+      o2 = %OverridingUsingStep{val: 3}
+      assert Step.step_map(o1) == StepMap.new([0, 0, 1])
+      assert Step.merge(o1, o2) == %OverridingUsingStep{val: 5}
     end
   end
 end

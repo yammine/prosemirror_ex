@@ -3,8 +3,8 @@ defmodule ProsemirrorEx.Transform.StructureTest do
 
   import ProsemirrorEx.TestHelpers
 
-  alias ProsemirrorEx.Transform.{Transform, Structure}
-  alias ProsemirrorEx.Model.{Node, Slice, Fragment, Schema, NodeType, ResolvedPos}
+  alias ProsemirrorEx.Model.{Fragment, Node, NodeRange, NodeType, ResolvedPos, Schema, Slice}
+  alias ProsemirrorEx.Transform.{Structure, Transform}
 
   # ── Test helper: testTransform equivalent ──────────────────────────
 
@@ -23,7 +23,7 @@ defmodule ProsemirrorEx.Transform.StructureTest do
     json_tr = Transform.new(Transform.before(tr))
 
     json_tr =
-      Enum.reduce(tr.steps, json_tr, fn step_struct, acc ->
+      Enum.reduce(Transform.steps(tr), json_tr, fn step_struct, acc ->
         step_module = step_struct.__struct__
         json = step_module.to_json(step_struct)
 
@@ -56,10 +56,12 @@ defmodule ProsemirrorEx.Transform.StructureTest do
   defp invert_transform(tr) do
     out = Transform.new(tr.doc)
 
-    Enum.reduce((length(tr.steps) - 1)..0//-1, out, fn i, acc ->
-      step_struct = Enum.at(tr.steps, i)
+    Transform.steps(tr)
+    |> Enum.zip(Transform.docs(tr))
+    |> Enum.reverse()
+    |> Enum.reduce(out, fn {step_struct, doc_before}, acc ->
       step_module = step_struct.__struct__
-      inverted = step_module.invert(step_struct, Enum.at(tr.docs, i))
+      inverted = step_module.invert(step_struct, doc_before)
       Transform.step(acc, inverted)
     end)
   end
@@ -1241,6 +1243,212 @@ defmodule ProsemirrorEx.Transform.StructureTest do
       assert_raise ArgumentError, fn ->
         Transform.new(doc_node) |> Structure.wrap(range, invalid_wrappers)
       end
+    end
+  end
+
+  describe "R2.2 linebreak_replacement & core_schema fallbacks" do
+    test "set_block_type converts hard_break with nil child.type.schema to newline via fallback" do
+      schema = ProsemirrorEx.Schema.Basic.schema()
+      nil_schema_br_type = %{schema.linebreak_replacement | schema: nil}
+      br_node = NodeType.create(nil_schema_br_type)
+
+      doc_node =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [
+            Schema.text(schema, "a"),
+            br_node,
+            Schema.text(schema, "b")
+          ])
+        ])
+
+      tr =
+        Transform.new(doc_node)
+        |> Structure.set_block_type(1, 1, schema.nodes["code_block"])
+
+      assert :ok == Node.check(tr.doc)
+      assert Node.text_between(tr.doc, 0, tr.doc.content.size) == "a\nb"
+    end
+
+    test "find_wrapping works when passed a NodeType from doc.type.schema.nodes" do
+      schema =
+        Schema.new(%{
+          "nodes" =>
+            ProsemirrorEx.Schema.Basic.nodes()
+            |> ProsemirrorEx.Schema.List.add_list_nodes("paragraph block*", "block"),
+          "marks" => ProsemirrorEx.Schema.Basic.marks()
+        })
+
+      doc_node =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "item")])
+        ])
+
+      range = srange(doc_node, 1)
+      wrappers = Structure.find_wrapping(range, doc_node.type.schema.nodes["bullet_list"])
+      assert Enum.map(wrappers, & &1.type.name) == ["bullet_list", "list_item"]
+    end
+
+    test "multi-step set_node_markup / wrap with doc.type.schema.nodes works across find_wrapping, replace_range, split, lift, join, and set_block_type" do
+      schema =
+        Schema.new(%{
+          "nodes" =>
+            ProsemirrorEx.Schema.Basic.nodes()
+            |> ProsemirrorEx.Schema.List.add_list_nodes("paragraph block*", "block"),
+          "marks" => ProsemirrorEx.Schema.Basic.marks()
+        })
+
+      doc_bq =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "blockquote", nil, [
+            Schema.node(schema, "paragraph", nil, [Schema.text(schema, "hello")])
+          ])
+        ])
+
+      core = doc_bq.type.schema
+
+      # set_node_markup -> find_wrapping -> replace_range -> split -> lift
+      tr1 = Transform.new(doc_bq) |> Structure.set_node_markup(0, core.nodes["blockquote"])
+      r1 = NodeRange.new(Node.resolve(tr1.doc, 2), Node.resolve(tr1.doc, 7), 1)
+      wrappers1 = Structure.find_wrapping(r1, core.nodes["bullet_list"])
+      assert Enum.map(wrappers1, & &1.type.name) == ["bullet_list", "list_item"]
+
+      tr2 =
+        Transform.replace_range(
+          tr1,
+          2,
+          2,
+          Slice.new(Fragment.from(Schema.text(schema, "yo ")), 0, 0)
+        )
+
+      assert :ok == Node.check(tr2.doc)
+
+      tr3 = Structure.split(tr2, 5, 1)
+      assert :ok == Node.check(tr3.doc)
+
+      r_lift = NodeRange.new(Node.resolve(tr3.doc, 2), Node.resolve(tr3.doc, 10), 1)
+      target = Structure.lift_target(r_lift)
+      assert target != nil
+      tr4 = Structure.lift(tr3, r_lift, target)
+      assert :ok == Node.check(tr4.doc)
+
+      # find_wrapping -> wrap -> replace_range -> find_wrapping -> split -> lift
+      doc_p =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "item")])
+        ])
+
+      r_wrap = srange(doc_p, 1)
+      wrappers2 = Structure.find_wrapping(r_wrap, doc_p.type.schema.nodes["bullet_list"])
+      tr_wrapped = Transform.new(doc_p) |> Structure.wrap(r_wrap, wrappers2)
+      assert :ok == Node.check(tr_wrapped.doc)
+
+      tr_inserted =
+        Transform.replace_range(
+          tr_wrapped,
+          3,
+          3,
+          Slice.new(Fragment.from(Schema.text(schema, "x")), 0, 0)
+        )
+
+      assert :ok == Node.check(tr_inserted.doc)
+
+      r_inner = srange(tr_inserted.doc, 1)
+      bq_wrappers = Structure.find_wrapping(r_inner, core.nodes["blockquote"])
+      assert Enum.map(bq_wrappers, & &1.type.name) == ["blockquote"]
+
+      tr_bq_wrapped = Structure.wrap(tr_inserted, r_inner, bq_wrappers)
+      assert :ok == Node.check(tr_bq_wrapped.doc)
+
+      tr_bq_split = Structure.split(tr_bq_wrapped, 5, 1)
+      assert :ok == Node.check(tr_bq_split.doc)
+
+      r_bq_lift =
+        NodeRange.new(Node.resolve(tr_bq_split.doc, 2), Node.resolve(tr_bq_split.doc, 4), 1)
+
+      assert Structure.lift_target(r_bq_lift) != nil
+
+      # set_node_markup on two adjacent paragraphs (second with hard_break) -> can_join, join_point, join
+      basic = ProsemirrorEx.Schema.Basic.schema()
+      br = NodeType.create(basic.linebreak_replacement)
+
+      doc_join =
+        Schema.node(basic, "doc", nil, [
+          Schema.node(basic, "paragraph", nil, [Schema.text(basic, "a")]),
+          Schema.node(basic, "paragraph", nil, [
+            Schema.text(basic, "b"),
+            br,
+            Schema.text(basic, "c")
+          ])
+        ])
+
+      basic_core = doc_join.type.schema
+
+      tr_j =
+        Transform.new(doc_join)
+        |> Structure.set_node_markup(0, basic_core.nodes["paragraph"])
+        |> Structure.set_node_markup(3, basic_core.nodes["paragraph"])
+
+      assert Structure.can_join(tr_j.doc, 3) == true
+      tr_joined = Structure.join(tr_j, 3)
+      assert :ok == Node.check(tr_joined.doc)
+
+      # set_node_markup on code_block + paragraph(hard_break) -> can_join substitutes hard_break -> text
+      doc_cb_join =
+        Schema.node(basic, "doc", nil, [
+          Schema.node(basic, "code_block", nil, [Schema.text(basic, "a")]),
+          Schema.node(basic, "paragraph", nil, [
+            Schema.text(basic, "b"),
+            br,
+            Schema.text(basic, "c")
+          ])
+        ])
+
+      tr_cb_j =
+        Transform.new(doc_cb_join)
+        |> Structure.set_node_markup(0, basic_core.nodes["code_block"])
+        |> Structure.set_node_markup(3, basic_core.nodes["paragraph"])
+
+      assert Structure.can_join(tr_cb_j.doc, 3) == true
+      tr_cb_joined = Structure.join(tr_cb_j, 3)
+      assert :ok == Node.check(tr_cb_joined.doc)
+      assert Node.text_between(tr_cb_joined.doc, 0, tr_cb_joined.doc.content.size) == "ab\nc"
+
+      # join_point on two set_node_markup'd blockquotes
+      doc_bqs =
+        Schema.node(basic, "doc", nil, [
+          Schema.node(basic, "blockquote", nil, [
+            Schema.node(basic, "paragraph", nil, [Schema.text(basic, "a")])
+          ]),
+          Schema.node(basic, "blockquote", nil, [
+            Schema.node(basic, "paragraph", nil, [Schema.text(basic, "b")])
+          ])
+        ])
+
+      tr_bqs =
+        Transform.new(doc_bqs)
+        |> Structure.set_node_markup(0, basic_core.nodes["blockquote"])
+        |> Structure.set_node_markup(5, basic_core.nodes["blockquote"])
+
+      assert Structure.join_point(tr_bqs.doc, 5) == 5
+
+      # set_block_type code_block <-> paragraph using doc.type.schema.nodes
+      doc_cb =
+        Schema.node(basic, "doc", nil, [
+          Schema.node(basic, "code_block", nil, [Schema.text(basic, "x\ny")])
+        ])
+
+      tr_p =
+        Transform.new(doc_cb)
+        |> Structure.set_block_type(1, 1, doc_cb.type.schema.nodes["paragraph"])
+
+      assert :ok == Node.check(tr_p.doc)
+
+      tr_cb =
+        Transform.new(tr_p.doc)
+        |> Structure.set_block_type(1, 1, doc_cb.type.schema.nodes["code_block"])
+
+      assert :ok == Node.check(tr_cb.doc)
+      assert Node.text_between(tr_cb.doc, 0, tr_cb.doc.content.size) == "x\ny"
     end
   end
 end

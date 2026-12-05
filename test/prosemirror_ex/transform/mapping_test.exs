@@ -1,7 +1,7 @@
 defmodule ProsemirrorEx.Transform.MappingTest do
   use ExUnit.Case, async: true
 
-  alias ProsemirrorEx.Transform.{Mapping, StepMap, MapResult, Mappable}
+  alias ProsemirrorEx.Transform.{Mappable, Mapping, MapResult, StepMap}
 
   # Port of the JS test helper `mk`
   # Takes a list of arguments which are either:
@@ -213,6 +213,24 @@ defmodule ProsemirrorEx.Transform.MappingTest do
       assert_raise ArgumentError, fn ->
         Mapping.new([m1], [0])
       end
+
+      # Mirror indices referencing maps outside `from..to` but within `0..len-1` are valid
+      sliced_ctor = Mapping.new([m1, m2], [0, 1], 0, 1)
+      assert sliced_ctor.to == 1
+      assert Mapping.get_mirror(sliced_ctor, 0) == 1
+
+      # Out-of-bounds or negative mirror indices raise ArgumentError
+      assert_raise ArgumentError, fn ->
+        Mapping.new([m1], [0, 5])
+      end
+
+      assert_raise ArgumentError, fn ->
+        Mapping.new([m1], [-1, 0])
+      end
+
+      assert_raise ArgumentError, fn ->
+        Mapping.new([], [0, 1])
+      end
     end
 
     test "slice/1-3 supports default arguments and validates bounds" do
@@ -277,6 +295,69 @@ defmodule ProsemirrorEx.Transform.MappingTest do
       assert Mapping.get_mirror(manual, 1) == 0
       assert Mapping.get_mirror(manual, 5) == nil
       assert Mapping.map(manual, 4) == 4
+      assert Mapping.maps(manual) == manual.maps
+
+      # Appending to a manual Mapping literal normalizes it seamlessly
+      extended = Mapping.append_map(manual, StepMap.new([0, 0, 2]))
+      assert length(Mapping.maps(extended)) == 3
+      assert Mapping.map(extended, 4) == 6
+    end
+
+    test "maps/1 returns step maps in chronological order and slice/map works on tail slices" do
+      m1 = StepMap.new([2, 0, 4])
+      m2 = StepMap.new([10, 3, 0])
+      m3 = StepMap.new([1, 0, 2])
+
+      mapping =
+        Mapping.new()
+        |> Mapping.append_map(m1)
+        |> Mapping.append_map(m2)
+        |> Mapping.append_map(m3)
+
+      assert Mapping.maps(mapping) == [m1, m2, m3]
+
+      tail = Mapping.slice(mapping, 1)
+      assert Mapping.map(tail, 15) == 14
+    end
+
+    test "append_map, set_mirror, and tail slice/map scale in O(1) amortized time across 10,000 maps" do
+      del_map = StepMap.new([2, 2, 0])
+      ins_map = StepMap.new([2, 0, 2])
+
+      measure = fn n ->
+        start_reds = elem(Process.info(self(), :reductions), 1)
+
+        {us, mapping} =
+          :timer.tc(fn ->
+            Enum.reduce(0..(div(n, 2) - 1), Mapping.new(), fn pair_idx, acc ->
+              base = pair_idx * 2
+
+              acc
+              |> Mapping.append_map(del_map)
+              |> Mapping.append_map(ins_map, base)
+            end)
+          end)
+
+        end_reds = elem(Process.info(self(), :reductions), 1)
+        {us, end_reds - start_reds, mapping}
+      end
+
+      # Warmup
+      _ = measure.(200)
+
+      {small_us, small_reds, _} = measure.(1_000)
+      {large_us, large_reds, large_mapping} = measure.(10_000)
+
+      assert large_us / max(small_us, 5_000) < 25.0
+      assert large_reds / max(small_reds, 1) < 25.0
+
+      assert length(Mapping.maps(large_mapping)) == 10_000
+      assert Mapping.get_mirror(large_mapping, 0) == 1
+      assert Mapping.get_mirror(large_mapping, 9_999) == 9_998
+      assert Mapping.map(large_mapping, 3) == 3
+
+      tail = Mapping.slice(large_mapping, 9_998)
+      assert Mapping.map(tail, 3) == 3
     end
   end
 end

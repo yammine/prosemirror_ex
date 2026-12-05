@@ -2,8 +2,8 @@ defmodule ProsemirrorEx.Model.DiffTest do
   use ExUnit.Case, async: true
 
   alias ProsemirrorEx.Model.Fragment
-  alias ProsemirrorEx.Model.Node, as: PmNode
   alias ProsemirrorEx.Model.Mark
+  alias ProsemirrorEx.Model.Node, as: PmNode
 
   # -- Helper functions to build test nodes without a schema --
 

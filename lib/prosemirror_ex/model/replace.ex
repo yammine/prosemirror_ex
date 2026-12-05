@@ -20,6 +20,10 @@ defmodule ProsemirrorEx.Model.Replace do
   """
   @spec replace(ResolvedPos.t(), ResolvedPos.t(), Slice.t()) :: Node.t()
   def replace(%ResolvedPos{} = from_pos, %ResolvedPos{} = to_pos, %Slice{} = slice) do
+    if from_pos.pos > to_pos.pos do
+      raise ReplaceError, "Invalid replace range"
+    end
+
     if slice.open_start > from_pos.depth do
       raise ReplaceError, "Inserted content deeper than insertion position"
     end
@@ -153,14 +157,11 @@ defmodule ProsemirrorEx.Model.Replace do
   # ── close ────────────────────────────────────────────────────────
 
   defp close(node, content) do
-    try do
-      NodeType.check_content(node.type, content)
-    rescue
-      e in RuntimeError ->
-        raise ReplaceError, e.message
-    end
-
+    NodeType.check_content(node.type, content)
     Node.copy(node, content)
+  rescue
+    e in RuntimeError ->
+      reraise ReplaceError, e.message, __STACKTRACE__
   end
 
   # ── replaceThreeWay ──────────────────────────────────────────────

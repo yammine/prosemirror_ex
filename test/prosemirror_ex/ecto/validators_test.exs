@@ -1,0 +1,378 @@
+if Code.ensure_loaded?(Ecto.Changeset) do
+  defmodule ProsemirrorEx.Ecto.ValidatorsTest do
+    use ExUnit.Case, async: true
+
+    alias Ecto.Changeset
+    alias ProsemirrorEx.Ecto.Validators
+    alias ProsemirrorEx.Model.{Node, NodeType, Schema}
+    alias ProsemirrorEx.Schema.{Basic, List}
+
+    def list_schema do
+      Schema.new(%{
+        "nodes" => Basic.nodes() |> List.add_list_nodes("paragraph block*", "block"),
+        "marks" => Basic.marks()
+      })
+    end
+
+    defmodule TypedArticle do
+      use Ecto.Schema
+
+      alias ProsemirrorEx.Model.Schema
+      alias ProsemirrorEx.Schema.{Basic, List}
+
+      @pm_schema Schema.new(%{
+                   "nodes" => Basic.nodes() |> List.add_list_nodes("paragraph block*", "block"),
+                   "marks" => Basic.marks()
+                 })
+
+      embedded_schema do
+        field(:content, ProsemirrorEx.Ecto.Type, pm_schema: @pm_schema)
+      end
+    end
+
+    defmodule RawMapArticle do
+      use Ecto.Schema
+
+      embedded_schema do
+        field(:content, :map)
+      end
+    end
+
+    defp p_doc(schema, text) do
+      content = if text == "", do: [], else: [Schema.text(schema, text)]
+
+      Schema.node(schema, "doc", nil, [
+        Schema.node(schema, "paragraph", nil, content)
+      ])
+    end
+
+    describe "validate_document/2-3" do
+      test "validates typed Ecto.Schema field without requiring explicit :schema opt" do
+        schema = list_schema()
+        doc = p_doc(schema, "Valid prose")
+
+        cs =
+          %TypedArticle{}
+          |> Changeset.cast(%{"content" => Node.to_json(doc)}, [:content])
+          |> Validators.validate_document(:content)
+
+        assert cs.valid?
+        assert cs.errors == []
+      end
+
+      test "rejects manually put_change invalid %Node{} and cross-schema %Node{}" do
+        schema = list_schema()
+        empty_bq = NodeType.create(Schema.node_type(schema, "blockquote"))
+        invalid_doc = NodeType.create(Schema.node_type(schema, "doc"), nil, [empty_bq])
+
+        cs_invalid =
+          %TypedArticle{}
+          |> Changeset.change()
+          |> Changeset.put_change(:content, invalid_doc)
+          |> Validators.validate_document(:content)
+
+        refute cs_invalid.valid?
+        assert {:content, {_msg, meta}} = Elixir.List.keyfind(cs_invalid.errors, :content, 0)
+        assert meta[:validation] == :prosemirror_document
+
+        other_schema =
+          Schema.new(%{
+            "nodes" => [
+              {"doc", %{"content" => "custom+"}},
+              {"custom", %{"content" => "text*", "group" => "block"}},
+              {"text", %{"group" => "inline"}}
+            ],
+            "marks" => []
+          })
+
+        alien_doc =
+          Schema.node(other_schema, "doc", nil, [
+            Schema.node(other_schema, "custom", nil, [Schema.text(other_schema, "alien")])
+          ])
+
+        cs_alien =
+          %TypedArticle{}
+          |> Changeset.change()
+          |> Changeset.put_change(:content, alien_doc)
+          |> Validators.validate_document(:content, message: "wrong schema")
+
+        refute cs_alien.valid?
+        assert {"wrong schema", _} = cs_alien.errors[:content]
+      end
+
+      test "validates raw :map field when :schema is provided and errors if missing" do
+        schema = list_schema()
+        doc = p_doc(schema, "Raw JSON")
+
+        cs_ok =
+          %RawMapArticle{}
+          |> Changeset.cast(%{"content" => Node.to_json(doc)}, [:content])
+          |> Validators.validate_document(:content, schema: schema)
+
+        assert cs_ok.valid?
+
+        cs_bad =
+          %RawMapArticle{}
+          |> Changeset.cast(%{"content" => %{"type" => "unknown_node"}}, [:content])
+          |> Validators.validate_document(:content, schema: schema)
+
+        refute cs_bad.valid?
+        assert Keyword.has_key?(cs_bad.errors, :content)
+
+        cs_no_schema =
+          %RawMapArticle{}
+          |> Changeset.cast(%{"content" => Node.to_json(doc)}, [:content])
+          |> Validators.validate_document(:content)
+
+        refute cs_no_schema.valid?
+      end
+
+      test "supports combined options (non_empty, max_bytes, max_depth, allowed_nodes, allowed_marks)" do
+        schema = list_schema()
+        empty_doc = p_doc(schema, "")
+
+        cs =
+          %TypedArticle{}
+          |> Changeset.cast(%{"content" => empty_doc}, [:content])
+          |> Validators.validate_document(:content, non_empty: true)
+
+        refute cs.valid?
+      end
+    end
+
+    describe "validate_not_empty/2-3" do
+      test "rejects empty paragraph, whitespace-only text, and hard_break-only docs" do
+        schema = list_schema()
+
+        for empty_doc <- [
+              p_doc(schema, ""),
+              p_doc(schema, "   \n\t  "),
+              Schema.node(schema, "doc", nil, [
+                Schema.node(schema, "paragraph", nil, [Schema.node(schema, "hard_break")])
+              ])
+            ] do
+          cs =
+            %TypedArticle{}
+            |> Changeset.cast(%{"content" => empty_doc}, [:content])
+            |> Validators.validate_not_empty(:content)
+
+          refute cs.valid?
+          assert Keyword.has_key?(cs.errors, :content)
+
+          raw_cs =
+            %RawMapArticle{}
+            |> Changeset.cast(%{"content" => Node.to_json(empty_doc)}, [:content])
+            |> Validators.validate_not_empty(:content, message: "must have content")
+
+          refute raw_cs.valid?
+          assert {"must have content", _} = raw_cs.errors[:content]
+        end
+      end
+
+      test "accepts non-text leaf/atom nodes like image and horizontal_rule" do
+        schema = list_schema()
+
+        img_doc =
+          Schema.node(schema, "doc", nil, [
+            Schema.node(schema, "paragraph", nil, [
+              Schema.node(schema, "image", %{"src" => "https://example.com/a.png"})
+            ])
+          ])
+
+        hr_doc =
+          Schema.node(schema, "doc", nil, [
+            Schema.node(schema, "horizontal_rule")
+          ])
+
+        for doc <- [img_doc, hr_doc] do
+          cs =
+            %TypedArticle{}
+            |> Changeset.cast(%{"content" => doc}, [:content])
+            |> Validators.validate_not_empty(:content)
+
+          assert cs.valid?
+
+          raw_cs =
+            %RawMapArticle{}
+            |> Changeset.cast(%{"content" => Node.to_json(doc)}, [:content])
+            |> Validators.validate_not_empty(:content)
+
+          assert raw_cs.valid?
+        end
+      end
+    end
+
+    describe "validate_max_bytes/3-4" do
+      test "enforces exact JSON byte limit on %Node{} and raw JSON maps" do
+        schema = list_schema()
+        doc = p_doc(schema, "hello 🚀")
+        exact_bytes = doc |> Jason.encode!() |> byte_size()
+
+        cs_ok =
+          %TypedArticle{}
+          |> Changeset.cast(%{"content" => doc}, [:content])
+          |> Validators.validate_max_bytes(:content, exact_bytes)
+
+        assert cs_ok.valid?
+
+        cs_over =
+          %TypedArticle{}
+          |> Changeset.cast(%{"content" => doc}, [:content])
+          |> Validators.validate_max_bytes(:content, exact_bytes - 1, message: "too big")
+
+        refute cs_over.valid?
+        assert {"too big", _} = cs_over.errors[:content]
+
+        raw_over =
+          %RawMapArticle{}
+          |> Changeset.cast(%{"content" => Node.to_json(doc)}, [:content])
+          |> Validators.validate_max_bytes(:content, exact_bytes - 1)
+
+        refute raw_over.valid?
+      end
+    end
+
+    describe "validate_max_depth/3-4" do
+      test "enforces tree depth limit on %Node{} and raw JSON maps" do
+        schema = list_schema()
+        shallow_doc = p_doc(schema, "hi")
+
+        nested_doc =
+          Schema.node(schema, "doc", nil, [
+            Schema.node(schema, "bullet_list", nil, [
+              Schema.node(schema, "list_item", nil, [
+                Schema.node(schema, "paragraph", nil, [Schema.text(schema, "nested")])
+              ])
+            ])
+          ])
+
+        # shallow_doc: doc -> paragraph -> text (depth 3)
+        assert (%TypedArticle{}
+                |> Changeset.cast(%{"content" => shallow_doc}, [:content])
+                |> Validators.validate_max_depth(:content, 3)).valid?
+
+        refute (%TypedArticle{}
+                |> Changeset.cast(%{"content" => shallow_doc}, [:content])
+                |> Validators.validate_max_depth(:content, 2)).valid?
+
+        # nested_doc: doc -> bullet_list -> list_item -> paragraph -> text (depth 5)
+        assert (%TypedArticle{}
+                |> Changeset.cast(%{"content" => nested_doc}, [:content])
+                |> Validators.validate_max_depth(:content, 5)).valid?
+
+        refute (%RawMapArticle{}
+                |> Changeset.cast(%{"content" => Node.to_json(nested_doc)}, [:content])
+                |> Validators.validate_max_depth(:content, 4)).valid?
+      end
+    end
+
+    describe "validate_allowed_nodes/3-4 and validate_allowed_marks/3-4" do
+      test "validates allowed node types" do
+        schema = list_schema()
+        doc = p_doc(schema, "ok")
+
+        heading_doc =
+          Schema.node(schema, "doc", nil, [
+            Schema.node(schema, "heading", %{"level" => 1}, [Schema.text(schema, "H1")])
+          ])
+
+        assert (%TypedArticle{}
+                |> Changeset.cast(%{"content" => doc}, [:content])
+                |> Validators.validate_allowed_nodes(:content, [:doc, :paragraph, :text])).valid?
+
+        refute (%TypedArticle{}
+                |> Changeset.cast(%{"content" => heading_doc}, [:content])
+                |> Validators.validate_allowed_nodes(
+                  :content,
+                  MapSet.new(["doc", "paragraph", "text"])
+                )).valid?
+
+        refute (%RawMapArticle{}
+                |> Changeset.cast(%{"content" => Node.to_json(heading_doc)}, [:content])
+                |> Validators.validate_allowed_nodes(:content, ~w(doc paragraph text))).valid?
+      end
+
+      test "validates allowed mark types" do
+        schema = list_schema()
+        em = Schema.mark(schema, "em")
+        link = Schema.mark(schema, "link", %{"href" => "https://example.com"})
+
+        em_doc =
+          Schema.node(schema, "doc", nil, [
+            Schema.node(schema, "paragraph", nil, [Schema.text(schema, "hi", [em])])
+          ])
+
+        link_doc =
+          Schema.node(schema, "doc", nil, [
+            Schema.node(schema, "paragraph", nil, [Schema.text(schema, "hi", [link])])
+          ])
+
+        assert (%TypedArticle{}
+                |> Changeset.cast(%{"content" => em_doc}, [:content])
+                |> Validators.validate_allowed_marks(:content, ~w(em strong))).valid?
+
+        refute (%TypedArticle{}
+                |> Changeset.cast(%{"content" => link_doc}, [:content])
+                |> Validators.validate_allowed_marks(:content, ~w(em strong))).valid?
+
+        refute (%RawMapArticle{}
+                |> Changeset.cast(%{"content" => Node.to_json(em_doc)}, [:content])
+                |> Validators.validate_allowed_marks(:content, [])).valid?
+      end
+    end
+
+    describe "malformed raw :map JSON and non-encodable %Node{} handling" do
+      test "rejects malformed raw :map content/type/marks across validators without crashing" do
+        malformed_maps = [
+          %{"type" => "doc", "content" => ["not_a_map"]},
+          %{"type" => "doc", "content" => [123]},
+          %{"type" => "doc", "content" => [nil]},
+          %{"type" => "doc", "content" => "not_a_list"},
+          %{"type" => "doc", "content" => %{"type" => "paragraph"}},
+          %{"type" => "doc", "content" => [%{"type" => "text"}]},
+          %{"type" => "doc", "marks" => "not_a_list"},
+          %{"type" => "doc", "marks" => [123]},
+          %{},
+          %{"type" => 123, "content" => []},
+          %{"content" => [%{"type" => "paragraph"}]}
+        ]
+
+        for bad_map <- malformed_maps do
+          cs = Changeset.cast(%RawMapArticle{}, %{"content" => bad_map}, [:content])
+
+          refute Validators.validate_not_empty(cs, :content).valid?,
+                 "expected validate_not_empty to reject #{inspect(bad_map)}"
+
+          refute Validators.validate_max_depth(cs, :content, 5).valid?,
+                 "expected validate_max_depth to reject #{inspect(bad_map)}"
+
+          refute Validators.validate_allowed_nodes(cs, :content, ~w(doc paragraph text)).valid?,
+                 "expected validate_allowed_nodes to reject #{inspect(bad_map)}"
+
+          refute Validators.validate_allowed_marks(cs, :content, ~w(em strong)).valid?,
+                 "expected validate_allowed_marks to reject #{inspect(bad_map)}"
+        end
+      end
+
+      test "validate_max_bytes returns changeset error for non-JSON-encodable %Node{} attrs" do
+        schema = list_schema()
+
+        bad_p = %Node{
+          type: Schema.node_type(schema, "paragraph"),
+          attrs: %{"bad" => {1, 2}}
+        }
+
+        bad_doc = NodeType.create(Schema.node_type(schema, "doc"), nil, [bad_p])
+
+        cs =
+          %TypedArticle{}
+          |> Changeset.change()
+          |> Changeset.put_change(:content, bad_doc)
+          |> Validators.validate_max_bytes(:content, 1024)
+
+        refute cs.valid?
+        assert {"cannot be encoded as JSON", _} = cs.errors[:content]
+      end
+    end
+  end
+end

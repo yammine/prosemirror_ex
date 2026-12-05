@@ -3,7 +3,7 @@ defmodule ProsemirrorEx.Model.ResolvedPosTest do
 
   import ProsemirrorEx.TestHelpers
 
-  alias ProsemirrorEx.Model.{Node, ResolvedPos, Mark, Schema, NodeType, NodeRange}
+  alias ProsemirrorEx.Model.{Mark, Node, NodeRange, NodeType, ResolvedPos, Schema}
 
   # ── Test document setup ──────────────────────────────────────────────
 
@@ -201,7 +201,9 @@ defmodule ProsemirrorEx.Model.ResolvedPosTest do
     test "omits non-inclusive marks at the end of a line" do
       {_custom_schema, custom_doc} = custom_schema_doc()
       # Doc structure:
-      # doc(p("one"[remark1,strong] + "two"), p("one" + "two"[remark1] + "three"[remark1]), p("one"[remark2] + "two"[remark1]))
+      # doc(p("one"[remark1,strong] + "two"),
+      #     p("one" + "two"[remark1] + "three"[remark1]),
+      #     p("one"[remark2] + "two"[remark1]))
       # Para 1: open(1) + "one"(3) + "two"(3) + close(1) = 8  -> positions 0..8
       # Para 2: open(1) + "one"(3) + "two"(3) + "three"(5) + close(1) = 13 -> positions 8..21
       # Position 20 = end of para 2 content = 8+1+11 = 20
@@ -790,6 +792,19 @@ defmodule ProsemirrorEx.Model.ResolvedPosTest do
 
       rpos = Node.resolve(d, 2)
       assert length(ResolvedPos.marks(rpos)) == 1
+    end
+  end
+
+  describe "R3.4 NodeRange.new/3" do
+    test "constructs a NodeRange struct matching ResolvedPos.block_range" do
+      d = test_doc()
+      from = Node.resolve(d, 2)
+      to = Node.resolve(d, 2)
+      range = ProsemirrorEx.Model.NodeRange.new(from, to, 0)
+
+      assert %ProsemirrorEx.Model.NodeRange{from: ^from, to: ^to, depth: 0} = range
+      assert ProsemirrorEx.Model.NodeRange.start(range) == 0
+      assert ProsemirrorEx.Model.NodeRange.end_pos(range) == 4
     end
   end
 end

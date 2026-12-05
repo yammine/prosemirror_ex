@@ -1,7 +1,7 @@
 defmodule ProsemirrorEx.Model.ProtocolsTest do
   use ExUnit.Case, async: true
 
-  alias ProsemirrorEx.Model.{Node, Fragment, MarkType, Slice, Schema}
+  alias ProsemirrorEx.Model.{Fragment, MarkType, Node, Schema, Slice}
   import ProsemirrorEx.TestHelpers
 
   describe "Inspect protocol" do
@@ -154,9 +154,14 @@ defmodule ProsemirrorEx.Model.ProtocolsTest do
       assert length(decoded) == 2
     end
 
-    test "empty Fragment Jason.encode! produces empty array" do
+    test "empty Fragment Jason.encode! produces null" do
       json_str = Jason.encode!(Fragment.empty())
-      assert json_str == "[]"
+      assert json_str == "null"
+
+      assert Fragment.eq(
+               Fragment.from_json(test_schema(), Jason.decode!(json_str)),
+               Fragment.empty()
+             )
     end
 
     test "Mark Jason.encode! produces valid JSON" do
@@ -187,9 +192,10 @@ defmodule ProsemirrorEx.Model.ProtocolsTest do
       assert is_map(decoded)
     end
 
-    test "empty Slice Jason.encode! produces empty object" do
+    test "empty Slice Jason.encode! produces null" do
       json_str = Jason.encode!(Slice.empty())
-      assert json_str == "{}"
+      assert json_str == "null"
+      assert Slice.eq(Slice.from_json(test_schema(), Jason.decode!(json_str)), Slice.empty())
     end
 
     test "complex document JSON round-trip via Jason.encode!" do

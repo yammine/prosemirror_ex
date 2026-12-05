@@ -163,7 +163,15 @@ defmodule ProsemirrorEx.Transform.AddMarkStep do
   @behaviour ProsemirrorEx.Transform.Step
 
   alias ProsemirrorEx.Model.{Fragment, Mark, Node, NodeType, ResolvedPos, Schema}
-  alias ProsemirrorEx.Transform.{Mappable, MarkStepHelper, Step, StepMap, StepResult}
+
+  alias ProsemirrorEx.Transform.{
+    Mappable,
+    MarkStepHelper,
+    RemoveMarkStep,
+    Step,
+    StepMap,
+    StepResult
+  }
 
   defstruct [:from, :to, :mark]
 
@@ -201,9 +209,9 @@ defmodule ProsemirrorEx.Transform.AddMarkStep do
   end
 
   @impl true
-  @spec invert(t(), Node.t() | nil) :: ProsemirrorEx.Transform.RemoveMarkStep.t()
+  @spec invert(t(), Node.t() | nil) :: RemoveMarkStep.t()
   def invert(%__MODULE__{} = step, _doc) do
-    ProsemirrorEx.Transform.RemoveMarkStep.new(step.from, step.to, step.mark)
+    RemoveMarkStep.new(step.from, step.to, step.mark)
   end
 
   @impl true
@@ -246,7 +254,15 @@ defmodule ProsemirrorEx.Transform.RemoveMarkStep do
   @behaviour ProsemirrorEx.Transform.Step
 
   alias ProsemirrorEx.Model.{Mark, Node, Schema}
-  alias ProsemirrorEx.Transform.{Mappable, MarkStepHelper, Step, StepMap, StepResult}
+
+  alias ProsemirrorEx.Transform.{
+    AddMarkStep,
+    Mappable,
+    MarkStepHelper,
+    Step,
+    StepMap,
+    StepResult
+  }
 
   defstruct [:from, :to, :mark]
 
@@ -271,9 +287,9 @@ defmodule ProsemirrorEx.Transform.RemoveMarkStep do
   end
 
   @impl true
-  @spec invert(t(), Node.t() | nil) :: ProsemirrorEx.Transform.AddMarkStep.t()
+  @spec invert(t(), Node.t() | nil) :: AddMarkStep.t()
   def invert(%__MODULE__{} = step, _doc) do
-    ProsemirrorEx.Transform.AddMarkStep.new(step.from, step.to, step.mark)
+    AddMarkStep.new(step.from, step.to, step.mark)
   end
 
   @impl true
@@ -316,7 +332,15 @@ defmodule ProsemirrorEx.Transform.AddNodeMarkStep do
   @behaviour ProsemirrorEx.Transform.Step
 
   alias ProsemirrorEx.Model.{Mark, Node, Schema}
-  alias ProsemirrorEx.Transform.{Mappable, MarkStepHelper, Step, StepMap, StepResult}
+
+  alias ProsemirrorEx.Transform.{
+    Mappable,
+    MarkStepHelper,
+    RemoveNodeMarkStep,
+    Step,
+    StepMap,
+    StepResult
+  }
 
   defstruct [:pos, :mark]
 
@@ -338,26 +362,25 @@ defmodule ProsemirrorEx.Transform.AddNodeMarkStep do
   end
 
   @impl true
-  @spec invert(t(), Node.t()) :: t() | ProsemirrorEx.Transform.RemoveNodeMarkStep.t()
+  @spec invert(t(), Node.t()) :: t() | RemoveNodeMarkStep.t()
   def invert(%__MODULE__{} = step, doc) do
-    node = Node.node_at(doc, step.pos)
+    case Node.node_at(doc, step.pos) do
+      nil -> RemoveNodeMarkStep.new(step.pos, step.mark)
+      node -> invert_existing_node_mark(step, node)
+    end
+  end
 
-    if node do
-      new_set = Mark.add_to_set(step.mark, node.marks || [])
+  defp invert_existing_node_mark(step, node) do
+    marks = node.marks || []
+    new_set = Mark.add_to_set(step.mark, marks)
 
-      if length(new_set) == length(node.marks || []) do
-        replaced = Enum.find(node.marks || [], fn m -> !Mark.is_in_set(m, new_set) end)
-
-        if replaced do
-          new(step.pos, replaced)
-        else
-          new(step.pos, step.mark)
-        end
-      else
-        ProsemirrorEx.Transform.RemoveNodeMarkStep.new(step.pos, step.mark)
+    if length(new_set) == length(marks) do
+      case Enum.find(marks, fn m -> !Mark.is_in_set(m, new_set) end) do
+        nil -> new(step.pos, step.mark)
+        replaced -> new(step.pos, replaced)
       end
     else
-      ProsemirrorEx.Transform.RemoveNodeMarkStep.new(step.pos, step.mark)
+      RemoveNodeMarkStep.new(step.pos, step.mark)
     end
   end
 
@@ -400,7 +423,15 @@ defmodule ProsemirrorEx.Transform.RemoveNodeMarkStep do
   @behaviour ProsemirrorEx.Transform.Step
 
   alias ProsemirrorEx.Model.{Mark, Node, Schema}
-  alias ProsemirrorEx.Transform.{Mappable, MarkStepHelper, Step, StepMap, StepResult}
+
+  alias ProsemirrorEx.Transform.{
+    AddNodeMarkStep,
+    Mappable,
+    MarkStepHelper,
+    Step,
+    StepMap,
+    StepResult
+  }
 
   defstruct [:pos, :mark]
 
@@ -422,12 +453,12 @@ defmodule ProsemirrorEx.Transform.RemoveNodeMarkStep do
   end
 
   @impl true
-  @spec invert(t(), Node.t()) :: t() | ProsemirrorEx.Transform.AddNodeMarkStep.t()
+  @spec invert(t(), Node.t()) :: t() | AddNodeMarkStep.t()
   def invert(%__MODULE__{} = step, doc) do
     node = Node.node_at(doc, step.pos)
 
     if node && Mark.is_in_set(step.mark, node.marks || []) do
-      ProsemirrorEx.Transform.AddNodeMarkStep.new(step.pos, step.mark)
+      AddNodeMarkStep.new(step.pos, step.mark)
     else
       step
     end
@@ -459,5 +490,37 @@ defmodule ProsemirrorEx.Transform.RemoveNodeMarkStep do
   @spec from_json(Schema.t() | nil, map()) :: t()
   def from_json(schema, json) do
     MarkStepHelper.node_mark_from_json(schema, json, __MODULE__, "RemoveNodeMarkStep")
+  end
+end
+
+defimpl Jason.Encoder, for: ProsemirrorEx.Transform.AddMarkStep do
+  def encode(step, opts) do
+    step
+    |> ProsemirrorEx.Transform.AddMarkStep.to_json()
+    |> Jason.Encode.map(opts)
+  end
+end
+
+defimpl Jason.Encoder, for: ProsemirrorEx.Transform.RemoveMarkStep do
+  def encode(step, opts) do
+    step
+    |> ProsemirrorEx.Transform.RemoveMarkStep.to_json()
+    |> Jason.Encode.map(opts)
+  end
+end
+
+defimpl Jason.Encoder, for: ProsemirrorEx.Transform.AddNodeMarkStep do
+  def encode(step, opts) do
+    step
+    |> ProsemirrorEx.Transform.AddNodeMarkStep.to_json()
+    |> Jason.Encode.map(opts)
+  end
+end
+
+defimpl Jason.Encoder, for: ProsemirrorEx.Transform.RemoveNodeMarkStep do
+  def encode(step, opts) do
+    step
+    |> ProsemirrorEx.Transform.RemoveNodeMarkStep.to_json()
+    |> Jason.Encode.map(opts)
   end
 end

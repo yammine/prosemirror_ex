@@ -1,11 +1,11 @@
 defmodule ProsemirrorEx.Model.SchemaTest do
   use ExUnit.Case, async: true
 
-  alias ProsemirrorEx.Model.Schema
-  alias ProsemirrorEx.Model.NodeType
-  alias ProsemirrorEx.Model.MarkType
   alias ProsemirrorEx.Model.Fragment
+  alias ProsemirrorEx.Model.MarkType
   alias ProsemirrorEx.Model.Node, as: PmNode
+  alias ProsemirrorEx.Model.NodeType
+  alias ProsemirrorEx.Model.Schema
 
   defp test_schema do
     Schema.new(%{
@@ -1166,7 +1166,7 @@ defmodule ProsemirrorEx.Model.SchemaTest do
         })
 
       assert schema.linebreak_replacement.name == "br"
-      assert schema.linebreak_replacement.schema != nil
+      assert %Schema{} = schema.linebreak_replacement.schema
 
       assert_raise RuntimeError, ~r/Multiple linebreak nodes/, fn ->
         Schema.new(%{

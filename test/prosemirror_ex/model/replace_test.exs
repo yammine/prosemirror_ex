@@ -4,8 +4,8 @@ defmodule ProsemirrorEx.Model.ReplaceTest do
   import ProsemirrorEx.TestHelpers
 
   alias ProsemirrorEx.Model.Node, as: PmNode
-  alias ProsemirrorEx.Model.Slice
   alias ProsemirrorEx.Model.ReplaceError
+  alias ProsemirrorEx.Model.Slice
 
   describe "Node.replace" do
     defp rpl(doc_with_tags, insert_with_tags, expected_with_tags) do
@@ -228,6 +228,22 @@ defmodule ProsemirrorEx.Model.ReplaceTest do
         doc([blockquote(["hi", "<a>"]), "<b>"]),
         "invalid content"
       )
+    end
+
+    test "R2.8 rejects from_pos > to_pos with ReplaceError" do
+      {d, _} = doc([p(["hello"])])
+
+      assert_raise ReplaceError, ~r/Invalid replace range/, fn ->
+        ProsemirrorEx.Model.Replace.replace(
+          PmNode.resolve(d, 4),
+          PmNode.resolve(d, 2),
+          Slice.empty()
+        )
+      end
+
+      assert_raise ReplaceError, ~r/Invalid replace range/, fn ->
+        PmNode.replace(d, 4, 2, Slice.empty())
+      end
     end
   end
 end
