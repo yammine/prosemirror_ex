@@ -36,7 +36,8 @@ defmodule ProsemirrorEx.E2E.Tier1PackagingCiTest do
     prod_included and not optional and runtime != false
   end
 
-  test "R1.1: mix.exs declares zero required runtime deps and marks ecosystem deps optional" do
+  test "R1.1: mix.exs requires Elixir ~> 1.18, declares zero required runtime deps, and marks ecosystem deps optional" do
+    assert Mix.Project.config()[:elixir] == "~> 1.18"
     deps = Mix.Project.config()[:deps]
     assert is_list(deps)
 
@@ -49,8 +50,19 @@ defmodule ProsemirrorEx.E2E.Tier1PackagingCiTest do
 
     deps_by_name = Map.new(deps, &{dep_name(&1), dep_opts(&1)})
 
-    # All external ecosystem integrations are optional: true
-    for optional_dep <- [:jason, :ecto, :phoenix_pubsub, :telemetry] do
+    # Only optional external ecosystem integrations exist outside dev/test (no JSON Hex dep)
+    prod_eligible =
+      deps
+      |> Enum.filter(fn dep ->
+        only = Keyword.get(dep_opts(dep), :only)
+        is_nil(only) or only == :prod or (is_list(only) and :prod in only)
+      end)
+      |> Enum.map(&dep_name/1)
+      |> Enum.sort()
+
+    assert prod_eligible == [:ecto, :phoenix_pubsub, :telemetry]
+
+    for optional_dep <- [:ecto, :phoenix_pubsub, :telemetry] do
       assert Map.has_key?(deps_by_name, optional_dep),
              "Expected #{inspect(optional_dep)} to be declared in mix.exs deps"
 

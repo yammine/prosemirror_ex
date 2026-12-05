@@ -8,7 +8,7 @@ defmodule ProsemirrorEx.MixProject do
     [
       app: :prosemirror_ex,
       version: @version,
-      elixir: "~> 1.17",
+      elixir: "~> 1.18",
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       deps: deps(),
@@ -181,7 +181,6 @@ defmodule ProsemirrorEx.MixProject do
 
   defp deps do
     [
-      {:jason, "~> 1.4", optional: true},
       {:ecto, "~> 3.11", optional: true},
       {:phoenix_pubsub, "~> 2.1", optional: true},
       {:telemetry, "~> 1.2", optional: true},

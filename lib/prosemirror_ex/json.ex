@@ -2,12 +2,12 @@ defmodule ProsemirrorEx.JSON do
   @moduledoc """
   Zero-dependency JSON adapter for `ProsemirrorEx`.
 
-  Automatically selects Elixir 1.18+'s built-in `JSON` module when available,
-  falling back to `Jason` on Elixir 1.17.
+  Uses Elixir's built-in `JSON` module by default (Elixir 1.18+).
 
-  You can override the JSON library explicitly via application configuration:
+  You can override the JSON library explicitly via application configuration
+  (for example, to plug in a custom encoder or NIF):
 
-      config :prosemirror_ex, :json_library, Jason
+      config :prosemirror_ex, :json_library, MyApp.CustomJSON
 
   Any configured library must implement `encode!/1` and `decode!/1` (and
   optionally `encode/1`, `encode_to_iodata/1`, `encode_to_iodata!/1`, and
@@ -15,16 +15,13 @@ defmodule ProsemirrorEx.JSON do
   """
 
   @doc """
-  Returns the configured or auto-detected JSON library module.
-
-  Prefers `:json_library` from `:prosemirror_ex` application config, then
-  Elixir's built-in `JSON` (Elixir 1.18+), then `Jason`.
+  Returns the configured JSON library module, defaulting to Elixir's built-in `JSON`.
   """
   @spec library() :: module()
   def library do
     case Application.get_env(:prosemirror_ex, :json_library) do
       nil ->
-        default_library()
+        Elixir.JSON
 
       mod when is_atom(mod) ->
         if Code.ensure_loaded?(mod) do
@@ -127,20 +124,5 @@ defmodule ProsemirrorEx.JSON do
   def decode!(input) when is_binary(input) or is_list(input) do
     binary = if is_binary(input), do: input, else: IO.iodata_to_binary(input)
     library().decode!(binary)
-  end
-
-  defp default_library do
-    cond do
-      Code.ensure_loaded?(Elixir.JSON) ->
-        Elixir.JSON
-
-      Code.ensure_loaded?(Jason) ->
-        Jason
-
-      true ->
-        raise RuntimeError,
-              "No JSON library available. Use Elixir 1.18+ (built-in JSON), " <>
-                "add {:jason, \"~> 1.4\"} to your dependencies, or configure :prosemirror_ex, :json_library."
-    end
   end
 end

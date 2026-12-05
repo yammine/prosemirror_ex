@@ -13,25 +13,13 @@ defmodule ProsemirrorEx.JSONTest do
     RemoveMarkStep,
     RemoveNodeMarkStep,
     ReplaceAroundStep,
-    ReplaceStep
+    ReplaceStep,
+    Step
   }
 
   defmodule MinimalJsonLib do
-    def encode!(term) do
-      if Code.ensure_loaded?(Elixir.JSON) do
-        Elixir.JSON.encode!(term)
-      else
-        Jason.encode!(term)
-      end
-    end
-
-    def decode!(binary) do
-      if Code.ensure_loaded?(Elixir.JSON) do
-        Elixir.JSON.decode!(binary)
-      else
-        Jason.decode!(binary)
-      end
-    end
+    def encode!(term), do: Elixir.JSON.encode!(term)
+    def decode!(binary), do: Elixir.JSON.decode!(binary)
   end
 
   setup do
@@ -50,22 +38,16 @@ defmodule ProsemirrorEx.JSONTest do
   end
 
   describe "library selection" do
-    test "defaults to stdlib JSON on Elixir 1.18+ and Jason on Elixir 1.17" do
-      if Code.ensure_loaded?(Elixir.JSON) do
-        assert PmJSON.library() == Elixir.JSON
-      else
-        assert PmJSON.library() == Jason
-      end
+    test "defaults to stdlib JSON" do
+      assert PmJSON.library() == Elixir.JSON
     end
 
     test "respects explicit :json_library application config" do
-      Application.put_env(:prosemirror_ex, :json_library, Jason)
-      assert PmJSON.library() == Jason
+      Application.put_env(:prosemirror_ex, :json_library, MinimalJsonLib)
+      assert PmJSON.library() == MinimalJsonLib
 
-      if Code.ensure_loaded?(Elixir.JSON) do
-        Application.put_env(:prosemirror_ex, :json_library, Elixir.JSON)
-        assert PmJSON.library() == Elixir.JSON
-      end
+      Application.put_env(:prosemirror_ex, :json_library, Elixir.JSON)
+      assert PmJSON.library() == Elixir.JSON
     end
 
     test "raises ArgumentError for unloaded or invalid :json_library config" do
@@ -75,7 +57,7 @@ defmodule ProsemirrorEx.JSONTest do
         PmJSON.library()
       end
 
-      Application.put_env(:prosemirror_ex, :json_library, "Jason")
+      Application.put_env(:prosemirror_ex, :json_library, "NotAModule")
 
       assert_raise ArgumentError, ~r/Invalid :prosemirror_ex :json_library/, fn ->
         PmJSON.library()
@@ -84,7 +66,7 @@ defmodule ProsemirrorEx.JSONTest do
   end
 
   describe "encode/decode API across backends" do
-    for backend <- [:default, Jason, MinimalJsonLib] do
+    for backend <- [:default, Elixir.JSON, MinimalJsonLib] do
       test "round-trips maps, lists, iodata, and handles errors with #{inspect(backend)}" do
         case unquote(backend) do
           :default -> Application.delete_env(:prosemirror_ex, :json_library)
@@ -122,57 +104,50 @@ defmodule ProsemirrorEx.JSONTest do
     end
   end
 
-  if Code.ensure_loaded?(Elixir.JSON) and Code.ensure_loaded?(Jason) do
-    describe "JSON.Encoder and Jason.Encoder parity" do
-      test "produces identical JSON for Model structs and all 8 Step structs" do
-        schema = Basic.schema()
-        em = MarkType.create(schema.marks["em"])
+  describe "JSON.Encoder for Model and Step structs" do
+    test "encodes Model structs and all 8 Step structs to wire JSON" do
+      schema = Basic.schema()
+      em = MarkType.create(schema.marks["em"])
 
-        link =
-          MarkType.create(schema.marks["link"], %{
-            "href" => "https://example.com",
-            "title" => "Example"
-          })
+      link =
+        MarkType.create(schema.marks["link"], %{
+          "href" => "https://example.com",
+          "title" => "Example"
+        })
 
-        text_node = Schema.text(schema, "hello", [em, link])
-        p = Schema.node(schema, "paragraph", nil, [text_node])
-        h = Schema.node(schema, "heading", %{"level" => 2}, [Schema.text(schema, "Title")])
-        doc = Schema.node(schema, "doc", nil, [h, p])
-        slice = Node.slice(doc, 0, 7)
+      text_node = Schema.text(schema, "hello", [em, link])
+      p = Schema.node(schema, "paragraph", nil, [text_node])
+      h = Schema.node(schema, "heading", %{"level" => 2}, [Schema.text(schema, "Title")])
+      doc = Schema.node(schema, "doc", nil, [h, p])
+      slice = Node.slice(doc, 0, 7)
 
-        assert Elixir.JSON.encode!(Fragment.empty()) == "null"
-        assert Jason.encode!(Fragment.empty()) == "null"
-        assert Elixir.JSON.encode!(Slice.empty()) == "null"
-        assert Jason.encode!(Slice.empty()) == "null"
+      assert Elixir.JSON.encode!(Fragment.empty()) == "null"
+      assert Elixir.JSON.encode!(Slice.empty()) == "null"
 
-        structs = [
-          doc,
-          doc.content,
-          Fragment.empty(),
-          em,
-          link,
-          slice,
-          Slice.empty(),
-          ReplaceStep.new(1, 3, slice, true),
-          ReplaceStep.new(1, 3, Slice.empty()),
-          ReplaceAroundStep.new(0, 7, 1, 6, slice, 1, true),
-          AddMarkStep.new(1, 5, em),
-          RemoveMarkStep.new(1, 5, link),
-          AddNodeMarkStep.new(1, em),
-          RemoveNodeMarkStep.new(1, em),
-          AttrStep.new(0, "level", 3),
-          DocAttrStep.new("title", "Doc")
-        ]
+      expected_pairs = [
+        {doc, Node.to_json(doc)},
+        {doc.content, Fragment.to_json(doc.content)},
+        {Fragment.empty(), nil},
+        {em, ProsemirrorEx.Model.Mark.to_json(em)},
+        {link, ProsemirrorEx.Model.Mark.to_json(link)},
+        {slice, Slice.to_json(slice)},
+        {Slice.empty(), nil},
+        {ReplaceStep.new(1, 3, slice, true), Step.to_json(ReplaceStep.new(1, 3, slice, true))},
+        {ReplaceStep.new(1, 3, Slice.empty()),
+         Step.to_json(ReplaceStep.new(1, 3, Slice.empty()))},
+        {ReplaceAroundStep.new(0, 7, 1, 6, slice, 1, true),
+         Step.to_json(ReplaceAroundStep.new(0, 7, 1, 6, slice, 1, true))},
+        {AddMarkStep.new(1, 5, em), Step.to_json(AddMarkStep.new(1, 5, em))},
+        {RemoveMarkStep.new(1, 5, link), Step.to_json(RemoveMarkStep.new(1, 5, link))},
+        {AddNodeMarkStep.new(1, em), Step.to_json(AddNodeMarkStep.new(1, em))},
+        {RemoveNodeMarkStep.new(1, em), Step.to_json(RemoveNodeMarkStep.new(1, em))},
+        {AttrStep.new(0, "level", 3), Step.to_json(AttrStep.new(0, "level", 3))},
+        {DocAttrStep.new("title", "Doc"), Step.to_json(DocAttrStep.new("title", "Doc"))}
+      ]
 
-        for item <- structs do
-          stdlib_json = Elixir.JSON.encode!(item)
-          jason_json = Jason.encode!(item)
-
-          assert stdlib_json == jason_json,
-                 "Expected identical JSON for #{inspect(item.__struct__)}, got:\nJSON:  #{stdlib_json}\nJason: #{jason_json}"
-
-          assert Elixir.JSON.decode!(stdlib_json) == Jason.decode!(jason_json)
-        end
+      for {item, expected_json} <- expected_pairs do
+        encoded = Elixir.JSON.encode!(item)
+        assert Elixir.JSON.decode!(encoded) == expected_json
       end
     end
   end

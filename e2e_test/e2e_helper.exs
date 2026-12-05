@@ -79,13 +79,13 @@ defmodule ProsemirrorEx.E2EHelper do
   end
 
   @doc """
-  Assert that `doc` round-trips cleanly through `Node.to_json/1` -> `Jason` -> `Node.from_json/2`,
+  Assert that `doc` round-trips cleanly through `Node.to_json/1` -> `JSON` -> `Node.from_json/2`,
   preserving structural equality (`Node.eq/2`) and passing `Node.check/1`.
   """
   @spec assert_json_roundtrip!(Schema.t(), Node.t()) :: Node.t()
   def assert_json_roundtrip!(%Schema{} = schema, %Node{} = doc) do
     json = Node.to_json(doc)
-    decoded = json |> Jason.encode!() |> Jason.decode!()
+    decoded = json |> JSON.encode!() |> JSON.decode!()
     assert decoded == json
     roundtripped = Node.from_json(schema, decoded)
     assert Node.eq(doc, roundtripped)

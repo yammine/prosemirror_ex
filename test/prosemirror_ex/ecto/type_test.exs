@@ -551,21 +551,8 @@ if Code.ensure_loaded?(Ecto.Type) do
     alias ProsemirrorEx.Schema.Basic
 
     defmodule DecodeOnlyJsonLib do
-      def decode(binary) do
-        if Code.ensure_loaded?(Elixir.JSON) do
-          Elixir.JSON.decode(binary)
-        else
-          Jason.decode(binary)
-        end
-      end
-
-      def decode!(binary) do
-        if Code.ensure_loaded?(Elixir.JSON) do
-          Elixir.JSON.decode!(binary)
-        else
-          Jason.decode!(binary)
-        end
-      end
+      def decode(binary), do: Elixir.JSON.decode(binary)
+      def decode!(binary), do: Elixir.JSON.decode!(binary)
 
       def encode_to_iodata(_term) do
         raise "unexpected re-encoding during Ecto.Type.cast/2 of binary input"

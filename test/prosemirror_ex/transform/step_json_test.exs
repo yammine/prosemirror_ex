@@ -986,10 +986,10 @@ defmodule ProsemirrorEx.Transform.StepJsonTest do
     end
   end
 
-  # ── R3.2: Jason.Encoder for all 8 Step structs ───────────────────────
+  # ── R3.2: JSON.Encoder for all 8 Step structs ───────────────────────
 
-  describe "Jason.Encoder for all 8 Step structs" do
-    test "Jason.encode! round-trips all 8 built-in Step structs and step lists" do
+  describe "JSON.Encoder for all 8 Step structs" do
+    test "JSON.encode! round-trips all 8 built-in Step structs and step lists" do
       schema = test_schema()
       em_mark = MarkType.create(schema.marks["em"])
       link_mark = MarkType.create(schema.marks["link"], %{"href" => "https://example.com"})
@@ -1034,8 +1034,8 @@ defmodule ProsemirrorEx.Transform.StepJsonTest do
       ]
 
       for {step, step_schema, target_doc} <- cases do
-        encoded = Jason.encode!(step)
-        decoded_map = Jason.decode!(encoded)
+        encoded = JSON.encode!(step)
+        decoded_map = JSON.decode!(encoded)
         assert decoded_map == Step.to_json(step)
 
         recovered = Step.from_json(step_schema, decoded_map)
@@ -1057,7 +1057,7 @@ defmodule ProsemirrorEx.Transform.StepJsonTest do
         |> ProsemirrorEx.Transform.Transform.add_mark(1, 6, em_mark)
 
       steps_list = ProsemirrorEx.Transform.Transform.steps(tr)
-      decoded_list = steps_list |> Jason.encode!() |> Jason.decode!()
+      decoded_list = steps_list |> JSON.encode!() |> JSON.decode!()
       assert length(decoded_list) == 2
       assert Enum.map(decoded_list, &Step.from_json(schema, &1)) == steps_list
     end

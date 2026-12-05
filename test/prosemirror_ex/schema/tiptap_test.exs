@@ -177,7 +177,7 @@ defmodule ProsemirrorEx.Schema.TiptapTest do
   end
 
   describe "full document and JSON wire round-trip" do
-    test "builds complete StarterKit document and round-trips through Jason" do
+    test "builds complete StarterKit document and round-trips through JSON" do
       schema = Tiptap.schema()
 
       doc =
@@ -213,7 +213,7 @@ defmodule ProsemirrorEx.Schema.TiptapTest do
 
       assert Node.check(doc) == :ok
       json = Node.to_json(doc)
-      restored = json |> Jason.encode!() |> Jason.decode!() |> then(&Node.from_json(schema, &1))
+      restored = json |> JSON.encode!() |> JSON.decode!() |> then(&Node.from_json(schema, &1))
       assert Node.eq(doc, restored)
     end
   end

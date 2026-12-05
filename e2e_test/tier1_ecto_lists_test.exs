@@ -322,7 +322,7 @@ defmodule ProsemirrorEx.E2E.Tier1EctoListsTest do
     end
 
     @tag :requires_ecto
-    test "Ecto.Type JSON wire round-trip with Jason preserves UTF-16 emoji, attrs, and lists" do
+    test "Ecto.Type JSON wire round-trip with JSON preserves UTF-16 emoji, attrs, and lists" do
       schema = E2EHelper.list_schema()
       params = ecto_init(schema)
 
@@ -340,7 +340,7 @@ defmodule ProsemirrorEx.E2E.Tier1EctoListsTest do
         ])
 
       assert {:ok, dumped} = ecto_dump(doc, params)
-      wire_decoded = dumped |> Jason.encode!() |> Jason.decode!()
+      wire_decoded = dumped |> JSON.encode!() |> JSON.decode!()
       assert {:ok, %Node{} = loaded} = ecto_load(wire_decoded, params)
 
       E2EHelper.assert_valid_doc!(loaded)

@@ -614,7 +614,7 @@ defmodule ProsemirrorEx.Schema.ListTransformsTest do
 
       for step <- Transform.steps(tr4) do
         json = Step.to_json(step)
-        rt = json |> Jason.encode!() |> Jason.decode!() |> then(&Step.from_json(schema, &1))
+        rt = json |> JSON.encode!() |> JSON.decode!() |> then(&Step.from_json(schema, &1))
         assert Step.to_json(rt) == json
       end
 

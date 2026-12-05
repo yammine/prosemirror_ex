@@ -701,8 +701,8 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
       step_rt =
         step
         |> Step.to_json()
-        |> Jason.encode!()
-        |> Jason.decode!()
+        |> JSON.encode!()
+        |> JSON.decode!()
         |> then(&Step.from_json(schema, &1))
 
       res = Step.apply(step_rt, doc)
@@ -929,20 +929,20 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
     end
 
     @tag :m1_fix
-    test "R2.10 & R3.2 (F3): Jason.Encoder handles empty Fragment/Slice, omitted ReplaceStep slice, and AttrStep nil/UTF-8 maps" do
+    test "R2.10 & R3.2 (F3): JSON.Encoder handles empty Fragment/Slice, omitted ReplaceStep slice, and AttrStep nil/UTF-8 maps" do
       schema = E2EHelper.basic_schema()
 
-      assert Jason.encode!(Fragment.empty()) == "null"
-      assert Jason.encode!(Slice.empty()) == "null"
+      assert JSON.encode!(Fragment.empty()) == "null"
+      assert JSON.encode!(Slice.empty()) == "null"
 
       del_step = ReplaceStep.new(1, 2, Slice.empty())
-      del_decoded = del_step |> Jason.encode!() |> Jason.decode!()
+      del_decoded = del_step |> JSON.encode!() |> JSON.decode!()
       assert del_decoded == %{"stepType" => "replace", "from" => 1, "to" => 2}
       refute Map.has_key?(del_decoded, "slice")
       refute Map.has_key?(del_decoded, "structure")
 
       attr_step = AttrStep.new(0, "meta", %{"k" => nil, "u" => "😀"})
-      attr_decoded = attr_step |> Jason.encode!() |> Jason.decode!()
+      attr_decoded = attr_step |> JSON.encode!() |> JSON.decode!()
       assert attr_decoded == Step.to_json(attr_step)
       assert Step.from_json(schema, attr_decoded) == attr_step
     end

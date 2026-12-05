@@ -731,7 +731,7 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
   end
 
   @tag :m1_fix
-  test "Pair 3 (F2 x F3): Transform mixed steps -> Jason.encode! -> Step.decode/2 -> Node.decode/2 & validate/1" do
+  test "Pair 3 (F2 x F3): Transform mixed steps -> JSON.encode! -> Step.decode/2 -> Node.decode/2 & validate/1" do
     schema = E2EHelper.basic_schema()
     em = Schema.mark(schema, "em")
 
@@ -771,8 +771,8 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
 
     replayed =
       Enum.reduce(steps, decoded_base, fn step, cur_doc ->
-        encoded = Jason.encode!(step)
-        decoded_json = Jason.decode!(encoded)
+        encoded = JSON.encode!(step)
+        decoded_json = JSON.decode!(encoded)
 
         assert {:ok, decoded_step} =
                  E2EHelper.call_or_fail!(Step, :decode, [schema, decoded_json])

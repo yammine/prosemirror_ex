@@ -328,8 +328,8 @@ defmodule ProsemirrorEx.E2E.Tier1CoreTransformTest do
 
     roundtripped =
       json
-      |> Jason.encode!()
-      |> Jason.decode!()
+      |> JSON.encode!()
+      |> JSON.decode!()
       |> then(&Step.from_json(schema, &1))
 
     assert roundtripped == step

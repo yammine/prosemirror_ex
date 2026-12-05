@@ -208,72 +208,34 @@ defimpl String.Chars, for: ProsemirrorEx.Model.NodeRange do
   end
 end
 
-if Code.ensure_loaded?(Jason.Encoder) do
-  defimpl Jason.Encoder, for: ProsemirrorEx.Model.Node do
-    def encode(node, opts) do
-      node
-      |> ProsemirrorEx.Model.Node.to_json()
-      |> Jason.Encode.map(opts)
-    end
-  end
-
-  defimpl Jason.Encoder, for: ProsemirrorEx.Model.Fragment do
-    def encode(fragment, opts) do
-      case ProsemirrorEx.Model.Fragment.to_json(fragment) do
-        nil -> Jason.Encode.atom(nil, opts)
-        json -> Jason.Encode.list(json, opts)
-      end
-    end
-  end
-
-  defimpl Jason.Encoder, for: ProsemirrorEx.Model.Mark do
-    def encode(mark, opts) do
-      mark
-      |> ProsemirrorEx.Model.Mark.to_json()
-      |> Jason.Encode.map(opts)
-    end
-  end
-
-  defimpl Jason.Encoder, for: ProsemirrorEx.Model.Slice do
-    def encode(slice, opts) do
-      case ProsemirrorEx.Model.Slice.to_json(slice) do
-        nil -> Jason.Encode.atom(nil, opts)
-        json -> Jason.Encode.map(json, opts)
-      end
-    end
+defimpl JSON.Encoder, for: ProsemirrorEx.Model.Node do
+  def encode(node, encoder) do
+    node
+    |> ProsemirrorEx.Model.Node.to_json()
+    |> encoder.(encoder)
   end
 end
 
-if Code.ensure_loaded?(JSON.Encoder) do
-  defimpl JSON.Encoder, for: ProsemirrorEx.Model.Node do
-    def encode(node, encoder) do
-      node
-      |> ProsemirrorEx.Model.Node.to_json()
-      |> encoder.(encoder)
-    end
+defimpl JSON.Encoder, for: ProsemirrorEx.Model.Fragment do
+  def encode(fragment, encoder) do
+    fragment
+    |> ProsemirrorEx.Model.Fragment.to_json()
+    |> encoder.(encoder)
   end
+end
 
-  defimpl JSON.Encoder, for: ProsemirrorEx.Model.Fragment do
-    def encode(fragment, encoder) do
-      fragment
-      |> ProsemirrorEx.Model.Fragment.to_json()
-      |> encoder.(encoder)
-    end
+defimpl JSON.Encoder, for: ProsemirrorEx.Model.Mark do
+  def encode(mark, encoder) do
+    mark
+    |> ProsemirrorEx.Model.Mark.to_json()
+    |> encoder.(encoder)
   end
+end
 
-  defimpl JSON.Encoder, for: ProsemirrorEx.Model.Mark do
-    def encode(mark, encoder) do
-      mark
-      |> ProsemirrorEx.Model.Mark.to_json()
-      |> encoder.(encoder)
-    end
-  end
-
-  defimpl JSON.Encoder, for: ProsemirrorEx.Model.Slice do
-    def encode(slice, encoder) do
-      slice
-      |> ProsemirrorEx.Model.Slice.to_json()
-      |> encoder.(encoder)
-    end
+defimpl JSON.Encoder, for: ProsemirrorEx.Model.Slice do
+  def encode(slice, encoder) do
+    slice
+    |> ProsemirrorEx.Model.Slice.to_json()
+    |> encoder.(encoder)
   end
 end

@@ -817,7 +817,7 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
 
     # Client A appends " 👋" at end of paragraph (<0><h1>Collab</h1><8><p><9>Hello world</20></p><21>)
     step_a = ReplaceStep.new(20, 20, Slice.new(Fragment.from(Schema.text(schema, " 👋")), 0, 0))
-    step_a_wire = step_a |> Jason.encode!() |> Jason.decode!()
+    step_a_wire = step_a |> JSON.encode!() |> JSON.decode!()
 
     assert {:ok, 1} =
              E2EHelper.call_or_fail!(Server, :receive_steps, [
@@ -838,7 +838,7 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
     step_b =
       ReplaceStep.new(9, 9, Slice.new(Fragment.from(Schema.text(schema, "Urgent: ")), 0, 0))
 
-    step_b_wire = step_b |> Jason.encode!() |> Jason.decode!()
+    step_b_wire = step_b |> JSON.encode!() |> JSON.decode!()
 
     assert {:error,
             {:version_mismatch, %{version: 1, steps: [^step_a_wire], client_ids: ["client_a"]}}} =
@@ -861,7 +861,7 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
         {:ok, steps, %Mapping{}} -> steps
       end
 
-    rebased_b_wire = Enum.map(rebased_b_steps, &(&1 |> Jason.encode!() |> Jason.decode!()))
+    rebased_b_wire = Enum.map(rebased_b_steps, &(&1 |> JSON.encode!() |> JSON.decode!()))
 
     assert {:ok, 2} =
              E2EHelper.call_or_fail!(Server, :receive_steps, [
@@ -906,7 +906,7 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
     E2EHelper.assert_valid_doc!(doc_a_converged)
     E2EHelper.assert_valid_doc!(doc_c)
     assert Node.eq(doc_a_converged, doc_c)
-    assert Jason.encode!(Node.to_json(doc_a_converged)) == Jason.encode!(srv_doc_json)
+    assert JSON.encode!(Node.to_json(doc_a_converged)) == JSON.encode!(srv_doc_json)
     assert Node.text_content(doc_c) == "CollabUrgent: Hello world 👋"
   end
 
@@ -1143,7 +1143,7 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
 
     applied = apply(Ecto.Changeset, :apply_changes, [cs])
     assert {:ok, dumped} = ecto_dump(applied.content, params)
-    wire = dumped |> Jason.encode!() |> Jason.decode!()
+    wire = dumped |> JSON.encode!() |> JSON.decode!()
     assert {:ok, %Node{} = reloaded} = ecto_load(wire, params)
     assert {:ok, %Node{} = recast} = ecto_cast(wire, params)
 

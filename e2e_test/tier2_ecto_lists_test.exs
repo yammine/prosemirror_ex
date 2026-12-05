@@ -194,7 +194,7 @@ defmodule ProsemirrorEx.E2E.Tier2EctoListsTest do
     test "optional :ecto dependency policy and runtime availability guard" do
       deps = Mix.Project.config()[:deps]
 
-      # Zero required runtime dependencies on Elixir 1.18+; :jason and :ecto are optional: true
+      # Zero required runtime dependencies; :ecto is optional: true
       runtime_deps =
         Enum.filter(deps, fn dep ->
           opts =
@@ -651,7 +651,7 @@ defmodule ProsemirrorEx.E2E.Tier2EctoListsTest do
 
       for step <- Transform.steps(tr4) do
         json = Step.to_json(step)
-        rt = json |> Jason.encode!() |> Jason.decode!() |> then(&Step.from_json(schema, &1))
+        rt = json |> JSON.encode!() |> JSON.decode!() |> then(&Step.from_json(schema, &1))
         assert Step.to_json(rt) == json
       end
 

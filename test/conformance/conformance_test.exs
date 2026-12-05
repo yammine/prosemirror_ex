@@ -107,7 +107,7 @@ defmodule ProsemirrorEx.ConformanceTest do
         |> Map.put(:id, id)
         |> Map.put(:op, op)
         |> Map.put(:schema, schema)
-        |> Jason.encode!()
+        |> JSON.encode!()
 
       true = Port.command(state.port, payload <> "\n")
 
@@ -125,7 +125,7 @@ defmodule ProsemirrorEx.ConformanceTest do
         |> Enum.reverse()
         |> IO.iodata_to_binary()
 
-      case Jason.decode(line) do
+      case JSON.decode(line) do
         {:ok, resp} ->
           id = resp["id"]
           {from, pending} = Map.pop(state.pending, id)
@@ -142,7 +142,7 @@ defmodule ProsemirrorEx.ConformanceTest do
 
         {:error, decode_err} ->
           for {_id, from} <- state.pending do
-            GenServer.reply(from, {:error, Exception.message(decode_err)})
+            GenServer.reply(from, {:error, inspect(decode_err)})
           end
 
           {:noreply, %{state | line_buf: [], pending: %{}}}
@@ -184,8 +184,8 @@ defmodule ProsemirrorEx.ConformanceTest do
 
     js_res = oracle!(oracle, "run_transform", %{doc: doc_json, ops: js_ops}, schema_name)
 
-    ex_doc_json = ex_tr.doc |> Jason.encode!() |> Jason.decode!()
-    ex_steps_json = ex_tr |> Transform.steps() |> Jason.encode!() |> Jason.decode!()
+    ex_doc_json = ex_tr.doc |> JSON.encode!() |> JSON.decode!()
+    ex_steps_json = ex_tr |> Transform.steps() |> JSON.encode!() |> JSON.decode!()
     ex_maps = ex_tr.mapping |> Mapping.maps() |> Enum.map(& &1.ranges)
     js_maps = Enum.map(js_res["maps"], & &1["ranges"])
 
@@ -278,12 +278,12 @@ defmodule ProsemirrorEx.ConformanceTest do
       assert length(fixtures) >= 8
 
       for path <- fixtures do
-        fixture_json = path |> File.read!() |> Jason.decode!()
+        fixture_json = path |> File.read!() |> JSON.decode!()
 
         # Elixir -> JS -> Elixir
         ex_doc = Node.from_json(schema, fixture_json)
         assert :ok == Node.check(ex_doc)
-        ex_encoded = ex_doc |> Jason.encode!() |> Jason.decode!()
+        ex_encoded = ex_doc |> JSON.encode!() |> JSON.decode!()
         js_roundtrip = oracle!(oracle, "roundtrip_doc", %{doc: ex_encoded})
         assert ex_encoded == js_roundtrip
 
@@ -319,7 +319,7 @@ defmodule ProsemirrorEx.ConformanceTest do
         ])
 
       assert :ok == Node.check(nested_doc)
-      ex_json = nested_doc |> Jason.encode!() |> Jason.decode!()
+      ex_json = nested_doc |> JSON.encode!() |> JSON.decode!()
       js_json = oracle!(oracle, "roundtrip_doc", %{doc: ex_json})
       assert ex_json == js_json
 
@@ -364,7 +364,7 @@ defmodule ProsemirrorEx.ConformanceTest do
           ])
         ])
 
-      ex_json = full_doc |> Jason.encode!() |> Jason.decode!()
+      ex_json = full_doc |> JSON.encode!() |> JSON.decode!()
       js_json = oracle!(oracle, "roundtrip_doc", %{doc: ex_json})
       assert ex_json == js_json
       assert Node.eq(full_doc, Node.from_json(schema, js_json))
@@ -374,8 +374,8 @@ defmodule ProsemirrorEx.ConformanceTest do
       oracle: oracle,
       schema: schema
     } do
-      assert Jason.encode!(Fragment.empty()) == "null"
-      assert Jason.encode!(Slice.empty()) == "null"
+      assert JSON.encode!(Fragment.empty()) == "null"
+      assert JSON.encode!(Slice.empty()) == "null"
 
       assert oracle!(oracle, "roundtrip_slice", %{slice: nil}) == nil
       assert {:ok, decoded_empty_slice} = Slice.decode(schema, nil)
@@ -411,7 +411,7 @@ defmodule ProsemirrorEx.ConformanceTest do
 
       for {from, to, include_parents} <- ranges do
         ex_slice = Node.slice(emoji_doc, from, to, include_parents)
-        ex_slice_json = ex_slice |> Jason.encode!() |> Jason.decode!()
+        ex_slice_json = ex_slice |> JSON.encode!() |> JSON.decode!()
 
         js_res =
           oracle!(oracle, "slice_doc", %{
@@ -473,7 +473,7 @@ defmodule ProsemirrorEx.ConformanceTest do
       doc_json = Node.to_json(doc)
 
       for step <- steps do
-        step_json = step |> Jason.encode!() |> Jason.decode!()
+        step_json = step |> JSON.encode!() |> JSON.decode!()
         js_apply = oracle!(oracle, "apply_steps", %{doc: doc_json, steps: [step_json]})
         ex_apply = Step.apply(step, doc)
         assert ex_apply.failed == nil
@@ -507,7 +507,7 @@ defmodule ProsemirrorEx.ConformanceTest do
         )
 
       wrap_step = ReplaceAroundStep.new(0, 8, 0, 8, bq_slice, 1, true)
-      wrap_json = wrap_step |> Jason.encode!() |> Jason.decode!()
+      wrap_json = wrap_step |> JSON.encode!() |> JSON.decode!()
       doc_json = Node.to_json(doc)
 
       js_wrap = oracle!(oracle, "apply_steps", %{doc: doc_json, steps: [wrap_json]})
@@ -543,7 +543,7 @@ defmodule ProsemirrorEx.ConformanceTest do
           true
         )
 
-      wrap_h2_json = wrap_h2 |> Jason.encode!() |> Jason.decode!()
+      wrap_h2_json = wrap_h2 |> JSON.encode!() |> JSON.decode!()
       js_h2 = oracle!(oracle, "apply_steps", %{doc: doc_json, steps: [wrap_h2_json]})
       ex_h2 = Step.apply(wrap_h2, doc)
       assert ex_h2.failed == nil
@@ -581,7 +581,7 @@ defmodule ProsemirrorEx.ConformanceTest do
         AttrStep.new(9, "order", 5)
       ]
 
-      step_jsons = Enum.map(steps, &(Jason.encode!(&1) |> Jason.decode!()))
+      step_jsons = Enum.map(steps, &(JSON.encode!(&1) |> JSON.decode!()))
       js_res = oracle!(oracle, "apply_steps", %{doc: doc_json, steps: step_jsons})
 
       ex_tr =
@@ -627,7 +627,7 @@ defmodule ProsemirrorEx.ConformanceTest do
         RemoveNodeMarkStep.new(4, em_mark)
       ]
 
-      step_jsons = Enum.map(steps, &(Jason.encode!(&1) |> Jason.decode!()))
+      step_jsons = Enum.map(steps, &(JSON.encode!(&1) |> JSON.decode!()))
       js_res = oracle!(oracle, "apply_steps", %{doc: doc_json, steps: step_jsons}, "extended")
 
       ex_tr =

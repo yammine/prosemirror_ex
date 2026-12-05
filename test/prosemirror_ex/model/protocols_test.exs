@@ -200,76 +200,76 @@ defmodule ProsemirrorEx.Model.ProtocolsTest do
     end
   end
 
-  describe "Jason.Encoder protocol" do
-    test "Node Jason.encode! produces valid JSON" do
+  describe "JSON.Encoder protocol" do
+    test "Node JSON.encode! produces valid JSON" do
       {doc_node, _} = doc([p(["hello"])])
-      json_str = Jason.encode!(doc_node)
-      decoded = Jason.decode!(json_str)
+      json_str = JSON.encode!(doc_node)
+      decoded = JSON.decode!(json_str)
       assert decoded["type"] == "doc"
       assert is_list(decoded["content"])
     end
 
     test "Node JSON round-trip preserves structure" do
       {doc_node, _} = doc([p(["hello", em(["world"])])])
-      json_str = Jason.encode!(doc_node)
-      decoded = Jason.decode!(json_str)
+      json_str = JSON.encode!(doc_node)
+      decoded = JSON.decode!(json_str)
       round_tripped = Node.from_json(test_schema(), decoded)
       assert Node.eq(doc_node, round_tripped)
     end
 
-    test "Fragment Jason.encode! produces valid JSON" do
+    test "Fragment JSON.encode! produces valid JSON" do
       {doc_node, _} = doc([p(["hello"]), p(["world"])])
-      json_str = Jason.encode!(doc_node.content)
-      decoded = Jason.decode!(json_str)
+      json_str = JSON.encode!(doc_node.content)
+      decoded = JSON.decode!(json_str)
       assert is_list(decoded)
       assert length(decoded) == 2
     end
 
-    test "empty Fragment Jason.encode! produces null" do
-      json_str = Jason.encode!(Fragment.empty())
+    test "empty Fragment JSON.encode! produces null" do
+      json_str = JSON.encode!(Fragment.empty())
       assert json_str == "null"
 
       assert Fragment.eq(
-               Fragment.from_json(test_schema(), Jason.decode!(json_str)),
+               Fragment.from_json(test_schema(), JSON.decode!(json_str)),
                Fragment.empty()
              )
     end
 
-    test "Mark Jason.encode! produces valid JSON" do
+    test "Mark JSON.encode! produces valid JSON" do
       schema = test_schema()
       em_mark = MarkType.create(schema.marks["em"])
-      json_str = Jason.encode!(em_mark)
-      decoded = Jason.decode!(json_str)
+      json_str = JSON.encode!(em_mark)
+      decoded = JSON.decode!(json_str)
       assert decoded == %{"type" => "em"}
     end
 
-    test "Mark with attrs Jason.encode!" do
+    test "Mark with attrs JSON.encode!" do
       schema = test_schema()
 
       link_mark =
         MarkType.create(schema.marks["link"], %{"href" => "https://example.com", "title" => nil})
 
-      json_str = Jason.encode!(link_mark)
-      decoded = Jason.decode!(json_str)
+      json_str = JSON.encode!(link_mark)
+      decoded = JSON.decode!(json_str)
       assert decoded["type"] == "link"
       assert decoded["attrs"]["href"] == "https://example.com"
     end
 
-    test "Slice Jason.encode! produces valid JSON" do
+    test "Slice JSON.encode! produces valid JSON" do
       {doc_node, _} = doc([p(["hello"]), p(["world"])])
       slice = Node.slice(doc_node, 0, 7)
-      json_str = Jason.encode!(slice)
-      decoded = Jason.decode!(json_str)
+      json_str = JSON.encode!(slice)
+      decoded = JSON.decode!(json_str)
       assert is_map(decoded)
     end
 
-    test "empty Slice Jason.encode! produces null" do
-      json_str = Jason.encode!(Slice.empty())
+    test "empty Slice JSON.encode! produces null" do
+      json_str = JSON.encode!(Slice.empty())
       assert json_str == "null"
-      assert Slice.eq(Slice.from_json(test_schema(), Jason.decode!(json_str)), Slice.empty())
+      assert Slice.eq(Slice.from_json(test_schema(), JSON.decode!(json_str)), Slice.empty())
     end
 
-    test "complex document JSON round-trip via Jason.encode!" do
+    test "complex document JSON round-trip via JSON.encode!" do
       {doc_node, _} =
         doc([
           p(["Hello "]),
@@ -277,58 +277,10 @@ defmodule ProsemirrorEx.Model.ProtocolsTest do
           p([em(["italic"]), strong(["bold"])])
         ])
 
-      json_str = Jason.encode!(doc_node)
-      decoded = Jason.decode!(json_str)
+      json_str = JSON.encode!(doc_node)
+      decoded = JSON.decode!(json_str)
       round_tripped = Node.from_json(test_schema(), decoded)
       assert Node.eq(doc_node, round_tripped)
-    end
-  end
-
-  if Code.ensure_loaded?(Elixir.JSON) do
-    describe "JSON.Encoder protocol" do
-      test "Node, Fragment, Mark, and Slice JSON.encode! match Jason.encode!" do
-        schema = test_schema()
-        em_mark = MarkType.create(schema.marks["em"])
-
-        link_mark =
-          MarkType.create(schema.marks["link"], %{
-            "href" => "https://example.com",
-            "title" => nil
-          })
-
-        {doc_node, _} =
-          doc([
-            p(["Hello "]),
-            blockquote([p(["quoted"])]),
-            p([em(["italic"]), strong(["bold"])])
-          ])
-
-        slice = Node.slice(doc_node, 0, 7)
-
-        assert Elixir.JSON.encode!(Fragment.empty()) == "null"
-        assert Elixir.JSON.encode!(Slice.empty()) == "null"
-
-        for item <- [
-              doc_node,
-              doc_node.content,
-              Fragment.empty(),
-              em_mark,
-              link_mark,
-              slice,
-              Slice.empty()
-            ] do
-          json_str = Elixir.JSON.encode!(item)
-          assert json_str == Jason.encode!(item)
-        end
-
-        round_tripped =
-          doc_node
-          |> Elixir.JSON.encode!()
-          |> Elixir.JSON.decode!()
-          |> then(&Node.from_json(schema, &1))
-
-        assert Node.eq(doc_node, round_tripped)
-      end
     end
   end
 end

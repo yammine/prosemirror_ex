@@ -52,17 +52,17 @@ defmodule ProsemirrorEx.E2E.Tier1WireDecodeTest do
     })
   end
 
-  test "round-trips all 8 repository JSON fixtures via Node.from_json, Node.to_json, and Jason.encode!" do
+  test "round-trips all 8 repository JSON fixtures via Node.from_json, Node.to_json, and JSON.encode!" do
     schema = E2EHelper.list_schema()
     fixture_paths = Path.wildcard(Path.join([__DIR__, "..", "test", "fixtures", "*.json"]))
     assert length(fixture_paths) == 8
 
     for path <- fixture_paths do
-      json = path |> File.read!() |> Jason.decode!()
+      json = path |> File.read!() |> JSON.decode!()
       node = E2EHelper.doc_from_json!(schema, json)
       E2EHelper.assert_valid_doc!(node)
       assert Node.to_json(node) == json
-      assert Jason.decode!(Jason.encode!(node)) == json
+      assert JSON.decode!(JSON.encode!(node)) == json
       E2EHelper.assert_json_roundtrip!(schema, node)
     end
   end
@@ -95,7 +95,7 @@ defmodule ProsemirrorEx.E2E.Tier1WireDecodeTest do
     assert Node.child(roundtripped, 2).attrs == %{"order" => 4}
   end
 
-  test "round-trips Fragment and Mark structs via to_json/from_json and Jason.encode!" do
+  test "round-trips Fragment and Mark structs via to_json/from_json and JSON.encode!" do
     schema = E2EHelper.basic_schema()
     em = Schema.mark(schema, "em")
     link = Schema.mark(schema, "link", %{"href" => "https://elixir-lang.org", "title" => nil})
@@ -110,11 +110,11 @@ defmodule ProsemirrorEx.E2E.Tier1WireDecodeTest do
     em_rt =
       em
       |> Mark.to_json()
-      |> Jason.encode!()
-      |> Jason.decode!()
+      |> JSON.encode!()
+      |> JSON.decode!()
       |> then(&Mark.from_json(schema, &1))
 
-    link_rt = link |> Jason.encode!() |> Jason.decode!() |> then(&Mark.from_json(schema, &1))
+    link_rt = link |> JSON.encode!() |> JSON.decode!() |> then(&Mark.from_json(schema, &1))
     assert Mark.eq(em, em_rt)
     assert Mark.eq(link, link_rt)
 
@@ -130,8 +130,8 @@ defmodule ProsemirrorEx.E2E.Tier1WireDecodeTest do
 
     frag_rt =
       frag
-      |> Jason.encode!()
-      |> Jason.decode!()
+      |> JSON.encode!()
+      |> JSON.decode!()
       |> then(&Fragment.from_json(schema, &1))
 
     assert Fragment.eq(frag, frag_rt)
@@ -157,8 +157,8 @@ defmodule ProsemirrorEx.E2E.Tier1WireDecodeTest do
     for s <- [closed, open, asymmetric] do
       json = Slice.to_json(s)
       assert is_map(json)
-      encoded = Jason.encode!(s)
-      decoded = Jason.decode!(encoded)
+      encoded = JSON.encode!(s)
+      decoded = JSON.decode!(encoded)
       assert decoded == json
       rt = Slice.from_json(schema, decoded)
       assert Slice.eq(s, rt)
@@ -212,7 +212,7 @@ defmodule ProsemirrorEx.E2E.Tier1WireDecodeTest do
       json = Step.to_json(step)
       assert json["stepType"] == expected_type
 
-      decoded = json |> Jason.encode!() |> Jason.decode!() |> then(&Step.from_json(schema, &1))
+      decoded = json |> JSON.encode!() |> JSON.decode!() |> then(&Step.from_json(schema, &1))
       assert decoded == step
 
       res_orig = Step.apply(step, doc)
@@ -260,7 +260,7 @@ defmodule ProsemirrorEx.E2E.Tier1WireDecodeTest do
       json = Step.to_json(step)
       assert json["stepType"] == expected_type
 
-      decoded = json |> Jason.encode!() |> Jason.decode!() |> then(&Step.from_json(schema, &1))
+      decoded = json |> JSON.encode!() |> JSON.decode!() |> then(&Step.from_json(schema, &1))
       assert decoded == step
 
       res_orig = Step.apply(step, base_doc)
@@ -276,25 +276,25 @@ defmodule ProsemirrorEx.E2E.Tier1WireDecodeTest do
   end
 
   @tag :m1_fix
-  test "R2.10: Jason.encode! encodes empty Fragment and empty Slice as JSON null" do
+  test "R2.10: JSON.encode! encodes empty Fragment and empty Slice as JSON null" do
     schema = E2EHelper.basic_schema()
 
-    assert Jason.encode!(Fragment.empty()) == "null"
-    assert Jason.encode!(Slice.empty()) == "null"
+    assert JSON.encode!(Fragment.empty()) == "null"
+    assert JSON.encode!(Slice.empty()) == "null"
 
     assert Fragment.eq(
-             "null" |> Jason.decode!() |> then(&Fragment.from_json(schema, &1)),
+             "null" |> JSON.decode!() |> then(&Fragment.from_json(schema, &1)),
              Fragment.empty()
            )
 
     assert Slice.eq(
-             "null" |> Jason.decode!() |> then(&Slice.from_json(schema, &1)),
+             "null" |> JSON.decode!() |> then(&Slice.from_json(schema, &1)),
              Slice.empty()
            )
   end
 
   @tag :m1_fix
-  test "R3.2: Jason.encode! directly encodes all 8 Step structs and mixed step lists to wire JSON" do
+  test "R3.2: JSON.encode! directly encodes all 8 Step structs and mixed step lists to wire JSON" do
     schema = doc_attr_schema()
     em = Schema.mark(schema, "em")
     img = Schema.node(schema, "image", %{"src" => "a.png"})
@@ -325,8 +325,8 @@ defmodule ProsemirrorEx.E2E.Tier1WireDecodeTest do
     ]
 
     for step <- steps do
-      encoded = Jason.encode!(step)
-      decoded_json = Jason.decode!(encoded)
+      encoded = JSON.encode!(step)
+      decoded_json = JSON.decode!(encoded)
       assert decoded_json == Step.to_json(step)
 
       rt_step = Step.from_json(schema, decoded_json)
@@ -335,7 +335,7 @@ defmodule ProsemirrorEx.E2E.Tier1WireDecodeTest do
       assert res.doc != nil and res.failed == nil
     end
 
-    envelope = Jason.encode!(%{"steps" => steps}) |> Jason.decode!()
+    envelope = JSON.encode!(%{"steps" => steps}) |> JSON.decode!()
     assert length(envelope["steps"]) == 8
     assert Enum.map(envelope["steps"], & &1["stepType"]) == ~w(
       replace replaceAround addMark removeMark addNodeMark removeNodeMark attr docAttr
@@ -350,7 +350,7 @@ defmodule ProsemirrorEx.E2E.Tier1WireDecodeTest do
       json =
         Path.join([__DIR__, "..", "test", "fixtures", fixture])
         |> File.read!()
-        |> Jason.decode!()
+        |> JSON.decode!()
 
       assert {:ok, %Node{} = node} = E2EHelper.call_or_fail!(Node, :decode, [schema, json])
       assert Node.eq(node, Node.from_json(schema, json))
