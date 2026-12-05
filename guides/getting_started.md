@@ -2,7 +2,7 @@
 
 `ProsemirrorEx` is a pure-Elixir port of the [ProseMirror](https://prosemirror.net/) document model and transform engine, extended with server-side content pipelines (HTML/HEEx, CommonMark Markdown, plain text & structured extraction), tables, search, changesets, AI streaming cursors, schema migrations, optional Ecto/Phoenix integrations, and a production collaborative editing `Authority`.
 
-The library has **zero required runtime dependencies on Elixir 1.18+** (using stdlib `JSON`). Integrations for `:jason` (fallback on Elixir 1.17 or configurable via `:json_library`), `:ecto`, `:phoenix_pubsub`, and `:telemetry` are all optional and compile cleanly without warnings when omitted.
+Requires **Elixir 1.18+ / OTP 27+** and has **zero required runtime dependencies** (using Elixir's built-in `JSON` module and `JSON.Encoder` protocol). Integrations for `:ecto`, `:phoenix_pubsub`, and `:telemetry` are optional and compile cleanly without warnings when omitted.
 
 ## Installation
 

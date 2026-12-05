@@ -2,7 +2,7 @@
 
 Pure-Elixir port of the ProseMirror rich-text editor framework (`v0.5.0`), providing the document model, transform engine, schema presets, server-side content pipelines (HTML/HEEx, CommonMark Markdown, plain text & extraction), tables, search, changesets/AI streaming, schema migrations, optional Ecto/Phoenix/Telemetry integrations, and a production collaborative editing `Authority`. Maintains wire-format JSON compatibility with the JS ProseMirror & Tiptap ecosystem.
 
-**Zero required runtime dependencies on Elixir 1.18+** (uses Elixir's built-in `JSON` via `ProsemirrorEx.JSON`); `:jason` (optional fallback for Elixir 1.17), `:ecto`, `:phoenix_pubsub`, and `:telemetry` are all optional.
+Requires **Elixir 1.18+ / OTP 27+** with **zero required runtime dependencies** (uses Elixir's built-in `JSON` via `ProsemirrorEx.JSON` and `JSON.Encoder`); `:ecto`, `:phoenix_pubsub`, and `:telemetry` are all optional.
 
 ## Architecture
 
@@ -77,7 +77,7 @@ Server-side OT central authority (counterpart to `prosemirror-collab` / Tiptap c
 
 | Subsystem | Modules | Purpose |
 |-----------|---------|---------|
-| **JSON** | `JSON` | Zero-dependency JSON adapter auto-selecting Elixir 1.18+ stdlib `JSON` with optional `Jason` fallback on Elixir 1.17 (configurable via `:json_library`) |
+| **JSON** | `JSON` | Zero-dependency JSON adapter built on Elixir 1.18+ stdlib `JSON` (optionally overridable via `:json_library`) |
 | **HTML & HEEx** | `HTML`, `HTML.Serializer`, `HTML.Parser`, `HTML.Sanitizer` | Zero-dependency XSS-safe `to_html/2`, `to_iodata/2`, `to_heex/2` (`{:safe, iodata}`) and HTML5-tolerant `parse/3` with tag/attr/URL sanitization |
 | **Markdown** | `Markdown`, `Markdown.Parser`, `BlockParser`, `InlineParser`, `Serializer`, `SchemaMap` | Zero-dependency CommonMark parser and serializer auto-mapping Basic, List, Tiptap, and custom schemas |
 | **Text & Extract** | `Text`, `Extract` | Plain text (`to_text/2`, `text_between/3-5`), stats (`word_count`, `char_count`, `reading_time`, `stats`), and structured extraction (`headings`, `toc` flat/nested, `links`, `mentions`, `marks`, `nodes_by_type`) |
@@ -119,7 +119,7 @@ lib/
     │   ├── parser.ex                   # Zero-dep HTML5-tolerant parser
     │   ├── sanitizer.ex                # Tag/attr/URL XSS sanitizer
     │   └── serializer.ex               # HTML & {:safe, iodata} HEEx serializer
-    ├── json.ex                         # Zero-dep JSON adapter (stdlib JSON / optional Jason)
+    ├── json.ex                         # Zero-dep JSON adapter (Elixir 1.18+ stdlib JSON)
     ├── markdown.ex                     # Public CommonMark facade
     ├── markdown/
     │   ├── block_parser.ex             # CommonMark block parser
@@ -139,7 +139,7 @@ lib/
     │   ├── node.ex
     │   ├── node_range.ex
     │   ├── node_type.ex
-    │   ├── protocols.ex                # Inspect.Algebra, String.Chars, JSON.Encoder, optional Jason.Encoder
+    │   ├── protocols.ex                # Inspect.Algebra, String.Chars, JSON.Encoder
     │   ├── range_error.ex
     │   ├── replace.ex
     │   ├── replace_error.ex
@@ -177,7 +177,7 @@ lib/
         ├── mapping.ex
         ├── mark.ex
         ├── mark_step.ex
-        ├── protocols.ex                # JSON.Encoder & optional Jason.Encoder for all 8 Step structs
+        ├── protocols.ex                # JSON.Encoder for all 8 Step structs
         ├── replace.ex
         ├── replace_step.ex
         ├── step.ex
@@ -218,7 +218,7 @@ docs/superpowers/                       # Design specs & implementation plans
 - **Content Expressions**: Node specs use expressions like `"paragraph+"`, `"inline*"`, `"heading block*"`, compiled to an immutable DFA via `ContentMatch.parse/2`.
 - **Steps & Transforms**: All mutations go through `Step` structs — invertible (undo), mappable (collab), and JSON-serializable. `Transform` accumulates steps and maintains a `Mapping`.
 - **Wire Format**: Byte-for-byte compatible with JS ProseMirror. Documents serialize via `Node.to_json/1` / `Node.from_json/2` (or safe non-raising `Node.decode/2` + `Node.validate/1`). Steps serialize via `Step.to_json/1` / `Step.from_json/2` with `"stepType"`.
-- **Optional Dependencies**: Zero required runtime dependencies on Elixir 1.18+ (`ProsemirrorEx.JSON` uses stdlib `JSON`). `:jason` (Elixir 1.17 fallback), `:ecto` (`ProsemirrorEx.Ecto.*`), `:phoenix_pubsub` (`Authority.Broadcaster.PhoenixPubSub`), and `:telemetry` (`ProsemirrorEx.Telemetry`) all compile cleanly when absent.
+- **Requirements & Optional Dependencies**: Requires **Elixir 1.18+ / OTP 27+** with **zero required runtime dependencies** (`ProsemirrorEx.JSON` uses Elixir's stdlib `JSON` and `JSON.Encoder`). `:ecto` (`ProsemirrorEx.Ecto.*`), `:phoenix_pubsub` (`Authority.Broadcaster.PhoenixPubSub`), and `:telemetry` (`ProsemirrorEx.Telemetry`) are optional and compile cleanly when absent.
 
 ## Testing, Docs & Benchmarks
 

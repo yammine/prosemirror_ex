@@ -6,9 +6,9 @@ defmodule ProsemirrorEx do
   optional Ecto/Phoenix/Telemetry integrations.
 
   Maintains wire-format JSON compatibility with the JavaScript ProseMirror and
-  Tiptap ecosystems with **zero required runtime dependencies** on Elixir 1.18+
-  (using stdlib `JSON`, with `:jason` optional for Elixir 1.17 or custom
-  configuration).
+  Tiptap ecosystems on **Elixir 1.18+ / OTP 27+** with **zero required runtime
+  dependencies** (using Elixir's built-in `JSON` module and `JSON.Encoder`
+  protocol).
 
   ## Subsystems
 
@@ -49,8 +49,8 @@ defmodule ProsemirrorEx do
     (`ProsemirrorEx.Ecto.Validators`).
   - `ProsemirrorEx.Telemetry` *(optional)* — zero-overhead `:telemetry` events
     and spans across `Transform`, `Authority`, and `Authority.Server`.
-  - JSON adapter (`JSON` on Elixir 1.18+, optional `:jason` fallback) —
-    pluggable encoding/decoding with `JSON.Encoder` and optional `Jason.Encoder`
-    implementations.
+  - `ProsemirrorEx.JSON` — zero-dependency JSON adapter built on Elixir 1.18+
+    stdlib `JSON` (optionally overridable via `:json_library`), with
+    `JSON.Encoder` implementations on model and step structs.
   """
 end
