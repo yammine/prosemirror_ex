@@ -1,0 +1,236 @@
+# Collaborative Editing
+
+`ProsemirrorEx` implements the server-side central authority described in the [ProseMirror Collaborative Editing Guide](https://prosemirror.net/docs/guides/collab/). Browser clients run `prosemirror-collab` (or Tiptap's ProseMirror collab integration) and exchange wire-format JSON steps with your Elixir backend.
+
+The collaborative subsystem is split into two layers:
+
+- `ProsemirrorEx.Authority` — a pure, immutable functional core with zero process overhead.
+- `ProsemirrorEx.Authority.Server` — a production `GenServer` wrapper providing JSON boundaries, pluggable broadcasting (`Phoenix.PubSub` or local processes), durable persistence hooks, atomic catch-up, authorization & DoS guardrails, server-initiated atomic transforms, retry idempotency, `:telemetry`, and idle-timeout / hibernation lifecycle management.
+
+## Functional Core (`ProsemirrorEx.Authority`)
+
+Use `ProsemirrorEx.Authority` directly when you manage concurrency in your own process, test step conflict logic, or embed an authority inside another state machine:
+
+```elixir
+alias ProsemirrorEx.Authority
+
+# Create an authority with bounded history (mirrors the official demo's MAX_STEP_HISTORY)
+auth = Authority.new(schema, doc, max_history: 10_000)
+
+# Accept a batch of %Step{} structs at the current version
+{:ok, auth} = Authority.receive_steps(auth, "client-1", 0, steps)
+
+# Reject concurrent stale edits
+{:error, :version_mismatch} = Authority.receive_steps(auth, "client-2", 0, stale_steps)
+
+# Fetch missed steps for client catch-up
+{:ok, missed_steps, client_ids} = Authority.steps_since(auth, 0)
+
+# Or build a Mapping directly from a past version to HEAD
+{:ok, mapping} = Authority.mapping_since(auth, 0)
+```
+
+When `max_history` trims older steps past a client's requested version, `Authority.steps_since/2` returns `{:error, :history_unavailable}` — signal the client to reload the full snapshot from `Authority.doc/1` and `Authority.version/1`.
+
+You can also hydrate an authority from a persisted snapshot and recent step log using `:version`, `:steps`, and `:step_client_ids` in `Authority.new/3`.
+
+## Production `ProsemirrorEx.Authority.Server`
+
+`ProsemirrorEx.Authority.Server` serializes all concurrent edits for a document through a single BEAM process, keeping step ordering deterministic and schema-valid.
+
+### Supervising Document Servers
+
+`Authority.Server.child_spec/1` uses `restart: :transient` by default and derives its child `:id` from `:id`, then `:name`, so multiple document servers can live under a `DynamicSupervisor`:
+
+```elixir
+DynamicSupervisor.start_child(
+  MyApp.DocumentSupervisor,
+  {ProsemirrorEx.Authority.Server,
+   name: {:via, Registry, {MyApp.DocRegistry, doc_id}},
+   schema: MyApp.Schemas.article(),
+   store: {MyApp.DocumentStore, doc_id: doc_id},
+   broadcaster:
+     {ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub,
+      pubsub: MyApp.PubSub, topic: "doc:#{doc_id}"},
+   max_history: 5_000,
+   catch_up_on_mismatch: true,
+   max_steps_per_batch: 100,
+   max_step_bytes: 65_536,
+   idle_timeout: :timer.minutes(15),
+   hibernate_after: :timer.seconds(30)}
+)
+```
+
+With `:idle_timeout` and `restart: :transient`, inactive documents hibernate after 30 seconds and exit `:normal` after 15 minutes without being restarted by the supervisor, rehydrating cleanly from `:store` on the next user visit.
+
+### Pluggable Broadcasting (`Authority.Broadcaster`)
+
+By default, local processes can subscribe via `Authority.Server.subscribe/2` (receiving `{:authority_update, %{version: v, steps: steps_json, client_ids: ids}}` messages, automatically cleaned up on subscriber exit).
+
+For multi-node Phoenix deployments, pass a `ProsemirrorEx.Authority.Broadcaster` implementation such as `ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub`:
+
+```elixir
+broadcaster: {
+  ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub,
+  pubsub: MyApp.PubSub,
+  topic: "doc:#{doc_id}",
+  event: :authority_update
+}
+```
+
+When `:phoenix_pubsub` is not installed, `PhoenixPubSub` fails explicitly with `{:error, {:phoenix_pubsub_unavailable, reason}}` instead of raising `UndefinedFunctionError`.
+
+### Persistence & Warm Hydration (`Authority.Store`)
+
+Implement `ProsemirrorEx.Authority.Store` to load snapshots/step logs on startup and durably persist every accepted batch before broadcasting:
+
+```elixir
+defmodule MyApp.DocumentStore do
+  @behaviour ProsemirrorEx.Authority.Store
+
+  @impl true
+  def init(opts), do: {:ok, %{doc_id: Keyword.fetch!(opts, :doc_id)}}
+
+  @impl true
+  def load(%{doc_id: doc_id}) do
+    case MyApp.Docs.fetch_snapshot(doc_id) do
+      nil ->
+        {:ok, nil}
+
+      %{doc_json: doc_json, version: version, recent_steps: steps, client_ids: ids} ->
+        {:ok, %{doc_json: doc_json, version: version, steps: steps, step_client_ids: ids}}
+    end
+  end
+
+  @impl true
+  def append_steps(%{doc_id: doc_id}, new_version, steps_json, client_ids, doc_json) do
+    MyApp.Docs.persist_batch(doc_id, new_version, steps_json, client_ids, doc_json)
+  end
+
+  @impl true
+  def save_snapshot(%{doc_id: doc_id}, version, doc_json) do
+    MyApp.Docs.save_snapshot(doc_id, version, doc_json)
+  end
+end
+```
+
+If `append_steps/5` returns `{:error, reason}`, `Authority.Server` rolls back in-memory state, skips broadcasting, and returns `{:error, {:store_failed, reason}}` to the caller so clients and durable storage never diverge.
+
+### Atomic Catch-Up on Version Mismatch
+
+With `catch_up_on_mismatch: true`, a client that submits steps at a stale (but still in-window) version receives all missed steps inline in the error response, saving a round-trip:
+
+```elixir
+case Authority.Server.receive_steps(server, client_id, client_version, steps_json) do
+  {:ok, new_version} ->
+    {:reply, {:ok, %{version: new_version}}, socket}
+
+  {:error, {:version_mismatch, %{version: head, steps: missed, client_ids: ids}}} ->
+    {:reply, {:error, %{reason: "version_mismatch", version: head, steps: missed, client_ids: ids}}, socket}
+
+  {:error, :history_unavailable} ->
+    {doc_json, version} = Authority.Server.get_doc(server)
+    {:reply, {:error, %{reason: "reload", doc: doc_json, version: version}}, socket}
+end
+```
+
+### Authorization & DoS Guardrails
+
+Protect your document server before JSON steps are ever deserialized:
+
+- `:before_receive` — a `fun/1`, `fun/2`, or `{mod, fun, args}` hook invoked with `%{client_id, version, steps, doc, authority_version}`. Return `:ok` to proceed or `{:error, reason}` to reject unauthorized editors, read-only guests, or disallowed step types.
+- `:max_steps_per_batch` — caps the number of steps accepted in a single call (`{:error, :batch_too_large}`).
+- `:max_step_bytes` — caps individual serialized step payload sizes (`{:error, :step_too_large}`).
+
+```elixir
+before_receive: fn %{client_id: client_id, steps: steps} ->
+  if MyApp.Auth.can_edit?(client_id) and length(steps) <= 50 do
+    :ok
+  else
+    {:error, :unauthorized}
+  end
+end
+```
+
+### Server-Initiated Atomic Transforms (`transform/4`)
+
+Background jobs, webhooks, moderation tools, and AI streaming workers can edit a live collaborative document atomically without racing client steps using `Authority.Server.transform/4`:
+
+```elixir
+{:ok, new_version} =
+  Authority.Server.transform(server, "ai-assistant", fn current_doc ->
+    tr =
+      ProsemirrorEx.Transform.Transform.new(current_doc)
+      |> ProsemirrorEx.Transform.Transform.insert(
+        current_doc.content.size - 1,
+        ProsemirrorEx.Model.Schema.text(schema, " [reviewed]")
+      )
+
+    {:ok, tr}
+  end)
+```
+
+If the transform produces zero steps, `transform/4` returns `{:ok, current_version}` without bumping the version or broadcasting. Otherwise, steps are persisted through `:store` and broadcast to all connected clients just like any client edit.
+
+### Retry Idempotency
+
+Mobile and flaky WebSocket clients frequently retry a `receive_steps` call after a network timeout even though the server already committed the batch. Pass an `:idempotency_key` option to `Authority.receive_steps` or `Authority.Server.receive_steps`:
+
+```elixir
+opts = [idempotency_key: "req-9f3c2a1b"]
+
+# First delivery commits steps and advances version 0 -> 1
+{:ok, 1} = Authority.Server.receive_steps(server, "client-1", 0, steps_json, opts)
+
+# Even after another client advances the server to version 2...
+{:ok, 2} = Authority.Server.receive_steps(server, "client-2", 1, other_steps_json)
+
+# ...an identical retry from client-1 returns the originally accepted version (1)
+# without duplicating steps, advancing the version, or emitting another broadcast:
+{:ok, 1} = Authority.Server.receive_steps(server, "client-1", 0, steps_json, opts)
+
+# Reusing the same idempotency_key with a different client_id or step payload is rejected:
+{:error, _conflict} = Authority.Server.receive_steps(server, "client-2", 0, steps_json, opts)
+```
+
+---
+
+## Operational Transformation (`Authority`) vs. CRDT / Yjs
+
+A common architectural question when building collaborative rich-text editors on Elixir + Phoenix is whether to use **Operational Transformation (OT)** via `ProsemirrorEx.Authority` or a **CRDT** library such as **Yjs** (`y-prosemirror`). Both converge on the same ProseMirror document, but they optimize for different product constraints.
+
+### Architectural Trade-offs
+
+| Dimension | OT via `ProsemirrorEx.Authority` | CRDT via Yjs (`y-prosemirror`) |
+| --- | --- | --- |
+| **Source of truth** | Central Elixir `Authority.Server` process validates every step against the `Schema` before acceptance. | Decentralized peer state; peers merge binary updates without a central gatekeeper. |
+| **Schema enforcement & security** | Strict server-side `Schema` validation, `:before_receive` authorization, and per-step inspection on every edit. | Structural constraints are enforced client-side or require re-validating the materialized ProseMirror doc. |
+| **Audit trails & history** | Native linear version integers (`v0, v1, v2, ...`) and compact, human-inspectable ProseMirror JSON steps (`ReplaceStep`, `AddMarkStep`, `AttrStep`). | Compact binary update logs; mapping individual character-level CRDT ops back to semantic ProseMirror steps is harder. |
+| **Memory & wire footprint** | Stores only the current document plus a bounded `max_history` ring of steps — no tombstones accumulating over years of editing. | Retains CRDT tombstones/metadata in the shared Y.Doc state (requires periodic snapshotting/GC strategies for long-lived docs). |
+| **Offline & peer-to-peer editing** | Supports short disconnects (clients rebase unconfirmed local steps on reconnect via `prosemirror-collab`), but long offline merges can discard or conflict with stale structural edits. | First-class multi-day offline editing, local-first apps, and peer-to-peer / multi-region active-active sync. |
+| **Server-initiated & AI edits** | First-class: `Authority.Server.transform/4`, `Transform.diff/2`, and `StreamCursor` run natively in Elixir on the exact same BEAM node. | Typically requires running a JS/Rust Yjs runtime (e.g., NIF/Port/Node sidecar) to mutate the `Y.Doc` from the server. |
+| **Database integration** | Direct `jsonb` storage via `ProsemirrorEx.Ecto.Type`, SQL indexing on extracted text/headings, and atomic `Authority.Store` persistence. | Typically stored as opaque binary blobs alongside a separately projected JSON/HTML column for querying. |
+
+### When to Choose `ProsemirrorEx.Authority` (OT)
+
+Choose OT with `ProsemirrorEx.Authority` when:
+
+- Your application is primarily online (SaaS wikis, CMS, legal/financial docs, collaborative forms, live support/CRM notes).
+- You need **authoritative server-side schema validation**, fine-grained authorization (`:before_receive`), and clean versioned step logs.
+- Your backend performs **server-side transforms** — streaming LLM edits (`StreamCursor`), moderation/redaction, automated link unfurling, or diffing external Markdown/HTML imports into live sessions.
+- You want a **100% Elixir / BEAM** architecture with zero Node.js sidecars or Rust NIF build pipelines.
+
+### When to Choose CRDT / Yjs
+
+Choose a CRDT like Yjs when:
+
+- **Offline-first** collaboration (editing on flights or intermittent mobile connections for hours/days with automatic merge on reconnect) is a core requirement.
+- You need **decentralized / peer-to-peer** sync (WebRTC) or multi-region active-active writes without routing a document to a single regional authority node.
+
+### Hybrid Interop Patterns
+
+Even if you choose Yjs (`y-prosemirror`) for browser-to-browser real-time sync, `ProsemirrorEx` pairs cleanly with it on the Elixir backend:
+
+1. **Snapshot validation & persistence**: Periodically export the materialized ProseMirror JSON from Yjs and validate/store it through `ProsemirrorEx.Model.Node.decode/2` and `ProsemirrorEx.Ecto.Type`.
+2. **Server-side rendering & content pipelines**: Render Yjs-exported ProseMirror JSON directly to XSS-safe HEEx (`ProsemirrorEx.HTML.to_heex/2`), CommonMark (`ProsemirrorEx.Markdown.serialize/2`), full-text search indexes (`ProsemirrorEx.Text.to_text/2`), and TOCs (`ProsemirrorEx.Extract.toc/2`).
+3. **Schema migrations & diffs**: Run `ProsemirrorEx.Migration` upcasters on persisted JSON snapshots and compute semantic diffs with `ProsemirrorEx.Transform.Diff` or `ProsemirrorEx.Changeset` for version history UIs.

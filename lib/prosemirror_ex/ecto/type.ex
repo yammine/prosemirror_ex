@@ -51,10 +51,12 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
     use Ecto.ParameterizedType
 
     alias ProsemirrorEx.Ecto.Validation
-    alias ProsemirrorEx.Model.Node
+    alias ProsemirrorEx.Model.{Node, Schema}
+
+    @type schema_ref :: Schema.t() | {module(), atom(), [term()]} | (-> Schema.t())
 
     @type params :: %{
-            schema: Validation.schema_ref(),
+            schema: schema_ref(),
             allow_nil: boolean(),
             allow_empty: boolean(),
             require_top_node: boolean(),
@@ -64,6 +66,9 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
             allowed_marks: MapSet.t(String.t()) | nil
           }
 
+    @doc """
+    Initializes parameterized type options for `ProsemirrorEx.Ecto.Type`.
+    """
     @impl true
     @spec init(keyword()) :: params()
     def init(opts) when is_list(opts) do

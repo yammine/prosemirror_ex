@@ -4,7 +4,7 @@ defmodule ProsemirrorEx.Search do
 
   Provides a server-side Elixir implementation of `prosemirror-search`:
 
-  - Block-scoped O(N) scanning over `Node.is_textblock/1` nodes with exact
+  - Block-scoped O(N) scanning over `ProsemirrorEx.Model.Node.is_textblock/1` nodes with exact
     UTF-16 document positions (`ProsemirrorEx.Search.Result`).
   - Matches seamlessly across adjacent inline mark boundaries (`em`, `strong`,
     `link`) while treating `hard_break` as `"\\n"` and other inline leaf nodes
