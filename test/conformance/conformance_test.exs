@@ -12,7 +12,9 @@ defmodule ProsemirrorEx.ConformanceTest do
     Slice
   }
 
-  alias ProsemirrorEx.Schema.{Basic, List}
+  alias ProsemirrorEx.Schema.{Basic, List, Tiptap}
+  alias ProsemirrorEx.Tables
+  alias ProsemirrorEx.Tables.TableMap
 
   alias ProsemirrorEx.Transform
 
@@ -69,6 +71,15 @@ defmodule ProsemirrorEx.ConformanceTest do
     extended_marks = Basic.marks() ++ [{"excl_code", %{"code" => true, "excludes" => "_"}}]
 
     Schema.new(%{"nodes" => extended_nodes, "marks" => extended_marks})
+  end
+
+  defp tables_schema do
+    nodes =
+      Basic.nodes()
+      |> List.add_list_nodes("paragraph block*", "block")
+      |> Tables.add_table_nodes(table_group: "block", cell_content: "block+")
+
+    Schema.new(%{"nodes" => nodes, "marks" => Basic.marks()})
   end
 
   # ── Persistent Node.js Oracle Port ───────────────────────────────────
@@ -255,7 +266,9 @@ defmodule ProsemirrorEx.ConformanceTest do
     %{
       oracle: oracle,
       schema: basic_list_schema(),
-      ext_schema: extended_schema()
+      ext_schema: extended_schema(),
+      tables_schema: tables_schema(),
+      tiptap_schema: Tiptap.full_schema()
     }
   end
 
@@ -1121,6 +1134,934 @@ defmodule ProsemirrorEx.ConformanceTest do
                  "gapTo" => 1,
                  "insert" => 0
                })
+    end
+
+    test "UTF-16 surrogate-splitting steps are rejected cleanly without corrupting emojis", %{
+      schema: schema
+    } do
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "a😀b")])
+        ])
+
+      # Paragraph opens at 0..1, "a" is 1..2, "😀" is UTF-16 2..4 (pos 3 splits surrogate pair)
+      em = Schema.mark(schema, "em")
+
+      assert Step.apply(ReplaceStep.new(3, 4, Slice.empty()), doc).failed != nil
+      assert Step.apply(ReplaceStep.new(2, 3, Slice.empty()), doc).failed != nil
+      assert Step.apply(AddMarkStep.new(2, 3, em), doc).failed != nil
+      assert Step.apply(RemoveMarkStep.new(3, 4, em), doc).failed != nil
+
+      assert Step.apply(
+               ReplaceAroundStep.new(1, 5, 3, 4, Slice.empty(), 0, false),
+               doc
+             ).failed != nil
+    end
+  end
+
+  # ── Category E: Tiptap, Step.map/merge, Structure Queries & Diff ─────
+
+  describe "Category E: Tiptap full_schema, Step.map/merge, Structure & Diff conformance" do
+    test "Tiptap.full_schema() rich document (all 19 nodes & 7 marks) matches JS wire format", %{
+      oracle: oracle,
+      tiptap_schema: tiptap_schema
+    } do
+      bold = Schema.mark(tiptap_schema, "bold")
+      italic = Schema.mark(tiptap_schema, "italic")
+      strike = Schema.mark(tiptap_schema, "strike")
+      underline = Schema.mark(tiptap_schema, "underline")
+      code = Schema.mark(tiptap_schema, "code")
+      highlight = Schema.mark(tiptap_schema, "highlight", %{"color" => "#fef08a"})
+
+      link =
+        Schema.mark(tiptap_schema, "link", %{
+          "href" => "https://hexdocs.pm/prosemirror_ex",
+          "target" => "_blank",
+          "rel" => "noopener noreferrer nofollow",
+          "class" => nil
+        })
+
+      doc =
+        Schema.node(tiptap_schema, "doc", nil, [
+          Schema.node(tiptap_schema, "heading", %{"level" => 1}, [
+            Schema.text(tiptap_schema, "ProsemirrorEx v1.0", [bold])
+          ]),
+          Schema.node(tiptap_schema, "paragraph", nil, [
+            Schema.text(tiptap_schema, "Rich ", [italic, underline]),
+            Schema.text(tiptap_schema, "strike", [strike]),
+            Schema.text(tiptap_schema, " "),
+            Schema.text(tiptap_schema, "highlighted", [highlight]),
+            Schema.text(tiptap_schema, " "),
+            Schema.text(tiptap_schema, "code", [code]),
+            Schema.text(tiptap_schema, " "),
+            Schema.text(tiptap_schema, "docs", [link]),
+            Schema.node(tiptap_schema, "hardBreak"),
+            Schema.node(tiptap_schema, "mention", %{"id" => "alice", "label" => "Alice"}),
+            Schema.text(tiptap_schema, " "),
+            Schema.node(tiptap_schema, "image", %{
+              "src" => "https://example.com/demo.png",
+              "alt" => "Demo",
+              "title" => nil
+            })
+          ]),
+          Schema.node(tiptap_schema, "blockquote", nil, [
+            Schema.node(tiptap_schema, "paragraph", nil, [Schema.text(tiptap_schema, "Quoted")])
+          ]),
+          Schema.node(tiptap_schema, "horizontalRule"),
+          Schema.node(tiptap_schema, "codeBlock", %{"language" => "elixir"}, [
+            Schema.text(tiptap_schema, "IO.puts(:ok)")
+          ]),
+          Schema.node(tiptap_schema, "bulletList", nil, [
+            Schema.node(tiptap_schema, "listItem", nil, [
+              Schema.node(tiptap_schema, "paragraph", nil, [Schema.text(tiptap_schema, "Bullet")])
+            ])
+          ]),
+          Schema.node(tiptap_schema, "orderedList", %{"start" => 3}, [
+            Schema.node(tiptap_schema, "listItem", nil, [
+              Schema.node(tiptap_schema, "paragraph", nil, [Schema.text(tiptap_schema, "Ordered")])
+            ])
+          ]),
+          Schema.node(tiptap_schema, "taskList", nil, [
+            Schema.node(tiptap_schema, "taskItem", %{"checked" => true}, [
+              Schema.node(tiptap_schema, "paragraph", nil, [Schema.text(tiptap_schema, "Ship")])
+            ]),
+            Schema.node(tiptap_schema, "taskItem", %{"checked" => false}, [
+              Schema.node(tiptap_schema, "paragraph", nil, [
+                Schema.text(tiptap_schema, "Celebrate")
+              ])
+            ])
+          ]),
+          Tables.create_table(tiptap_schema, 2, 2, with_header_row: true)
+        ])
+
+      assert :ok == Node.check(doc)
+      ex_json = doc |> JSON.encode!() |> JSON.decode!()
+      js_json = oracle!(oracle, "roundtrip_doc", %{doc: ex_json}, "tiptap")
+      assert ex_json == js_json
+      assert {:ok, redecoded} = Node.decode(tiptap_schema, js_json)
+      assert Node.eq(doc, redecoded)
+    end
+
+    test "tables schema document with colspan, rowspan, colwidth, and headers matches JS wire format",
+         %{oracle: oracle, tables_schema: tables_schema} do
+      doc =
+        Schema.node(tables_schema, "doc", nil, [
+          Schema.node(tables_schema, "table", nil, [
+            Schema.node(tables_schema, "table_row", nil, [
+              Schema.node(
+                tables_schema,
+                "table_header",
+                %{"colspan" => 2, "rowspan" => 1, "colwidth" => [120, 180]},
+                [
+                  Schema.node(tables_schema, "paragraph", nil, [
+                    Schema.text(tables_schema, "Header")
+                  ])
+                ]
+              )
+            ]),
+            Schema.node(tables_schema, "table_row", nil, [
+              Schema.node(
+                tables_schema,
+                "table_cell",
+                %{"colspan" => 1, "rowspan" => 2, "colwidth" => [120]},
+                [
+                  Schema.node(tables_schema, "paragraph", nil, [
+                    Schema.text(tables_schema, "Tall")
+                  ])
+                ]
+              ),
+              Schema.node(
+                tables_schema,
+                "table_cell",
+                %{"colspan" => 1, "rowspan" => 1, "colwidth" => [180]},
+                [
+                  Schema.node(tables_schema, "paragraph", nil, [
+                    Schema.text(tables_schema, "R2C2")
+                  ])
+                ]
+              )
+            ]),
+            Schema.node(tables_schema, "table_row", nil, [
+              Schema.node(
+                tables_schema,
+                "table_cell",
+                %{"colspan" => 1, "rowspan" => 1, "colwidth" => [180]},
+                [
+                  Schema.node(tables_schema, "paragraph", nil, [
+                    Schema.text(tables_schema, "R3C2")
+                  ])
+                ]
+              )
+            ])
+          ])
+        ])
+
+      assert :ok == Node.check(doc)
+      ex_json = doc |> JSON.encode!() |> JSON.decode!()
+      js_json = oracle!(oracle, "roundtrip_doc", %{doc: ex_json}, "tables")
+      assert ex_json == js_json
+      assert {:ok, redecoded} = Node.decode(tables_schema, js_json)
+      assert Node.eq(doc, redecoded)
+    end
+
+    test "Step.map/2 across all 8 step types over insertions, deletions, and mirrors matches JS",
+         %{
+           oracle: oracle,
+           ext_schema: ext_schema
+         } do
+      em = Schema.mark(ext_schema, "em")
+      text_slice = Slice.new(Fragment.from(Schema.text(ext_schema, "xy")), 0, 0)
+
+      bq_slice =
+        Slice.new(Fragment.from(NodeType.create(ext_schema.nodes["blockquote"])), 0, 0)
+
+      steps = [
+        ReplaceStep.new(5, 8, text_slice),
+        ReplaceAroundStep.new(4, 10, 5, 9, bq_slice, 1, true),
+        AddMarkStep.new(5, 9, em),
+        RemoveMarkStep.new(5, 9, em),
+        AttrStep.new(5, "level", 3),
+        DocAttrStep.new("rev", 9),
+        AddNodeMarkStep.new(5, em),
+        RemoveNodeMarkStep.new(5, em)
+      ]
+
+      scenarios = [
+        # Pure insertion before pos 5 (H1 regression check)
+        {[StepMap.new([2, 0, 3])], nil},
+        # Pure insertion right AT pos 5 (H1 deletedAfter check)
+        {[StepMap.new([5, 0, 2])], nil},
+        # Pure insertion inside range 6..6
+        {[StepMap.new([6, 0, 4])], nil},
+        # Deletion overlapping pos 5
+        {[StepMap.new([4, 3, 0])], nil},
+        # Deletion completely wiping 3..12
+        {[StepMap.new([3, 10, 0])], nil},
+        # Mirror-recovered deletion
+        {
+          [
+            StepMap.new([4, 3, 0]),
+            StepMap.new([0, 0, 2]),
+            StepMap.invert(StepMap.new([4, 3, 0]))
+          ],
+          [0, 2]
+        }
+      ]
+
+      for {maps, mirror} <- scenarios do
+        ex_mapping =
+          case mirror do
+            nil -> Mapping.new(maps)
+            [a, b] -> Mapping.new(maps) |> Mapping.set_mirror(b, a)
+          end
+
+        js_maps = Enum.map(maps, &%{ranges: &1.ranges, inverted: &1.inverted})
+
+        for step <- steps do
+          step_json = step |> JSON.encode!() |> JSON.decode!()
+
+          ex_mapped =
+            case Step.map(step, ex_mapping) do
+              nil -> nil
+              mapped -> mapped |> JSON.encode!() |> JSON.decode!()
+            end
+
+          js_mapped =
+            oracle!(
+              oracle,
+              "map_step",
+              %{step: step_json, maps: js_maps, mirror: ex_mapping.mirror},
+              "extended"
+            )
+
+          assert ex_mapped == js_mapped,
+                 "Step.map mismatch for #{inspect(step)} over #{inspect(maps)}"
+        end
+      end
+    end
+
+    test "Step.merge/2 across ReplaceStep, AddMarkStep, RemoveMarkStep, and non-mergeable pairs matches JS",
+         %{oracle: oracle, schema: schema} do
+      em = Schema.mark(schema, "em")
+      strong = Schema.mark(schema, "strong")
+      s_a = Slice.new(Fragment.from(Schema.text(schema, "a")), 0, 0)
+      s_b = Slice.new(Fragment.from(Schema.text(schema, "b")), 0, 0)
+
+      pairs = [
+        # Adjacent typing inserts
+        {ReplaceStep.new(1, 1, s_a), ReplaceStep.new(2, 2, s_b)},
+        # Adjacent backspace deletions
+        {ReplaceStep.new(4, 5, Slice.empty()), ReplaceStep.new(3, 4, Slice.empty())},
+        # Adjacent forward deletions
+        {ReplaceStep.new(3, 4, Slice.empty()), ReplaceStep.new(3, 4, Slice.empty())},
+        # Non-adjacent inserts (returns nil)
+        {ReplaceStep.new(1, 1, s_a), ReplaceStep.new(5, 5, s_b)},
+        # Structure step cannot merge
+        {ReplaceStep.new(1, 2, Slice.empty(), true), ReplaceStep.new(1, 2, Slice.empty())},
+        # Overlapping same AddMarkStep
+        {AddMarkStep.new(1, 4, em), AddMarkStep.new(3, 7, em)},
+        # Different marks cannot merge
+        {AddMarkStep.new(1, 4, em), AddMarkStep.new(3, 7, strong)},
+        # Overlapping same RemoveMarkStep
+        {RemoveMarkStep.new(2, 5, em), RemoveMarkStep.new(4, 8, em)},
+        # Disjoint RemoveMarkStep cannot merge
+        {RemoveMarkStep.new(1, 3, em), RemoveMarkStep.new(6, 9, em)},
+        # Mixed step types cannot merge
+        {AddMarkStep.new(1, 4, em), RemoveMarkStep.new(1, 4, em)}
+      ]
+
+      for {step_a, step_b} <- pairs do
+        ex_merged =
+          case Step.merge(step_a, step_b) do
+            nil -> nil
+            merged -> merged |> JSON.encode!() |> JSON.decode!()
+          end
+
+        js_merged =
+          oracle!(oracle, "merge_step", %{
+            stepA: step_a |> JSON.encode!() |> JSON.decode!(),
+            stepB: step_b |> JSON.encode!() |> JSON.decode!()
+          })
+
+        assert ex_merged == js_merged,
+               "Step.merge mismatch for #{inspect(step_a)} + #{inspect(step_b)}"
+      end
+    end
+
+    test "Mapping pure-insertion H1 bitmasks (old_size == 0) match JS prosemirror-transform@1.11.0",
+         %{oracle: oracle} do
+      maps = [
+        StepMap.new([2, 0, 3]),
+        StepMap.new([5, 0, 2]),
+        StepMap.new([5, 2, 0])
+      ]
+
+      ex_mapping = Mapping.new(maps)
+      js_maps = Enum.map(maps, &%{ranges: &1.ranges, inverted: &1.inverted})
+
+      positions = for pos <- 0..8, assoc <- [-1, 1], do: %{pos: pos, assoc: assoc}
+
+      js_results =
+        oracle!(oracle, "map_positions", %{maps: js_maps, positions: positions})
+
+      for {%{pos: pos, assoc: assoc}, js_r} <- Enum.zip(positions, js_results) do
+        ex_r = Mapping.map_result(ex_mapping, pos, assoc)
+        assert ex_r.pos == js_r["pos"]
+        assert MapResult.deleted?(ex_r) == js_r["deleted"]
+        assert MapResult.deleted_before?(ex_r) == js_r["deletedBefore"]
+        assert MapResult.deleted_after?(ex_r) == js_r["deletedAfter"]
+        assert MapResult.deleted_across?(ex_r) == js_r["deletedAcross"]
+      end
+    end
+
+    test "Structure queries (can_split, can_join, lift_target, find_wrapping, join_point, insert_point, drop_point) match JS",
+         %{oracle: oracle, schema: schema} do
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "blockquote", nil, [
+            Schema.node(schema, "paragraph", nil, [Schema.text(schema, "alpha")]),
+            Schema.node(schema, "paragraph", nil, [Schema.text(schema, "beta")])
+          ]),
+          Schema.node(schema, "blockquote", nil, [
+            Schema.node(schema, "paragraph", nil, [Schema.text(schema, "gamma")])
+          ]),
+          Schema.node(schema, "heading", %{"level" => 2}, [Schema.text(schema, "title")])
+        ])
+
+      doc_json = Node.to_json(doc)
+      hr_slice = Slice.new(Fragment.from(Schema.node(schema, "horizontal_rule")), 0, 0)
+      hr_slice_json = hr_slice |> JSON.encode!() |> JSON.decode!()
+
+      queries = [
+        %{query: "canSplit", pos: 4, depth: 1},
+        %{query: "canSplit", pos: 4, depth: 2},
+        %{query: "canSplit", pos: 0, depth: 1},
+        %{
+          query: "canSplit",
+          pos: 28,
+          depth: 1,
+          typesAfter: [%{type: "paragraph", attrs: nil}]
+        },
+        %{query: "canJoin", pos: 8},
+        %{query: "canJoin", pos: 15},
+        %{query: "canJoin", pos: 24},
+        %{query: "liftTarget", from: 3, to: 12},
+        %{query: "liftTarget", from: 26, to: 29},
+        %{query: "findWrapping", from: 26, to: 29, nodeType: "blockquote"},
+        %{query: "findWrapping", from: 26, to: 29, nodeType: "bullet_list"},
+        %{query: "joinPoint", pos: 15, dir: -1},
+        %{query: "joinPoint", pos: 8, dir: 1},
+        %{query: "insertPoint", pos: 4, nodeType: "horizontal_rule"},
+        %{query: "insertPoint", pos: 15, nodeType: "horizontal_rule"},
+        %{query: "dropPoint", pos: 4, slice: hr_slice_json},
+        %{query: "dropPoint", pos: 15, slice: hr_slice_json}
+      ]
+
+      js_results = oracle!(oracle, "structure_query", %{doc: doc_json, queries: queries})
+
+      ex_results =
+        Enum.map(queries, fn q ->
+          case q.query do
+            "canSplit" ->
+              types_after =
+                case Map.get(q, :typesAfter) do
+                  nil ->
+                    nil
+
+                  list ->
+                    Enum.map(list, fn %{type: name, attrs: attrs} ->
+                      %{type: schema.nodes[name], attrs: attrs}
+                    end)
+                end
+
+              Structure.can_split(doc, q.pos, q.depth, types_after)
+
+            "canJoin" ->
+              Structure.can_join(doc, q.pos)
+
+            "liftTarget" ->
+              range = ResolvedPos.block_range(Node.resolve(doc, q.from), Node.resolve(doc, q.to))
+              if range, do: Structure.lift_target(range), else: nil
+
+            "findWrapping" ->
+              range = ResolvedPos.block_range(Node.resolve(doc, q.from), Node.resolve(doc, q.to))
+
+              case range && Structure.find_wrapping(range, schema.nodes[q.nodeType]) do
+                nil ->
+                  nil
+
+                wrappers ->
+                  Enum.map(wrappers, fn %{type: t, attrs: a} ->
+                    %{"type" => t.name, "attrs" => a}
+                  end)
+              end
+
+            "joinPoint" ->
+              Structure.join_point(doc, q.pos, q.dir)
+
+            "insertPoint" ->
+              Structure.insert_point(doc, q.pos, schema.nodes[q.nodeType])
+
+            "dropPoint" ->
+              Structure.drop_point(doc, q.pos, hr_slice)
+          end
+        end)
+
+      assert ex_results == js_results
+    end
+
+    test "set_node_markup changing type, attrs, and marks matches JS", %{
+      oracle: oracle,
+      ext_schema: ext_schema
+    } do
+      doc =
+        Schema.node(ext_schema, "doc", %{"title" => "t", "rev" => 1}, [
+          Schema.node(ext_schema, "heading", %{"level" => 1}, [
+            Schema.text(ext_schema, "hello "),
+            Schema.node(ext_schema, "atom_inline", %{"id" => "a1"})
+          ]),
+          Schema.node(ext_schema, "paragraph", nil, [Schema.text(ext_schema, "body")])
+        ])
+
+      em = Schema.mark(ext_schema, "em")
+      doc_json = Node.to_json(doc)
+
+      assert_elixir_js_transform_parity(
+        oracle,
+        ext_schema,
+        "extended",
+        doc_json,
+        fn tr ->
+          tr
+          |> Transform.set_node_markup(0, ext_schema.nodes["heading"], %{"level" => 3})
+          |> Transform.set_node_markup(7, nil, %{"id" => "a2"}, [em])
+          |> Transform.set_node_markup(9, ext_schema.nodes["heading"], %{"level" => 2})
+        end,
+        [
+          %{op: "setNodeMarkup", pos: 0, nodeType: "heading", attrs: %{level: 3}},
+          %{
+            op: "setNodeMarkup",
+            pos: 7,
+            nodeType: nil,
+            attrs: %{id: "a2"},
+            marks: [%{"type" => "em"}]
+          },
+          %{op: "setNodeMarkup", pos: 9, nodeType: "heading", attrs: %{level: 2}}
+        ]
+      )
+    end
+
+    test "Transform.diff!/2 steps generated by Elixir replay identically in JS and invert cleanly",
+         %{oracle: oracle, schema: schema} do
+      em = Schema.mark(schema, "em")
+      strong = Schema.mark(schema, "strong")
+
+      doc_a =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "heading", %{"level" => 1}, [Schema.text(schema, "Draft Title")]),
+          Schema.node(schema, "paragraph", nil, [
+            Schema.text(schema, "Hello 😀 "),
+            Schema.text(schema, "world", [em]),
+            Schema.text(schema, "!")
+          ]),
+          Schema.node(schema, "bullet_list", nil, [
+            Schema.node(schema, "list_item", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "keep")])
+            ]),
+            Schema.node(schema, "list_item", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "remove")])
+            ])
+          ])
+        ])
+
+      doc_b =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "heading", %{"level" => 2}, [Schema.text(schema, "Final Title")]),
+          Schema.node(schema, "paragraph", nil, [
+            Schema.text(schema, "Hello 🌍 "),
+            Schema.text(schema, "Elixir", [strong]),
+            Schema.text(schema, "!")
+          ]),
+          Schema.node(schema, "bullet_list", nil, [
+            Schema.node(schema, "list_item", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "keep")])
+            ]),
+            Schema.node(schema, "list_item", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "added")])
+            ])
+          ]),
+          Schema.node(schema, "blockquote", nil, [
+            Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Closing note")])
+          ])
+        ])
+
+      tr = Transform.diff!(doc_a, doc_b)
+      assert Node.eq(tr.doc, doc_b)
+
+      doc_a_json = Node.to_json(doc_a)
+      doc_b_json = Node.to_json(doc_b)
+      steps_json = tr |> Transform.steps() |> JSON.encode!() |> JSON.decode!()
+
+      # Replay Elixir diff steps in upstream JS prosemirror-transform
+      js_applied = oracle!(oracle, "apply_steps", %{doc: doc_a_json, steps: steps_json})
+      assert js_applied["doc"] == doc_b_json
+
+      # Invert in Elixir, replay inversion in JS, and verify exact restoration of doc_a
+      inv_tr = Transform.invert(tr)
+      assert Node.eq(inv_tr.doc, doc_a)
+      inv_steps_json = inv_tr |> Transform.steps() |> JSON.encode!() |> JSON.decode!()
+      js_restored = oracle!(oracle, "apply_steps", %{doc: doc_b_json, steps: inv_steps_json})
+      assert js_restored["doc"] == doc_a_json
+    end
+  end
+
+  # ── Category F: prosemirror-schema-list Conformance ──────────────────
+
+  describe "Category F: prosemirror-schema-list conformance" do
+    test "wrap_in_list matches JS wrapInList for bullet_list and ordered_list", %{
+      oracle: oracle,
+      schema: schema
+    } do
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "first")]),
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "second")]),
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "third")])
+        ])
+
+      doc_json = Node.to_json(doc)
+
+      {:ok, ex_bullet} =
+        List.wrap_in_list(Transform.new(doc), {2, 10}, schema.nodes["bullet_list"])
+
+      js_bullet =
+        oracle!(oracle, "list_op", %{
+          command: "wrapInList",
+          doc: doc_json,
+          from: 2,
+          to: 10,
+          listType: "bullet_list"
+        })
+
+      assert js_bullet["applied"] == true
+      assert Node.to_json(ex_bullet.doc) == js_bullet["doc"]
+
+      {:ok, ex_ordered} =
+        List.wrap_in_list(
+          Transform.new(doc),
+          {1, 16},
+          schema.nodes["ordered_list"],
+          %{"order" => 4}
+        )
+
+      js_ordered =
+        oracle!(oracle, "list_op", %{
+          command: "wrapInList",
+          doc: doc_json,
+          from: 1,
+          to: 16,
+          listType: "ordered_list",
+          attrs: %{order: 4}
+        })
+
+      assert js_ordered["applied"] == true
+      assert Node.to_json(ex_ordered.doc) == js_ordered["doc"]
+    end
+
+    test "split_list_item matches JS splitListItem (middle split and empty item exit)", %{
+      oracle: oracle,
+      schema: schema
+    } do
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "bullet_list", nil, [
+            Schema.node(schema, "list_item", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "hello world")])
+            ])
+          ])
+        ])
+
+      doc_json = Node.to_json(doc)
+
+      # Split inside "hello| world" (pos 8)
+      {:ok, ex_split} = List.split_list_item(Transform.new(doc), 8, schema.nodes["list_item"])
+
+      js_split =
+        oracle!(oracle, "list_op", %{
+          command: "splitListItem",
+          doc: doc_json,
+          from: 8
+        })
+
+      assert js_split["applied"] == true
+      assert Node.to_json(ex_split.doc) == js_split["doc"]
+
+      # Nested empty trailing item splits out into the outer list (matching JS splitListItem)
+      nested_empty =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "bullet_list", nil, [
+            Schema.node(schema, "list_item", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "outer")]),
+              Schema.node(schema, "bullet_list", nil, [
+                Schema.node(schema, "list_item", nil, [
+                  Schema.node(schema, "paragraph", nil, [Schema.text(schema, "inner")])
+                ]),
+                Schema.node(schema, "list_item", nil, [
+                  Schema.node(schema, "paragraph", nil, [])
+                ])
+              ])
+            ])
+          ])
+        ])
+
+      # Find position inside the trailing empty paragraph:
+      # doc end - outer ul(1) - outer li(1) - inner ul(1) - inner li(1) - p(1) = size - 5
+      empty_pos = nested_empty.content.size - 5
+
+      {:ok, ex_nested_split} =
+        List.split_list_item(Transform.new(nested_empty), empty_pos, schema.nodes["list_item"])
+
+      js_nested_split =
+        oracle!(oracle, "list_op", %{
+          command: "splitListItem",
+          doc: Node.to_json(nested_empty),
+          from: empty_pos
+        })
+
+      assert js_nested_split["applied"] == true
+      assert Node.to_json(ex_nested_split.doc) == js_nested_split["doc"]
+    end
+
+    test "sink_list_item and lift_list_item match JS sinkListItem and liftListItem", %{
+      oracle: oracle,
+      schema: schema
+    } do
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "bullet_list", nil, [
+            Schema.node(schema, "list_item", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "one")])
+            ]),
+            Schema.node(schema, "list_item", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "two")])
+            ]),
+            Schema.node(schema, "list_item", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "three")])
+            ])
+          ])
+        ])
+
+      # Sink "two" (inside item 2 at pos 11)
+      {:ok, ex_sunk} = List.sink_list_item(Transform.new(doc), 11, schema.nodes["list_item"])
+
+      js_sunk =
+        oracle!(oracle, "list_op", %{
+          command: "sinkListItem",
+          doc: Node.to_json(doc),
+          from: 11
+        })
+
+      assert js_sunk["applied"] == true
+      assert Node.to_json(ex_sunk.doc) == js_sunk["doc"]
+
+      # Lift the nested "two" back up to outer list (now at pos 12)
+      {:ok, ex_lifted} =
+        List.lift_list_item(Transform.new(ex_sunk.doc), 12, schema.nodes["list_item"])
+
+      js_lifted =
+        oracle!(oracle, "list_op", %{
+          command: "liftListItem",
+          doc: js_sunk["doc"],
+          from: 12
+        })
+
+      assert js_lifted["applied"] == true
+      assert Node.to_json(ex_lifted.doc) == js_lifted["doc"]
+      assert Node.eq(ex_lifted.doc, doc)
+    end
+  end
+
+  # ── Category G: prosemirror-tables Conformance ───────────────────────
+
+  describe "Category G: prosemirror-tables conformance" do
+    defp sample_table_doc(schema) do
+      Schema.node(schema, "doc", nil, [
+        Schema.node(schema, "table", nil, [
+          Schema.node(schema, "table_row", nil, [
+            Schema.node(schema, "table_header", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "H1")])
+            ]),
+            Schema.node(schema, "table_header", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "H2")])
+            ])
+          ]),
+          Schema.node(schema, "table_row", nil, [
+            Schema.node(schema, "table_cell", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "A1")])
+            ]),
+            Schema.node(schema, "table_cell", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "B1")])
+            ])
+          ]),
+          Schema.node(schema, "table_row", nil, [
+            Schema.node(schema, "table_cell", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "A2")])
+            ]),
+            Schema.node(schema, "table_cell", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "B2")])
+            ])
+          ])
+        ])
+      ])
+    end
+
+    test "TableMap.get/1 grid width, height, cell offsets, and problems match JS TableMap.get", %{
+      oracle: oracle,
+      tables_schema: tables_schema
+    } do
+      # Merged + jagged table with missing cell in row 2
+      jagged_doc =
+        Schema.node(tables_schema, "doc", nil, [
+          Schema.node(tables_schema, "table", nil, [
+            Schema.node(tables_schema, "table_row", nil, [
+              Schema.node(tables_schema, "table_cell", %{"colspan" => 2, "rowspan" => 1}, [
+                Schema.node(tables_schema, "paragraph", nil, [Schema.text(tables_schema, "Wide")])
+              ]),
+              Schema.node(tables_schema, "table_cell", nil, [
+                Schema.node(tables_schema, "paragraph", nil, [Schema.text(tables_schema, "C3")])
+              ])
+            ]),
+            Schema.node(tables_schema, "table_row", nil, [
+              Schema.node(tables_schema, "table_cell", nil, [
+                Schema.node(tables_schema, "paragraph", nil, [Schema.text(tables_schema, "Only1")])
+              ])
+            ])
+          ])
+        ])
+
+      table = Node.child(jagged_doc, 0)
+      ex_map = TableMap.get(table)
+
+      js_map =
+        oracle!(
+          oracle,
+          "table_op",
+          %{command: "tableMap", doc: Node.to_json(jagged_doc), tablePos: 0},
+          "tables"
+        )
+
+      assert ex_map.width == js_map["width"]
+      assert ex_map.height == js_map["height"]
+      # JS TableMap fills missing jagged-row slots with 0 while Elixir uses nil
+      assert Enum.map(ex_map.map, &(&1 || 0)) == js_map["map"]
+      assert length(ex_map.problems) == length(js_map["problems"])
+    end
+
+    test "Tables.fix_tables/1 repairs jagged rows identically to JS prosemirror-tables fixTables",
+         %{oracle: oracle, tables_schema: tables_schema} do
+      jagged_doc =
+        Schema.node(tables_schema, "doc", nil, [
+          Schema.node(tables_schema, "table", nil, [
+            Schema.node(tables_schema, "table_row", nil, [
+              Schema.node(tables_schema, "table_cell", nil, [
+                Schema.node(tables_schema, "paragraph", nil, [Schema.text(tables_schema, "A")])
+              ]),
+              Schema.node(tables_schema, "table_cell", nil, [
+                Schema.node(tables_schema, "paragraph", nil, [Schema.text(tables_schema, "B")])
+              ]),
+              Schema.node(tables_schema, "table_cell", nil, [
+                Schema.node(tables_schema, "paragraph", nil, [Schema.text(tables_schema, "C")])
+              ])
+            ]),
+            Schema.node(tables_schema, "table_row", nil, [
+              Schema.node(tables_schema, "table_cell", nil, [
+                Schema.node(tables_schema, "paragraph", nil, [Schema.text(tables_schema, "D")])
+              ])
+            ])
+          ])
+        ])
+
+      {:ok, ex_fixed} = Tables.fix_tables(jagged_doc)
+
+      js_fixed =
+        oracle!(
+          oracle,
+          "table_op",
+          %{command: "fixTables", doc: Node.to_json(jagged_doc)},
+          "tables"
+        )
+
+      assert js_fixed["fixed"] == true
+      assert Node.to_json(ex_fixed.doc) == js_fixed["doc"]
+    end
+
+    test "row and column operations (add/delete row & column) match JS prosemirror-tables", %{
+      oracle: oracle,
+      tables_schema: tables_schema
+    } do
+      doc = sample_table_doc(tables_schema)
+      doc_json = Node.to_json(doc)
+
+      # Locate cell "A1" inside row 1 (table start=1, row0 size=14, row1 open=15, cell A1 open=16, p open=17, text=18)
+      table = Node.child(doc, 0)
+      map = TableMap.get(table)
+      a1_cell_pos = 1 + Enum.at(map.map, 2)
+      a1_text_pos = a1_cell_pos + 2
+
+      ops = [
+        {:add_row_before, "addRowBefore"},
+        {:add_row_after, "addRowAfter"},
+        {:delete_row, "deleteRow"},
+        {:add_column_before, "addColumnBefore"},
+        {:add_column_after, "addColumnAfter"},
+        {:delete_column, "deleteColumn"}
+      ]
+
+      for {ex_fn, js_cmd} <- ops do
+        {:ok, ex_tr} = apply(Tables, ex_fn, [Transform.new(doc), a1_text_pos])
+
+        js_res =
+          oracle!(
+            oracle,
+            "table_op",
+            %{command: js_cmd, doc: doc_json, from: a1_text_pos},
+            "tables"
+          )
+
+        assert js_res["applied"] == true, "JS #{js_cmd} did not apply"
+        assert Node.to_json(ex_tr.doc) == js_res["doc"], "Mismatch on #{ex_fn} / #{js_cmd}"
+      end
+    end
+
+    test "merge_cells and split_cell match JS prosemirror-tables", %{
+      oracle: oracle,
+      tables_schema: tables_schema
+    } do
+      doc = sample_table_doc(tables_schema)
+      table = Node.child(doc, 0)
+      map = TableMap.get(table)
+      # Cells in row 1..2: A1 (idx 2), B1 (idx 3), A2 (idx 4), B2 (idx 5)
+      a1_cell = 1 + Enum.at(map.map, 2)
+      b2_cell = 1 + Enum.at(map.map, 5)
+
+      {:ok, ex_merged} = Tables.merge_cells(Transform.new(doc), a1_cell + 2, b2_cell + 2)
+
+      js_merged =
+        oracle!(
+          oracle,
+          "table_op",
+          %{
+            command: "mergeCells",
+            doc: Node.to_json(doc),
+            anchorCell: a1_cell,
+            headCell: b2_cell
+          },
+          "tables"
+        )
+
+      assert js_merged["applied"] == true
+      assert Node.to_json(ex_merged.doc) == js_merged["doc"]
+
+      # Now split the merged 2x2 cell back!
+      {:ok, ex_split} = Tables.split_cell(Transform.new(ex_merged.doc), a1_cell + 2)
+
+      js_split =
+        oracle!(
+          oracle,
+          "table_op",
+          %{command: "splitCell", doc: js_merged["doc"], from: a1_cell + 2},
+          "tables"
+        )
+
+      assert js_split["applied"] == true
+      assert Node.to_json(ex_split.doc) == js_split["doc"]
+    end
+
+    test "toggle_header_row, toggle_header_column, toggle_header_cell, and set_cell_attr match JS",
+         %{oracle: oracle, tables_schema: tables_schema} do
+      doc = sample_table_doc(tables_schema)
+      doc_json = Node.to_json(doc)
+      table = Node.child(doc, 0)
+      map = TableMap.get(table)
+      a1_text_pos = 1 + Enum.at(map.map, 2) + 2
+
+      for {ex_fn, js_cmd} <- [
+            {:toggle_header_row, "toggleHeaderRow"},
+            {:toggle_header_column, "toggleHeaderColumn"},
+            {:toggle_header_cell, "toggleHeaderCell"}
+          ] do
+        {:ok, ex_tr} = apply(Tables, ex_fn, [Transform.new(doc), a1_text_pos])
+
+        js_res =
+          oracle!(
+            oracle,
+            "table_op",
+            %{command: js_cmd, doc: doc_json, from: a1_text_pos},
+            "tables"
+          )
+
+        assert js_res["applied"] == true
+        assert Node.to_json(ex_tr.doc) == js_res["doc"], "Mismatch on #{ex_fn} / #{js_cmd}"
+      end
+
+      {:ok, ex_attr} = Tables.set_cell_attr(Transform.new(doc), a1_text_pos, "colwidth", [200])
+
+      js_attr =
+        oracle!(
+          oracle,
+          "table_op",
+          %{
+            command: "setCellAttr",
+            doc: doc_json,
+            from: a1_text_pos,
+            attr: "colwidth",
+            value: [200]
+          },
+          "tables"
+        )
+
+      assert js_attr["applied"] == true
+      assert Node.to_json(ex_attr.doc) == js_attr["doc"]
     end
   end
 end
