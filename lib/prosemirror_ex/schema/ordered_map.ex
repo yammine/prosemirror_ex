@@ -7,9 +7,11 @@ defmodule ProsemirrorEx.Schema.OrderedMap do
   mark specifications where declaration order is significant (e.g., default
   block type selection and `MarkType.rank`).
 
-  Implements `@behaviour Access` (`om[key]`, `get_in/2`, `pop_in/2`) and
+  Implements `@behaviour Access` (`om[key]`, `get_in/2`, `pop_in/2`),
   `Enumerable` (yielding `{key, value}` pairs, so an `%OrderedMap{}` can be
-  passed directly to `ProsemirrorEx.Model.Schema.new/1` or `Enum` functions).
+  passed directly to `ProsemirrorEx.Model.Schema.new/1` or `Enum` functions),
+  `Collectable` (`Enum.into/2`, `for ..., into: OrderedMap.new()`), and
+  `Inspect`.
   """
 
   @behaviour Access
@@ -19,7 +21,7 @@ defmodule ProsemirrorEx.Schema.OrderedMap do
   @type entry :: {key(), value()}
   @type input :: t() | [entry()] | map() | nil
 
-  @type t :: %__MODULE__{entries: [entry()]}
+  @opaque t :: %__MODULE__{entries: [entry()]}
 
   defstruct entries: []
 
@@ -313,14 +315,58 @@ defmodule ProsemirrorEx.Schema.OrderedMap do
   end
 
   defimpl Enumerable do
-    def count(%{entries: entries}), do: {:ok, length(entries)}
+    alias ProsemirrorEx.Schema.OrderedMap
+
+    def count(om), do: {:ok, OrderedMap.size(om)}
 
     def member?(_om, _element), do: {:error, __MODULE__}
 
     def slice(_om), do: {:error, __MODULE__}
 
-    def reduce(%{entries: entries}, acc, fun) do
-      Enumerable.List.reduce(entries, acc, fun)
+    def reduce(om, acc, fun) do
+      Enumerable.List.reduce(OrderedMap.to_list(om), acc, fun)
+    end
+  end
+
+  defimpl Collectable do
+    alias ProsemirrorEx.Schema.OrderedMap
+
+    def into(original) do
+      collector_fun = fn
+        om_acc, {:cont, {key, value}} ->
+          OrderedMap.put(om_acc, key, value)
+
+        _om_acc, {:cont, other} ->
+          raise ArgumentError,
+                "Expected {key, value} tuple when collecting into OrderedMap, got: #{inspect(other)}"
+
+        om_acc, :done ->
+          om_acc
+
+        _om_acc, :halt ->
+          :ok
+      end
+
+      {original, collector_fun}
+    end
+  end
+
+  defimpl Inspect do
+    import Inspect.Algebra
+
+    alias ProsemirrorEx.Schema.OrderedMap
+
+    def inspect(om, %Inspect.Opts{} = opts) do
+      opts = %Inspect.Opts{opts | charlists: :as_lists}
+
+      container_doc(
+        "#ProsemirrorEx.Schema.OrderedMap<[",
+        OrderedMap.to_list(om),
+        "]>",
+        opts,
+        &to_doc/2,
+        separator: ","
+      )
     end
   end
 end

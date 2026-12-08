@@ -56,7 +56,7 @@ defmodule ProsemirrorEx.Markdown.Parser do
 
     inline_opts =
       opts
-      |> Keyword.take([:sanitize_urls, :allowed_schemes, :allow_data_images])
+      |> Keyword.take([:sanitize_urls, :allowed_schemes, :allow_data_images, :max_inline_nesting])
       |> Keyword.put(:strikethrough, strike?)
 
     %{
@@ -215,15 +215,14 @@ defmodule ProsemirrorEx.Markdown.Parser do
     |> Enum.reduce([], fn inline, acc_rev ->
       append_inline(inline, active_marks, parent_type, ctx, acc_rev)
     end)
-    |> Enum.reverse()
+    |> finalize_inline_rev(ctx.schema, [])
   end
 
   defp append_inline({:text, ""}, _marks, _parent_type, _ctx, acc_rev), do: acc_rev
 
-  defp append_inline({:text, str}, marks, parent_type, ctx, acc_rev) do
+  defp append_inline({:text, str}, marks, parent_type, _ctx, acc_rev) do
     allowed = NodeType.allowed_marks(parent_type, marks)
-    node = Schema.text(ctx.schema, copy_if_pinned(str), allowed)
-    prepend_or_merge_inline(node, acc_rev, ctx.schema)
+    prepend_or_merge_text(copy_if_pinned(str), allowed, acc_rev)
   end
 
   defp append_inline({:soft_break}, marks, parent_type, ctx, acc_rev) do
@@ -231,8 +230,7 @@ defmodule ProsemirrorEx.Markdown.Parser do
       acc_rev
     else
       allowed = NodeType.allowed_marks(parent_type, marks)
-      node = Schema.text(ctx.schema, ctx.softbreak_str, allowed)
-      prepend_or_merge_inline(node, acc_rev, ctx.schema)
+      prepend_or_merge_text(ctx.softbreak_str, allowed, acc_rev)
     end
   end
 
@@ -245,8 +243,7 @@ defmodule ProsemirrorEx.Markdown.Parser do
 
       nil ->
         allowed = NodeType.allowed_marks(parent_type, marks)
-        node = Schema.text(ctx.schema, "\n", allowed)
-        prepend_or_merge_inline(node, acc_rev, ctx.schema)
+        prepend_or_merge_text("\n", allowed, acc_rev)
     end
   end
 
@@ -255,8 +252,7 @@ defmodule ProsemirrorEx.Markdown.Parser do
   defp append_inline({:code, str}, marks, parent_type, ctx, acc_rev) do
     next_marks = add_role_mark(marks, :code, nil, ctx)
     allowed = NodeType.allowed_marks(parent_type, next_marks)
-    node = Schema.text(ctx.schema, copy_if_pinned(str), allowed)
-    prepend_or_merge_inline(node, acc_rev, ctx.schema)
+    prepend_or_merge_text(copy_if_pinned(str), allowed, acc_rev)
   end
 
   defp append_inline({role, children}, marks, parent_type, ctx, acc_rev)
@@ -286,8 +282,7 @@ defmodule ProsemirrorEx.Markdown.Parser do
       nil ->
         if alt != "" do
           allowed = NodeType.allowed_marks(parent_type, marks)
-          node = Schema.text(ctx.schema, copy_if_pinned(alt), allowed)
-          prepend_or_merge_inline(node, acc_rev, ctx.schema)
+          prepend_or_merge_text(copy_if_pinned(alt), allowed, acc_rev)
         else
           acc_rev
         end
@@ -342,16 +337,39 @@ defmodule ProsemirrorEx.Markdown.Parser do
       else: attrs
   end
 
-  defp prepend_or_merge_inline(node, [prev | rest], schema) do
-    if Node.is_text(prev) and Node.is_text(node) and Node.same_markup(prev, node) do
-      merged = Schema.text(schema, prev.text <> node.text, prev.marks)
-      [merged | rest]
+  defp prepend_or_merge_text(text, marks, [{:text_buf, prev_marks, chunks} | rest]) do
+    if Mark.same_set(prev_marks, marks) do
+      [{:text_buf, prev_marks, [text | chunks]} | rest]
     else
-      [node, prev | rest]
+      [{:text_buf, marks, [text]}, {:text_buf, prev_marks, chunks} | rest]
     end
   end
 
-  defp prepend_or_merge_inline(node, [], _schema), do: [node]
+  defp prepend_or_merge_text(text, marks, acc_rev) do
+    [{:text_buf, marks, [text]} | acc_rev]
+  end
+
+  defp prepend_or_merge_inline(%Node{text: text, marks: marks}, acc_rev)
+       when is_binary(text) do
+    prepend_or_merge_text(text, marks || [], acc_rev)
+  end
+
+  defp prepend_or_merge_inline(node, acc_rev), do: [node | acc_rev]
+
+  defp finalize_inline_rev([], _schema, acc), do: acc
+
+  defp finalize_inline_rev([{:text_buf, marks, [single]} | rest], schema, acc) do
+    finalize_inline_rev(rest, schema, [Schema.text(schema, single, marks) | acc])
+  end
+
+  defp finalize_inline_rev([{:text_buf, marks, chunks} | rest], schema, acc) do
+    text = chunks |> Enum.reverse() |> IO.iodata_to_binary()
+    finalize_inline_rev(rest, schema, [Schema.text(schema, text, marks) | acc])
+  end
+
+  defp finalize_inline_rev([node | rest], schema, acc) do
+    finalize_inline_rev(rest, schema, [node | acc])
+  end
 
   # ── ContentMatch Tree Validation & Wrapping ──────────────────────────
 
@@ -460,13 +478,13 @@ defmodule ProsemirrorEx.Markdown.Parser do
         fit_inline_child(child, match, parent_type, ctx, acc_rev)
       end)
 
-    Enum.reverse(rev_kept)
+    finalize_inline_rev(rev_kept, ctx.schema, [])
   end
 
   defp fit_inline_child(child, match, parent_type, ctx, acc_rev) do
     case ContentMatch.match_type(match, child.type) do
       %ContentMatch{} = next_match ->
-        {prepend_or_merge_inline(child, acc_rev, ctx.schema), next_match}
+        {prepend_or_merge_inline(child, acc_rev), next_match}
 
       nil ->
         degrade_disallowed_inline(child, match, parent_type, ctx, acc_rev)
@@ -480,29 +498,32 @@ defmodule ProsemirrorEx.Markdown.Parser do
       {acc_rev, match}
     else
       allowed = NodeType.allowed_marks(parent_type, child.marks || [])
-      text_node = Schema.text(ctx.schema, text_str, allowed)
-      place_fallback_text_node(text_node, match, ctx.schema, acc_rev)
+      place_fallback_text_node(text_str, allowed, match, ctx.schema, acc_rev)
     end
   end
 
-  defp place_fallback_text_node(text_node, match, schema, [prev | _] = acc_rev) do
-    if Node.is_text(prev) and Node.same_markup(prev, text_node) do
-      {prepend_or_merge_inline(text_node, acc_rev, schema), match}
+  defp place_fallback_text_node(text_str, marks, match, schema, [
+         {:text_buf, prev_marks, chunks} | rest
+       ]) do
+    if Mark.same_set(prev_marks, marks) do
+      {[{:text_buf, prev_marks, [text_str | chunks]} | rest], match}
     else
-      try_append_text_node(text_node, match, schema, acc_rev)
+      try_append_text_node(text_str, marks, match, schema, [
+        {:text_buf, prev_marks, chunks} | rest
+      ])
     end
   end
 
-  defp place_fallback_text_node(text_node, match, schema, []) do
-    try_append_text_node(text_node, match, schema, [])
+  defp place_fallback_text_node(text_str, marks, match, schema, acc_rev) do
+    try_append_text_node(text_str, marks, match, schema, acc_rev)
   end
 
-  defp try_append_text_node(text_node, match, schema, acc_rev) do
+  defp try_append_text_node(text_str, marks, match, schema, acc_rev) do
     case Map.get(schema.nodes, "text") do
       %NodeType{} = text_type ->
         case ContentMatch.match_type(match, text_type) do
           %ContentMatch{} = next_match ->
-            {prepend_or_merge_inline(text_node, acc_rev, schema), next_match}
+            {prepend_or_merge_text(text_str, marks, acc_rev), next_match}
 
           nil ->
             {acc_rev, match}

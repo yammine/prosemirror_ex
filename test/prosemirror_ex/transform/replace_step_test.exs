@@ -443,4 +443,49 @@ defmodule ProsemirrorEx.Transform.ReplaceStepTest do
       assert ReplaceAroundStep.map(step, map) == nil
     end
   end
+
+  describe "C1 UTF-16 surrogate-splitting guard" do
+    test "ReplaceStep zero-width insert and range edits at mid-surrogate pos 2 fail without corrupting emoji" do
+      schema = test_schema()
+      {emoji_doc, _} = doc([p(["😀"])])
+      ins_slice = Slice.new(Fragment.from(Schema.text(schema, "X")), 0, 0)
+
+      # Zero-width insert at mid-surrogate pos 2
+      zero_width = ReplaceStep.apply(ReplaceStep.new(2, 2, ins_slice), emoji_doc)
+      assert zero_width.doc == nil
+      assert zero_width.failed == "Position splits a UTF-16 surrogate pair"
+
+      # Deleting half a surrogate pair
+      left_half = ReplaceStep.apply(ReplaceStep.new(1, 2, Slice.empty()), emoji_doc)
+      assert left_half.doc == nil
+      assert left_half.failed == "Position splits a UTF-16 surrogate pair"
+
+      right_half = ReplaceStep.apply(ReplaceStep.new(2, 3, Slice.empty()), emoji_doc)
+      assert right_half.doc == nil
+      assert right_half.failed == "Position splits a UTF-16 surrogate pair"
+
+      # Original document remains intact; valid boundary insert before/after emoji succeeds
+      assert Node.text_content(emoji_doc) == "😀"
+      after_ok = ReplaceStep.apply(ReplaceStep.new(3, 3, ins_slice), emoji_doc)
+      assert after_ok.failed == nil
+      assert Node.text_content(after_ok.doc) == "😀X"
+    end
+
+    test "ReplaceAroundStep fails cleanly when any boundary (from, to, gap_from, gap_to) splits a surrogate pair" do
+      {emoji_doc, _} = doc([p(["😀"])])
+
+      for {from, to, gap_from, gap_to} <- [
+            {2, 3, 2, 3},
+            {1, 2, 1, 2},
+            {1, 3, 2, 3},
+            {1, 3, 1, 2},
+            {1, 3, 2, 2}
+          ] do
+        step = ReplaceAroundStep.new(from, to, gap_from, gap_to, Slice.empty(), 0)
+        res = ReplaceAroundStep.apply(step, emoji_doc)
+        assert res.doc == nil
+        assert res.failed == "Position splits a UTF-16 surrogate pair"
+      end
+    end
+  end
 end

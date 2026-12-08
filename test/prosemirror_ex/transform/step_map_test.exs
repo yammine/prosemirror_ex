@@ -204,31 +204,46 @@ defmodule ProsemirrorEx.Transform.StepMapTest do
     end
   end
 
-  describe "pure insertion del_info" do
-    test "pure insertion at pos = 0 sets del_info = 0" do
+  describe "pure insertion del_info (JS prosemirror-transform@1.11.0 parity)" do
+    test "pure insertion at pos = 0 sets DEL_AFTER (not DEL_SIDE)" do
       map = StepMap.new([0, 0, 7])
 
       for assoc <- [-1, 1] do
         res = StepMap.map_result(map, 0, assoc)
-        assert res.del_info == 0
+        assert res.del_info == MapResult.del_after()
         assert res.recover == nil
         refute MapResult.deleted?(res)
         refute MapResult.deleted_before?(res)
-        refute MapResult.deleted_after?(res)
+        assert MapResult.deleted_after?(res)
         refute MapResult.deleted_across?(res)
         assert res.pos == if(assoc < 0, do: 0, else: 7)
       end
     end
 
-    test "pure insertion at non-zero pos sets del_info = 0" do
+    test "pure insertion at non-zero start sets DEL_AFTER at pos == start and 0 elsewhere" do
       map = StepMap.new([5, 0, 3])
       res_pos = StepMap.map_result(map, 5, 1)
       res_neg = StepMap.map_result(map, 5, -1)
 
-      assert res_pos.del_info == 0
+      assert res_pos.del_info == MapResult.del_after()
+      assert MapResult.deleted_after?(res_pos)
+      refute MapResult.deleted?(res_pos)
       assert res_pos.pos == 8
-      assert res_neg.del_info == 0
+
+      assert res_neg.del_info == MapResult.del_after()
+      assert MapResult.deleted_after?(res_neg)
+      refute MapResult.deleted?(res_neg)
       assert res_neg.pos == 5
+
+      res_before = StepMap.map_result(map, 4, 1)
+      assert res_before.del_info == 0
+      refute MapResult.deleted_after?(res_before)
+      assert res_before.pos == 4
+
+      res_after = StepMap.map_result(map, 6, 1)
+      assert res_after.del_info == 0
+      refute MapResult.deleted_after?(res_after)
+      assert res_after.pos == 9
     end
   end
 

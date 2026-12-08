@@ -14,6 +14,7 @@ defmodule ProsemirrorEx.Model.Slice do
   alias ProsemirrorEx.Model.RangeError, as: PmRangeError
   alias ProsemirrorEx.Model.Schema
 
+  @enforce_keys [:content, :open_start, :open_end]
   defstruct [:content, :open_start, :open_end]
 
   @type t :: %__MODULE__{
@@ -84,34 +85,48 @@ defmodule ProsemirrorEx.Model.Slice do
     end
   end
 
-  @doc "Deserialize a slice from its JSON representation."
-  @spec from_json(term(), term(), keyword()) :: t()
+  @doc """
+  Deserialize a slice from its JSON representation.
+
+  ## Options
+
+  - `:insert` — optional non-negative insert offset (used by `ReplaceAroundStep`)
+  - `:max_depth` — maximum allowed node nesting depth (default `128`, or
+    `:infinity` / `nil` for unlimited)
+  """
+  @spec from_json(Schema.t(), term(), keyword()) :: t()
   def from_json(schema, json, opts \\ [])
 
   def from_json(_schema, nil, opts) do
+    {insert, _max_depth} = parse_from_json_opts!(opts)
     slice = empty()
-    validate_insert_opt!(slice, Keyword.get(opts, :insert))
+    validate_insert_opt!(slice, insert)
     slice
   end
 
   def from_json(_schema, json, opts) when json == %{} do
+    {insert, _max_depth} = parse_from_json_opts!(opts)
     slice = empty()
-    validate_insert_opt!(slice, Keyword.get(opts, :insert))
+    validate_insert_opt!(slice, insert)
     slice
   end
 
   def from_json(schema, json, opts) when is_map(json) and not is_struct(json) do
+    {insert, max_depth} = parse_from_json_opts!(opts)
     open_start = parse_open_depth(json, "openStart")
     open_end = parse_open_depth(json, "openEnd")
 
-    content = Fragment.from_json_in_slice(schema, Map.get(json, "content"))
+    if is_integer(max_depth) and (open_start > max_depth or open_end > max_depth) do
+      raise ArgumentError, "Maximum nesting depth (#{max_depth}) exceeded"
+    end
+
+    content = Fragment.from_json_at_depth(schema, Map.get(json, "content"), false, 1, max_depth)
     slice = new(content, open_start, open_end)
 
     if size(slice) < 0 do
       raise ArgumentError, "Invalid input for Slice.fromJSON"
     end
 
-    insert = Keyword.get(opts, :insert)
     validate_insert_opt!(slice, insert)
     validate_slice!(slice, insert)
     slice
@@ -124,16 +139,19 @@ defmodule ProsemirrorEx.Model.Slice do
   @doc """
   Safely deserialize a slice from its JSON representation.
 
+  Accepts the same options as `from_json/3` (e.g., `:insert`, `:max_depth`).
   Returns `{:ok, slice}` on success or `{:error, reason}` on invalid input.
   """
   @spec decode(Schema.t(), term(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def decode(schema, json, opts \\ [])
 
-  def decode(%Schema{} = schema, json, opts) do
+  def decode(%Schema{} = schema, json, opts) when is_list(opts) do
     {:ok, from_json(schema, json, opts)}
   rescue
     e -> {:error, Exception.message(e)}
   end
+
+  def decode(%Schema{}, _json, _opts), do: {:error, "Invalid options for Slice.decode"}
 
   def decode(_schema, _json, _opts), do: {:error, "Invalid schema"}
 
@@ -142,6 +160,23 @@ defmodule ProsemirrorEx.Model.Slice do
   """
   @spec decode!(Schema.t(), term(), keyword()) :: t()
   def decode!(schema, json, opts \\ []), do: from_json(schema, json, opts)
+
+  defp parse_from_json_opts!(opts) do
+    unless Keyword.keyword?(opts) do
+      raise ArgumentError, "Invalid options for Slice.fromJSON"
+    end
+
+    validated = Keyword.validate!(opts, [:insert, :max_depth])
+    insert = Keyword.get(validated, :insert)
+
+    max_depth =
+      case Keyword.fetch(validated, :max_depth) do
+        :error -> PmNode.default_max_depth()
+        {:ok, val} -> PmNode.validate_max_depth!(val)
+      end
+
+    {insert, max_depth}
+  end
 
   defp parse_open_depth(json, key) do
     case Map.get(json, key) do
@@ -311,77 +346,105 @@ defmodule ProsemirrorEx.Model.Slice do
 
   defp validate_slice_node!(node, on_start?, on_end?, open_start, open_end, child_insert, depth) do
     if PmNode.is_leaf(node) do
-      if on_start? or on_end? do
-        raise ArgumentError, "Invalid open depth for leaf node #{node.type.name}"
-      end
-
-      :ok
+      validate_leaf_slice_node!(node, on_start?, on_end?)
     else
-      child_content = node.content || Fragment.empty()
-      child_count = Fragment.child_count(child_content)
+      validate_container_slice_node!(
+        node,
+        on_start?,
+        on_end?,
+        open_start,
+        open_end,
+        child_insert,
+        depth
+      )
+    end
+  end
 
-      if on_start? and depth < open_start and child_count == 0 do
-        raise ArgumentError, "Invalid openStart depth for Slice.fromJSON"
+  defp validate_leaf_slice_node!(node, on_start?, on_end?) do
+    if on_start? or on_end? do
+      raise ArgumentError, "Invalid open depth for leaf node #{node.type.name}"
+    end
+
+    if PmNode.is_text(node) and not String.valid?(node.text) do
+      raise ArgumentError, "Text node contains invalid UTF-8"
+    end
+
+    :ok
+  end
+
+  defp validate_container_slice_node!(
+         node,
+         on_start?,
+         on_end?,
+         open_start,
+         open_end,
+         child_insert,
+         depth
+       ) do
+    child_content = node.content || Fragment.empty()
+    child_count = Fragment.child_count(child_content)
+
+    if on_start? and depth < open_start and child_count == 0 do
+      raise ArgumentError, "Invalid openStart depth for Slice.fromJSON"
+    end
+
+    if on_end? and depth < open_end and child_count == 0 do
+      raise ArgumentError, "Invalid openEnd depth for Slice.fromJSON"
+    end
+
+    Enum.each(child_content.content, fn gc ->
+      unless NodeType.allows_marks(node.type, gc.marks || []) do
+        raise ArgumentError, "Invalid content for node #{node.type.name}: disallowed mark"
       end
+    end)
 
-      if on_end? and depth < open_end and child_count == 0 do
-        raise ArgumentError, "Invalid openEnd depth for Slice.fromJSON"
+    if child_insert != nil do
+      case locate_insert(child_content.content, child_insert) do
+        {:inside_element, _idx} ->
+          validate_node_content_match!(node, child_content, on_start?, on_end?)
+
+          validate_fragment!(
+            child_content,
+            on_start?,
+            on_end?,
+            open_start,
+            open_end,
+            child_insert,
+            depth + 1
+          )
+
+        {:at_boundary, prefix_end, suffix_start} ->
+          validate_content_with_gap!(
+            node,
+            child_content,
+            on_start?,
+            on_end?,
+            prefix_end,
+            suffix_start
+          )
+
+          validate_fragment!(
+            child_content,
+            on_start?,
+            on_end?,
+            open_start,
+            open_end,
+            nil,
+            depth + 1
+          )
       end
+    else
+      validate_node_content_match!(node, child_content, on_start?, on_end?)
 
-      Enum.each(child_content.content, fn gc ->
-        unless NodeType.allows_marks(node.type, gc.marks || []) do
-          raise ArgumentError, "Invalid content for node #{node.type.name}: disallowed mark"
-        end
-      end)
-
-      if child_insert != nil do
-        case locate_insert(child_content.content, child_insert) do
-          {:inside_element, _idx} ->
-            validate_node_content_match!(node, child_content, on_start?, on_end?)
-
-            validate_fragment!(
-              child_content,
-              on_start?,
-              on_end?,
-              open_start,
-              open_end,
-              child_insert,
-              depth + 1
-            )
-
-          {:at_boundary, prefix_end, suffix_start} ->
-            validate_content_with_gap!(
-              node,
-              child_content,
-              on_start?,
-              on_end?,
-              prefix_end,
-              suffix_start
-            )
-
-            validate_fragment!(
-              child_content,
-              on_start?,
-              on_end?,
-              open_start,
-              open_end,
-              nil,
-              depth + 1
-            )
-        end
-      else
-        validate_node_content_match!(node, child_content, on_start?, on_end?)
-
-        validate_fragment!(
-          child_content,
-          on_start?,
-          on_end?,
-          open_start,
-          open_end,
-          nil,
-          depth + 1
-        )
-      end
+      validate_fragment!(
+        child_content,
+        on_start?,
+        on_end?,
+        open_start,
+        open_end,
+        nil,
+        depth + 1
+      )
     end
   end
 

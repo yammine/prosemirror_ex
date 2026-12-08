@@ -150,12 +150,12 @@ defmodule ProsemirrorEx.Model.FragmentTest do
 
     test "raises on out of range index" do
       frag = Fragment.from_array([text_node("hi")])
-      assert_raise RuntimeError, fn -> Fragment.child(frag, 5) end
+      assert_raise ProsemirrorEx.Model.RangeError, fn -> Fragment.child(frag, 5) end
     end
 
     test "raises on negative index" do
       frag = Fragment.from_array([text_node("hi")])
-      assert_raise RuntimeError, fn -> Fragment.child(frag, -1) end
+      assert_raise ProsemirrorEx.Model.RangeError, fn -> Fragment.child(frag, -1) end
     end
   end
 

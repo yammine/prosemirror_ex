@@ -163,6 +163,7 @@ defmodule ProsemirrorEx.MixProject do
           ProsemirrorEx.JSON
         ],
         Ecto: [
+          ProsemirrorEx.Ecto,
           ProsemirrorEx.Ecto.Type,
           ProsemirrorEx.Ecto.Validators
         ],

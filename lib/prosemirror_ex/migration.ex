@@ -53,6 +53,8 @@ defmodule ProsemirrorEx.Migration do
   alias ProsemirrorEx.Model.Node, as: PmNode
   alias ProsemirrorEx.Model.Schema
 
+  @default_max_depth 128
+
   @type json_node :: %{optional(String.t()) => term()}
   @type json_mark :: %{optional(String.t()) => term()}
 
@@ -133,7 +135,7 @@ defmodule ProsemirrorEx.Migration do
 
   @doc """
   Returns a 1-arity upcaster function that recursively walks all nodes in a
-  ProseMirror JSON tree using `fun`. See `walk_nodes/2`.
+  ProseMirror JSON tree using `fun`. See `walk_nodes/2-3`.
   """
   @spec walk_nodes(node_transform()) :: upcaster_fun()
   def walk_nodes(fun) when is_function(fun, 1) do
@@ -142,7 +144,8 @@ defmodule ProsemirrorEx.Migration do
 
   @doc """
   Recursively transforms every node map in a ProseMirror JSON tree in
-  post-order (children are transformed before their parent).
+  post-order (children are transformed before their parent), or returns a
+  1-arity upcaster function when called as `walk_nodes(fun, opts)`.
 
   `fun` receives a node map and may return:
 
@@ -151,23 +154,40 @@ defmodule ProsemirrorEx.Migration do
   - a list of node maps to splice into the parent's `"content"` list (useful
     for unwrapping deprecated container nodes).
 
+  Enforces a bounded nesting depth (default `:max_depth` of `#{@default_max_depth}`),
+  raising `ArgumentError` if exceeded (which `migrate/3` converts to `{:error, reason}`).
   Non-map inputs are returned unchanged.
+
+  ## Options
+
+  - `:max_depth` — positive integer maximum nesting depth (default `#{@default_max_depth}`).
   """
+  @spec walk_nodes(node_transform(), keyword()) :: upcaster_fun()
   @spec walk_nodes(term(), node_transform()) :: term()
-  def walk_nodes(json, fun) when is_map(json) and not is_struct(json) and is_function(fun, 1) do
-    node_with_children =
-      case Map.fetch(json, "content") do
-        {:ok, children} when is_list(children) ->
-          Map.put(json, "content", walk_children(children, fun))
-
-        _ ->
-          json
-      end
-
-    fun.(node_with_children)
+  def walk_nodes(fun, opts) when is_function(fun, 1) and is_list(opts) do
+    max_depth = parse_walk_max_depth!(opts)
+    fn json -> walk_nodes(json, fun, max_depth: max_depth) end
   end
 
-  def walk_nodes(other, fun) when is_function(fun, 1), do: other
+  def walk_nodes(json, fun) when is_function(fun, 1) do
+    walk_nodes(json, fun, [])
+  end
+
+  @doc """
+  Recursively transforms every node map in `json` using `fun` with options
+  (see `walk_nodes/2`).
+  """
+  @spec walk_nodes(term(), node_transform(), keyword()) :: term()
+  def walk_nodes(json, fun, opts)
+      when is_map(json) and not is_struct(json) and is_function(fun, 1) and is_list(opts) do
+    max_depth = parse_walk_max_depth!(opts)
+    do_walk_nodes(json, fun, 1, max_depth)
+  end
+
+  def walk_nodes(other, fun, opts) when is_function(fun, 1) and is_list(opts) do
+    _ = parse_walk_max_depth!(opts)
+    other
+  end
 
   @doc """
   Returns a 1-arity upcaster function that recursively transforms all mark maps
@@ -255,7 +275,12 @@ defmodule ProsemirrorEx.Migration do
       case Map.fetch(node, "marks") do
         {:ok, marks} when is_list(marks) ->
           {updated_marks, changed?} = rename_mark_list(marks, old_type, new_type)
-          final_marks = if changed?, do: Enum.uniq(updated_marks), else: updated_marks
+
+          final_marks =
+            if changed?,
+              do: Enum.uniq_by(updated_marks, &canonical_mark_key/1),
+              else: updated_marks
+
           Map.put(node, "marks", final_marks)
 
         _ ->
@@ -402,10 +427,10 @@ defmodule ProsemirrorEx.Migration do
 
   `opts` may be a keyword list or a `{from_version, to_version}` tuple:
 
-  - `:from` / `:from_version` — starting schema version (defaults to the unique
-    root version of the chain when omitted).
-  - `:to` / `:to_version` — target schema version (defaults to the unique
-    terminal version of the chain when omitted).
+  - `:from` — starting schema version (defaults to the unique root version of
+    the chain when omitted).
+  - `:to` — target schema version (defaults to the unique terminal version of
+    the chain when omitted).
 
   When `from_version == to_version`, returns `[]` (no-op). Raises
   `ArgumentError` if no migration path exists between `from_version` and
@@ -556,10 +581,39 @@ defmodule ProsemirrorEx.Migration do
 
   # ── Internal Helpers: Tree & Mark Walking ────────────────────────────
 
-  defp walk_children(children, fun) do
+  defp parse_walk_max_depth!(opts) do
+    validated = Keyword.validate!(opts, max_depth: @default_max_depth)
+    max_depth = Keyword.fetch!(validated, :max_depth)
+
+    unless is_integer(max_depth) and max_depth > 0 do
+      raise ArgumentError,
+            "Expected positive integer for :max_depth, got: #{inspect(max_depth)}"
+    end
+
+    max_depth
+  end
+
+  defp do_walk_nodes(_json, _fun, depth, max_depth) when depth > max_depth do
+    raise ArgumentError, "Document nesting depth exceeds maximum of #{max_depth}"
+  end
+
+  defp do_walk_nodes(json, fun, depth, max_depth) do
+    node_with_children =
+      case Map.fetch(json, "content") do
+        {:ok, children} when is_list(children) ->
+          Map.put(json, "content", walk_children(children, fun, depth + 1, max_depth))
+
+        _ ->
+          json
+      end
+
+    fun.(node_with_children)
+  end
+
+  defp walk_children(children, fun, depth, max_depth) do
     Enum.flat_map(children, fn
       child when is_map(child) and not is_struct(child) ->
-        case walk_nodes(child, fun) do
+        case do_walk_nodes(child, fun, depth, max_depth) do
           nil -> []
           list when is_list(list) -> list
           updated -> [updated]
@@ -569,6 +623,12 @@ defmodule ProsemirrorEx.Migration do
         [other]
     end)
   end
+
+  defp canonical_mark_key(%{"type" => type} = mark) when not is_struct(mark) do
+    {:mark, type, Map.get(mark, "attrs") || %{}}
+  end
+
+  defp canonical_mark_key(other), do: {:other, other}
 
   defp transform_mark_list(marks, fun) do
     Enum.flat_map(marks, fn

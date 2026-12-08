@@ -337,13 +337,16 @@ defmodule ProsemirrorEx.Transform.MarkStepTest do
       assert result.doc == nil
     end
 
-    test "maps across a pure insertion at step.pos without returning nil" do
+    test "returns nil on pure insertion at step.pos and shifts on earlier insertion (JS parity)" do
       schema = test_schema()
       em_mark = MarkType.create(schema.marks["em"])
-      step = AddNodeMarkStep.new(0, em_mark)
-      mapped = AddNodeMarkStep.map(step, StepMap.new([0, 0, 5]))
+      ins_at_0 = StepMap.new([0, 0, 5])
+
+      assert AddNodeMarkStep.map(AddNodeMarkStep.new(0, em_mark), ins_at_0) == nil
+
+      mapped = AddNodeMarkStep.map(AddNodeMarkStep.new(1, em_mark), ins_at_0)
       assert mapped != nil
-      assert mapped.pos == 5
+      assert mapped.pos == 6
     end
 
     test "invert handles replacing an excluded mark and re-adding an existing mark" do
@@ -490,13 +493,16 @@ defmodule ProsemirrorEx.Transform.MarkStepTest do
       assert result.doc == nil
     end
 
-    test "maps across a pure insertion at step.pos without returning nil" do
+    test "returns nil on pure insertion at step.pos and shifts on earlier insertion (JS parity)" do
       schema = test_schema()
       em_mark = MarkType.create(schema.marks["em"])
-      step = RemoveNodeMarkStep.new(0, em_mark)
-      mapped = RemoveNodeMarkStep.map(step, StepMap.new([0, 0, 5]))
+      ins_at_0 = StepMap.new([0, 0, 5])
+
+      assert RemoveNodeMarkStep.map(RemoveNodeMarkStep.new(0, em_mark), ins_at_0) == nil
+
+      mapped = RemoveNodeMarkStep.map(RemoveNodeMarkStep.new(1, em_mark), ins_at_0)
       assert mapped != nil
-      assert mapped.pos == 5
+      assert mapped.pos == 6
     end
 
     test "AddMarkStep and RemoveMarkStep return fail on out-of-bounds positions" do
@@ -579,6 +585,34 @@ defmodule ProsemirrorEx.Transform.MarkStepTest do
       step2 = RemoveMarkStep.new(3, 4, em_mark)
       merged = RemoveMarkStep.merge(step1, step2)
       assert merged == nil
+    end
+  end
+
+  describe "C1 UTF-16 surrogate-splitting guard" do
+    test "AddMarkStep and RemoveMarkStep fail cleanly at mid-surrogate pos 2 of doc(paragraph(\"😀\"))" do
+      schema = test_schema()
+      em_mark = MarkType.create(schema.marks["em"])
+      {emoji_doc, _} = doc([p(["😀"])])
+      {marked_emoji_doc, _} = doc([p([em(["😀"])])])
+
+      for {from, to} <- [{2, 2}, {1, 2}, {2, 3}] do
+        add_res = AddMarkStep.apply(AddMarkStep.new(from, to, em_mark), emoji_doc)
+        assert add_res.doc == nil
+        assert add_res.failed == "Position splits a UTF-16 surrogate pair"
+
+        rem_res = RemoveMarkStep.apply(RemoveMarkStep.new(from, to, em_mark), marked_emoji_doc)
+        assert rem_res.doc == nil
+        assert rem_res.failed == "Position splits a UTF-16 surrogate pair"
+      end
+
+      # Valid boundaries covering the full emoji succeed without corruption
+      ok_add = AddMarkStep.apply(AddMarkStep.new(1, 3, em_mark), emoji_doc)
+      assert ok_add.failed == nil
+      assert Node.eq(ok_add.doc, marked_emoji_doc)
+
+      ok_rem = RemoveMarkStep.apply(RemoveMarkStep.new(1, 3, em_mark), marked_emoji_doc)
+      assert ok_rem.failed == nil
+      assert Node.eq(ok_rem.doc, emoji_doc)
     end
   end
 end

@@ -287,8 +287,14 @@ defmodule ProsemirrorEx.HTML.Serializer do
 
     dom_attrs =
       case Map.get(attrs, "colwidth") do
-        widths when is_list(widths) and widths != [] ->
-          Map.put(dom_attrs, "data-colwidth", Enum.map_join(widths, ",", &to_string/1))
+        widths when is_list(widths) ->
+          valid_widths = Enum.filter(widths, &(is_number(&1) and &1 >= 0))
+
+          if valid_widths != [] do
+            Map.put(dom_attrs, "data-colwidth", Enum.map_join(valid_widths, ",", &to_string/1))
+          else
+            dom_attrs
+          end
 
         _ ->
           dom_attrs
@@ -460,9 +466,15 @@ defmodule ProsemirrorEx.HTML.Serializer do
     attr_opts = Keyword.put_new(opts, :strip_style_attr, true)
 
     attrs
-    |> Enum.sort_by(fn {k, _v} -> to_string(k) end)
     |> Enum.flat_map(fn {raw_k, raw_v} ->
-      render_single_attr(to_string(raw_k), raw_v, sanitize_urls?, attr_opts)
+      case safe_attr_key(raw_k) do
+        {:ok, key} -> [{key, raw_v}]
+        :error -> []
+      end
+    end)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.flat_map(fn {key, raw_v} ->
+      render_single_attr(key, raw_v, sanitize_urls?, attr_opts)
     end)
   end
 
@@ -473,10 +485,34 @@ defmodule ProsemirrorEx.HTML.Serializer do
     if not Sanitizer.valid_attr_name?(key) or Sanitizer.dangerous_attr?(key, opts) do
       []
     else
-      val_str = if raw_v == true, do: "", else: to_string(raw_v)
-      emit_sanitized_attr(key, val_str, sanitize_urls?, opts)
+      case safe_attr_value(raw_v) do
+        {:ok, val_str} -> emit_sanitized_attr(key, val_str, sanitize_urls?, opts)
+        :error -> []
+      end
     end
   end
+
+  defp safe_attr_key(k) when is_binary(k), do: {:ok, k}
+  defp safe_attr_key(k) when is_atom(k) and not is_nil(k), do: {:ok, Atom.to_string(k)}
+  defp safe_attr_key(_), do: :error
+
+  defp safe_attr_value(true), do: {:ok, ""}
+  defp safe_attr_value(v) when is_binary(v), do: {:ok, v}
+  defp safe_attr_value(v) when is_integer(v), do: {:ok, Integer.to_string(v)}
+  defp safe_attr_value(v) when is_float(v), do: {:ok, Float.to_string(v)}
+  defp safe_attr_value(v) when is_atom(v), do: {:ok, Atom.to_string(v)}
+  defp safe_attr_value(v) when is_list(v), do: :error
+
+  defp safe_attr_value(v) when is_struct(v) do
+    case String.Chars.impl_for(v) do
+      nil -> :error
+      _impl -> {:ok, to_string(v)}
+    end
+  rescue
+    _ -> :error
+  end
+
+  defp safe_attr_value(_), do: :error
 
   defp emit_sanitized_attr(key, val_str, true, opts) do
     if Sanitizer.url_attr?(key) do

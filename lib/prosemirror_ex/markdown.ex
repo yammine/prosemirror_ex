@@ -22,6 +22,7 @@ defmodule ProsemirrorEx.Markdown do
     :nodes,
     :marks,
     :max_nesting,
+    :max_inline_nesting,
     :strikethrough,
     :softbreak,
     :sanitize_urls,
@@ -49,7 +50,9 @@ defmodule ProsemirrorEx.Markdown do
   ## Options
   - `:nodes` — map of role (`:heading`, `:code_block`, etc.) => node name or `nil`
   - `:marks` — map of role (`:em`, `:strong`, etc.) => mark name or `nil`
-  - `:max_nesting` — maximum container nesting depth (default: `100`)
+  - `:max_nesting` — maximum block container nesting depth (default: `100`)
+  - `:max_inline_nesting` — maximum inline emphasis/formatting nesting depth
+    (default: `100`)
   - `:strikethrough` — `:auto` (default, enabled when schema has a strike mark),
     `true`, or `false`
   - `:softbreak` — `:newline` (default) or `:space` or binary string

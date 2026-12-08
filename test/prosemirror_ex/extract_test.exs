@@ -5,6 +5,7 @@ defmodule ProsemirrorEx.ExtractTest do
   alias ProsemirrorEx.Extract
   alias ProsemirrorEx.Model.{Node, ResolvedPos, Schema}
   alias ProsemirrorEx.Schema.{Basic, List, Tiptap}
+  alias ProsemirrorEx.Text
   alias ProsemirrorEx.Transform
   alias ProsemirrorEx.Transform.Mapping
 
@@ -774,6 +775,194 @@ defmodule ProsemirrorEx.ExtractTest do
           assert Node.text_between(doc, l.from, l.to) == l.text
           assert Node.range_has_mark(doc, l.from, l.to, schema.marks["link"])
         end
+      end
+    end
+  end
+
+  describe "sections/1-2" do
+    test "splits document by headings with preamble, breadcrumb paths, unique slugs, and exact UTF-16 ranges" do
+      schema = rich_schema()
+
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Lead 🚀 intro")]),
+          Schema.node(schema, "heading", %{"level" => 1}, [Schema.text(schema, "Guide")]),
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Overview body")]),
+          Schema.node(schema, "heading", %{"level" => 2}, [Schema.text(schema, "Setup")]),
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Install deps")]),
+          Schema.node(schema, "heading", %{"level" => 3}, [Schema.text(schema, "Details")]),
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "More info")]),
+          Schema.node(schema, "heading", %{"level" => 2}, [Schema.text(schema, "Setup")]),
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Second setup")]),
+          Schema.node(schema, "heading", %{"level" => 1}, [Schema.text(schema, "Appendix")]),
+          Schema.node(schema, "heading", %{"level" => 3}, [Schema.text(schema, "Skipped Level")]),
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Tail")])
+        ])
+
+      sections = Extract.sections(doc)
+      assert length(sections) == 7
+
+      [s0, s1, s2, s3, s4, s5, s6] = sections
+
+      assert s0.heading == nil
+      assert s0.level == nil
+      assert s0.slug == nil
+      assert s0.path == []
+      assert s0.text == "Lead 🚀 intro"
+      assert s0.char_count == String.length("Lead 🚀 intro")
+      assert s0.word_count == 3
+
+      assert {s1.heading, s1.level, s1.slug, s1.path} == {"Guide", 1, "guide", ["Guide"]}
+      assert s1.text == "Guide\nOverview body"
+      assert s1.word_count == 3
+
+      assert {s2.heading, s2.level, s2.slug, s2.path} ==
+               {"Setup", 2, "setup", ["Guide", "Setup"]}
+
+      assert {s3.heading, s3.level, s3.slug, s3.path} ==
+               {"Details", 3, "details", ["Guide", "Setup", "Details"]}
+
+      # Sibling H2 pops H3 and previous H2, keeps H1, and deduplicates slug
+      assert {s4.heading, s4.level, s4.slug, s4.path} ==
+               {"Setup", 2, "setup-2", ["Guide", "Setup"]}
+
+      # Top-level H1 resets stack, and skipped H3 nests directly under it
+      assert {s5.heading, s5.level, s5.slug, s5.path} == {"Appendix", 1, "appendix", ["Appendix"]}
+      assert s5.text == "Appendix"
+
+      assert {s6.heading, s6.level, s6.slug, s6.path} ==
+               {"Skipped Level", 3, "skipped-level", ["Appendix", "Skipped Level"]}
+
+      assert s6.text == "Skipped Level\nTail"
+
+      # Exact partition of [0, doc.content.size] with matching Text.text_between
+      assert hd(sections).from == 0
+      assert Elixir.List.last(sections).to == doc.content.size
+
+      sections
+      |> Enum.chunk_every(2, 1, :discard)
+      |> Enum.each(fn [a, b] -> assert a.to == b.from end)
+
+      for sec <- sections do
+        assert Text.text_between(doc, sec.from, sec.to) == sec.text
+        assert sec.char_count == String.length(sec.text)
+      end
+    end
+
+    test "handles documents with no headings, empty container nodes, and custom level/slug/text options" do
+      schema = rich_schema()
+
+      no_heading_doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "First para")]),
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Second para")])
+        ])
+
+      assert [only] = Extract.sections(no_heading_doc)
+      assert only.heading == nil
+      assert only.level == nil
+      assert only.slug == nil
+      assert only.path == []
+      assert only.from == 0
+      assert only.to == no_heading_doc.content.size
+      assert only.text == "First para\nSecond para"
+      assert only.word_count == 4
+
+      empty_p = Schema.node(schema, "paragraph", nil, [])
+      assert Extract.sections(empty_p) == []
+
+      # Level filtering treats out-of-range headings as body blocks
+      mixed_doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "heading", %{"level" => 1}, [Schema.text(schema, "Title")]),
+          Schema.node(schema, "heading", %{"level" => 2}, [Schema.text(schema, "Sub")]),
+          Schema.node(schema, "heading", %{"level" => 4}, [Schema.text(schema, "Minor")]),
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Body")])
+        ])
+
+      sections =
+        Extract.sections(mixed_doc,
+          min_level: 2,
+          max_level: 3,
+          unique_slugs: false,
+          slug_fn: &("s_" <> String.downcase(&1)),
+          block_separator: " | "
+        )
+
+      assert length(sections) == 2
+      [lead, sub] = sections
+      assert lead.heading == nil
+      assert lead.text == "Title"
+      assert sub.heading == "Sub"
+      assert sub.slug == "s_sub"
+      assert sub.path == ["Sub"]
+      assert sub.text == "Sub | Minor | Body"
+    end
+
+    test "splits oversized sections on block boundaries with :max_chars while preserving metadata" do
+      schema = rich_schema()
+
+      doc =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "heading", %{"level" => 1}, [Schema.text(schema, "Chapter")]),
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Alpha block.")]),
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Beta block.")]),
+          Schema.node(schema, "paragraph", nil, [
+            Schema.text(schema, "Single oversized block exceeding limit cleanly.")
+          ]),
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Gamma.")])
+        ])
+
+      chunks = Extract.sections(doc, max_chars: 22)
+      assert length(chunks) == 4
+
+      assert Enum.map(chunks, & &1.text) == [
+               "Chapter\nAlpha block.",
+               "Beta block.",
+               "Single oversized block exceeding limit cleanly.",
+               "Gamma."
+             ]
+
+      # Every chunk inherits heading metadata and tiles [0, doc.content.size]
+      assert hd(chunks).from == 0
+      assert Elixir.List.last(chunks).to == doc.content.size
+
+      chunks
+      |> Enum.chunk_every(2, 1, :discard)
+      |> Enum.each(fn [a, b] -> assert a.to == b.from end)
+
+      for chunk <- chunks do
+        assert chunk.heading == "Chapter"
+        assert chunk.level == 1
+        assert chunk.slug == "chapter"
+        assert chunk.path == ["Chapter"]
+        assert Text.text_between(doc, chunk.from, chunk.to) == chunk.text
+        assert chunk.char_count == String.length(chunk.text)
+      end
+    end
+
+    test "validates arguments and options strictly" do
+      schema = rich_schema()
+      doc = Schema.node(schema, "doc", nil, [Schema.node(schema, "paragraph", nil, [])])
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Extract.sections(doc, bad_opt: true)
+      end
+
+      assert_raise ArgumentError, ~r/:max_chars/, fn ->
+        Extract.sections(doc, max_chars: 0)
+      end
+
+      assert_raise ArgumentError, ~r/:max_chars/, fn ->
+        Extract.sections(doc, max_chars: -10)
+      end
+
+      assert_raise ArgumentError, ~r/keyword options/, fn ->
+        Extract.sections(doc, :not_a_list)
+      end
+
+      assert_raise ArgumentError, ~r/Node/, fn ->
+        Extract.sections(:not_a_node)
       end
     end
   end

@@ -1260,6 +1260,131 @@ defmodule ProsemirrorEx.SearchTest do
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
         Search.map_results([], Mapping.new(), unknown_opt: true)
       end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Query.compile("hello", bad_opt: 1)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Query.compile(~r/hello/, bad_opt: 1)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Query.compile({:regexp, "hello"}, bad_opt: 1)
+      end
+
+      {:ok, compiled} = Query.compile("hello")
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Query.compile(compiled, bad_opt: 1)
+      end
+
+      assert_raise ArgumentError, fn ->
+        struct!(Result, from: 1, to: 4)
+      end
+    end
+  end
+
+  describe "H8 & H5: time budget, early-exit navigation, and UTF-8 replacement validation" do
+    test "enforces document-wide :max_time_ms budget across textblocks" do
+      schema = base_schema()
+
+      paragraphs = Enum.map(1..20, fn i -> p(schema, "paragraph #{i} content") end)
+      doc = Schema.node(schema, "doc", nil, paragraphs)
+
+      slow_filter = fn node, _pos ->
+        if node.type.name == "paragraph", do: Process.sleep(4)
+        true
+      end
+
+      assert {:error, "Search exceeded time limit"} =
+               Search.find(doc, "paragraph", filter: slow_filter, max_time_ms: 10)
+
+      assert {:error, "Search exceeded time limit"} =
+               Search.find_next(doc, "nonexistent", 0, filter: slow_filter, max_time_ms: 10)
+
+      assert {:error, "Search exceeded time limit"} =
+               Search.find_prev(doc, "nonexistent", nil, filter: slow_filter, max_time_ms: 10)
+
+      assert {:error, _} = Search.find(doc, "paragraph", max_time_ms: 0)
+      assert {:error, _} = Search.find(doc, "paragraph", max_time_ms: -5)
+      assert {:ok, results} = Search.find(doc, "paragraph", max_time_ms: :infinity)
+      assert length(results) == 20
+    end
+
+    test "find_next short-circuits on first matching textblock and find_prev scans in reverse" do
+      schema = base_schema()
+
+      paragraphs =
+        [p(schema, "first needle")] ++
+          Enum.map(2..49, fn i -> p(schema, "filler #{i}") end) ++
+          [p(schema, "last needle")]
+
+      doc = Schema.node(schema, "doc", nil, paragraphs)
+
+      # find_next visits only the first paragraph and halts immediately
+      Process.put(:visited_next, 0)
+
+      next_filter = fn node, _pos ->
+        if node.type.name == "paragraph" do
+          Process.put(:visited_next, Process.get(:visited_next) + 1)
+        end
+
+        true
+      end
+
+      assert {:ok, %Result{from: 7, to: 13, text: "needle"}} =
+               Search.find_next(doc, "needle", 0, filter: next_filter)
+
+      assert Process.get(:visited_next) == 1
+
+      # find_prev scans from the end, visits only paragraph 50, and halts immediately
+      Process.put(:visited_prev, 0)
+
+      prev_filter = fn node, _pos ->
+        if node.type.name == "paragraph" do
+          Process.put(:visited_prev, Process.get(:visited_prev) + 1)
+        end
+
+        true
+      end
+
+      assert {:ok, %Result{text: "needle"} = last_res} =
+               Search.find_prev(doc, "needle", nil, filter: prev_filter)
+
+      assert Process.get(:visited_prev) == 1
+      assert Node.text_between(doc, last_res.from, last_res.to) == "needle"
+      assert last_res.from > 400
+
+      # find_prev respects container-level :filter skipping nested blocks
+      nested_doc =
+        Schema.node(schema, "doc", nil, [
+          p(schema, "keep target"),
+          Schema.node(schema, "blockquote", nil, [p(schema, "quoted target")])
+        ])
+
+      skip_bq = fn node, _pos -> node.type.name != "blockquote" end
+
+      assert {:ok, %Result{from: 6, to: 12, text: "target"}} =
+               Search.find_prev(nested_doc, "target", nil, filter: skip_bq)
+    end
+
+    test "replace/4, replace_next/4, and replace_all/4 reject invalid UTF-8 replacement strings" do
+      schema = base_schema()
+      doc = Schema.node(schema, "doc", nil, [p(schema, "hello world")])
+      bad_utf8 = <<0xFF, 0xFE>>
+
+      assert {:error, "Invalid UTF-8 in replacement string"} =
+               Search.replace(doc, {1, 6}, bad_utf8)
+
+      assert {:error, "Invalid UTF-8 in replacement string"} =
+               Search.replace(doc, {1, 6}, fn _res -> bad_utf8 end)
+
+      assert {:error, "Invalid UTF-8 in replacement string"} =
+               Search.replace_next(doc, "hello", bad_utf8)
+
+      assert {:error, "Invalid UTF-8 in replacement string"} =
+               Search.replace_all(doc, "hello", bad_utf8)
     end
   end
 end

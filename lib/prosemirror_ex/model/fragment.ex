@@ -41,8 +41,8 @@ defmodule ProsemirrorEx.Model.Fragment do
   def size(%__MODULE__{size: size}), do: size
 
   @doc """
-  Get the child node at the given index. Raise an error when the index is
-  out of range.
+  Get the child node at the given index. Raises `ProsemirrorEx.Model.RangeError`
+  when the index is out of range.
   """
   @spec child(t(), integer()) :: PmNode.t()
   def child(%__MODULE__{content: content}, index) when is_integer(index) and index >= 0 do
@@ -51,13 +51,13 @@ defmodule ProsemirrorEx.Model.Fragment do
         node
 
       :error ->
-        raise RuntimeError,
+        raise PmRangeError,
               "Index #{index} out of range for fragment with #{length(content)} children"
     end
   end
 
   def child(%__MODULE__{content: content}, index) do
-    raise RuntimeError,
+    raise PmRangeError,
           "Index #{index} out of range for fragment with #{length(content)} children"
   end
 
@@ -569,7 +569,7 @@ defmodule ProsemirrorEx.Model.Fragment do
     end
   end
 
-  @doc "Join child debug strings with \", \"."
+  @doc false
   @spec to_string_inner(t()) :: String.t()
   def to_string_inner(%__MODULE__{content: content}) do
     Enum.map_join(content, ", ", &PmNode.debug_string/1)
@@ -578,46 +578,75 @@ defmodule ProsemirrorEx.Model.Fragment do
   @doc """
   Deserialize a fragment from its JSON representation.
 
-  Takes a schema and either nil (returns empty fragment) or a list of node JSON maps.
+  Takes a schema and either `nil` (returns empty fragment) or a list of node JSON maps.
+
+  ## Options
+
+  - `:max_depth` — maximum allowed node nesting depth (default `128`, or
+    `:infinity` / `nil` for unlimited).
   """
-  @spec from_json(term(), [map()] | nil) :: t()
-  def from_json(_schema, nil), do: empty()
-
-  def from_json(schema, value) when is_list(value) do
-    from_array(Enum.map(value, &PmNode.from_json(schema, &1)))
+  @spec from_json(Schema.t(), [map()] | nil, keyword()) :: t()
+  def from_json(schema, value, opts \\ []) do
+    max_depth = PmNode.extract_max_depth!(opts)
+    from_json_at_depth(schema, value, true, 1, max_depth)
   end
-
-  def from_json(_schema, _), do: raise("Invalid input for Fragment.fromJSON")
 
   @doc """
   Safely deserialize a fragment from its JSON representation.
 
+  Accepts the same options as `from_json/3` (e.g., `max_depth: 128`).
   Returns `{:ok, fragment}` on success or `{:error, reason}` on invalid input.
   """
-  @spec decode(Schema.t(), term()) :: {:ok, t()} | {:error, String.t()}
-  def decode(%Schema{} = schema, json) do
-    {:ok, from_json(schema, json)}
+  @spec decode(Schema.t(), term(), keyword()) :: {:ok, t()} | {:error, String.t()}
+  def decode(schema, json, opts \\ [])
+
+  def decode(%Schema{} = schema, json, opts) when is_list(opts) do
+    {:ok, from_json(schema, json, opts)}
   rescue
     e -> {:error, Exception.message(e)}
   end
 
-  def decode(_schema, _json), do: {:error, "Invalid schema"}
+  def decode(%Schema{}, _json, _opts), do: {:error, "Invalid options for Fragment.decode"}
+
+  def decode(_schema, _json, _opts), do: {:error, "Invalid schema"}
 
   @doc """
-  Bang variant of `decode/2` (alias for `from_json/2`). Raises on invalid input.
+  Bang variant of `decode/3` (alias for `from_json/3`). Raises on invalid input.
   """
-  @spec decode!(Schema.t(), term()) :: t()
-  def decode!(schema, json), do: from_json(schema, json)
+  @spec decode!(Schema.t(), term(), keyword()) :: t()
+  def decode!(schema, json, opts \\ []), do: from_json(schema, json, opts)
 
   @doc false
-  @spec from_json_in_slice(term(), [map()] | nil) :: t()
-  def from_json_in_slice(_schema, nil), do: empty()
-
-  def from_json_in_slice(schema, value) when is_list(value) do
-    from_array(Enum.map(value, &PmNode.from_json_in_slice(schema, &1)))
+  @spec from_json_in_slice(Schema.t(), [map()] | nil, keyword()) :: t()
+  def from_json_in_slice(schema, value, opts \\ []) do
+    max_depth = PmNode.extract_max_depth!(opts)
+    from_json_at_depth(schema, value, false, 1, max_depth)
   end
 
-  def from_json_in_slice(_schema, _),
+  @doc false
+  @spec from_json_at_depth(
+          Schema.t(),
+          term(),
+          boolean(),
+          pos_integer(),
+          pos_integer() | :infinity | nil
+        ) :: t()
+  def from_json_at_depth(_schema, nil, _validate_content?, _depth, _max_depth), do: empty()
+
+  def from_json_at_depth(schema, value, validate_content?, depth, max_depth)
+      when is_list(value) do
+    from_array(
+      Enum.map(
+        value,
+        &PmNode.from_json_at_depth(schema, &1, validate_content?, depth, max_depth)
+      )
+    )
+  end
+
+  def from_json_at_depth(_schema, _value, true, _depth, _max_depth),
+    do: raise("Invalid input for Fragment.fromJSON")
+
+  def from_json_at_depth(_schema, _value, false, _depth, _max_depth),
     do: raise(ArgumentError, "Invalid input for Slice.fromJSON")
 
   @doc "Find the first position at which the content of two fragments diverges."

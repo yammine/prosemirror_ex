@@ -231,13 +231,8 @@ defmodule ProsemirrorEx.ConformanceTest do
       assert Mapping.map(ex_tr.mapping, pos, assoc) == js_r["mapped"]
       assert MapResult.deleted?(ex_r) == js_r["deleted"]
       assert MapResult.deleted_before?(ex_r) == js_r["deletedBefore"]
+      assert MapResult.deleted_after?(ex_r) == js_r["deletedAfter"]
       assert MapResult.deleted_across?(ex_r) == js_r["deletedAcross"]
-
-      # Note: Elixir StepMap intentionally keeps del_info=0 on pure insertions (old_size == 0),
-      # whereas JS prosemirror-transform sets DEL_AFTER at insertion start.
-      if MapResult.deleted_after?(ex_r) != js_r["deletedAfter"] do
-        assert js_r["deletedAfter"] == true and not MapResult.deleted_after?(ex_r)
-      end
     end
   end
 
@@ -696,13 +691,8 @@ defmodule ProsemirrorEx.ConformanceTest do
         assert Mapping.map(ex_mapping, pos, assoc) == js_r["mapped"]
         assert MapResult.deleted?(ex_r) == js_r["deleted"]
         assert MapResult.deleted_before?(ex_r) == js_r["deletedBefore"]
+        assert MapResult.deleted_after?(ex_r) == js_r["deletedAfter"]
         assert MapResult.deleted_across?(ex_r) == js_r["deletedAcross"]
-
-        # Note: m1 ([2, 0, 3]) is a pure insertion (old_size == 0); Elixir sets del_info=0
-        # while JS sets DEL_AFTER at pos=2. Positions without pure-insertion boundary match 1:1.
-        if MapResult.deleted_after?(ex_r) != js_r["deletedAfter"] do
-          assert js_r["deletedAfter"] == true and not MapResult.deleted_after?(ex_r)
-        end
       end
     end
   end

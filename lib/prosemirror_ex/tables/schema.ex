@@ -22,13 +22,12 @@ defmodule ProsemirrorEx.Tables.Schema do
   @doc """
   Return table node specifications as `[{name, spec}]` tuples.
 
-  Accepted options (keyword list or map, snake_case or camelCase keys):
-  - `:table_group` / `"tableGroup"` — optional `"group"` string on `"table"`
-    (default `nil`)
-  - `:cell_content` / `"cellContent"` — content expression for `"table_cell"`
-    and `"table_header"` (default `"block+"`)
-  - `:cell_attributes` / `"cellAttributes"` — map of extra attribute specs
-    merged into `"table_cell"` and `"table_header"` `"attrs"` (default `%{}`)
+  Accepted options (keyword list or map with snake_case atom keys):
+  - `:table_group` — optional `"group"` string on `"table"` (default `nil`)
+  - `:cell_content` — content expression for `"table_cell"` and `"table_header"`
+    (default `"block+"`)
+  - `:cell_attributes` — map of extra attribute specs merged into `"table_cell"`
+    and `"table_header"` `"attrs"` (default `%{}`)
   - `:dom` — when `true`, embeds `"toDOM"` and `"parseDOM"` rules in the
     returned specs (default `false`)
   """
@@ -45,9 +44,9 @@ defmodule ProsemirrorEx.Tables.Schema do
     cell_attrs =
       Map.merge(
         %{
-          "colspan" => %{"default" => 1, "validate" => "number"},
-          "rowspan" => %{"default" => 1, "validate" => "number"},
-          "colwidth" => %{"default" => nil, "validate" => "array|null"}
+          "colspan" => %{"default" => 1, "validate" => &__MODULE__.validate_colspan/1},
+          "rowspan" => %{"default" => 1, "validate" => &__MODULE__.validate_rowspan/1},
+          "colwidth" => %{"default" => nil, "validate" => &__MODULE__.validate_colwidth/1}
         },
         extra_attrs
       )
@@ -208,6 +207,47 @@ defmodule ProsemirrorEx.Tables.Schema do
     |> maybe_put_parsed_int(attrs, "rowspan")
     |> maybe_put_parsed_colwidth(attrs)
   end
+
+  @doc false
+  @spec validate_colspan(term()) :: :ok
+  def validate_colspan(v) when is_integer(v) and v >= 1, do: :ok
+
+  def validate_colspan(v) do
+    raise "Expected positive integer for attribute colspan, got #{inspect(v)}"
+  end
+
+  @doc false
+  @spec validate_rowspan(term()) :: :ok
+  def validate_rowspan(v) when is_integer(v) and v >= 1, do: :ok
+
+  def validate_rowspan(v) do
+    raise "Expected positive integer for attribute rowspan, got #{inspect(v)}"
+  end
+
+  @doc false
+  @spec validate_colwidth(term()) :: :ok
+  def validate_colwidth(nil), do: :ok
+
+  def validate_colwidth(widths) when is_list(widths) do
+    if valid_colwidth_list?(widths) do
+      :ok
+    else
+      raise "Expected nil or list of non-negative numbers/nil for attribute colwidth, got #{inspect(widths)}"
+    end
+  end
+
+  def validate_colwidth(other) do
+    raise "Expected nil or list of non-negative numbers/nil for attribute colwidth, got #{inspect(other)}"
+  end
+
+  defp valid_colwidth_list?([]), do: true
+
+  defp valid_colwidth_list?([x | rest])
+       when is_nil(x) or (is_number(x) and x >= 0) do
+    valid_colwidth_list?(rest)
+  end
+
+  defp valid_colwidth_list?(_), do: false
 
   # ── Private Helpers ──────────────────────────────────────────────────
 

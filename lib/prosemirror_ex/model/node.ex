@@ -13,16 +13,20 @@ defmodule ProsemirrorEx.Model.Node do
     NodeType,
     RangeError,
     Replace,
+    ReplaceError,
     ResolvedPos,
     Schema,
     Slice,
     Utf16
   }
 
+  @default_max_depth 128
+
+  @enforce_keys [:type]
   defstruct [:type, :attrs, :marks, :text, :text_size, content: %Fragment{content: [], size: 0}]
 
   @type t :: %__MODULE__{
-          type: NodeType.t() | map(),
+          type: NodeType.t(),
           attrs: map() | nil,
           content: Fragment.t() | nil,
           marks: [Mark.t()] | nil,
@@ -173,11 +177,16 @@ defmodule ProsemirrorEx.Model.Node do
     len = node_size(node)
     to = to || len
 
-    if from == 0 and to == len do
-      node
-    else
-      sliced = Utf16.slice(text, from, to)
-      %{node | text: sliced, text_size: Utf16.length(sliced)}
+    cond do
+      from == 0 and to == len ->
+        node
+
+      Utf16.splits_surrogate?(text, from) or Utf16.splits_surrogate?(text, to) ->
+        raise ReplaceError, "Position splits a UTF-16 surrogate pair"
+
+      true ->
+        sliced = Utf16.slice(text, from, to)
+        %{node | text: sliced, text_size: Utf16.length(sliced)}
     end
   end
 
@@ -764,36 +773,77 @@ defmodule ProsemirrorEx.Model.Node do
 
   # ── from_json ──────────────────────────────────────────────────────────
 
+  @doc false
+  @spec default_max_depth() :: pos_integer()
+  def default_max_depth, do: @default_max_depth
+
+  @doc false
+  @spec validate_max_depth!(term()) :: pos_integer() | :infinity | nil
+  def validate_max_depth!(nil), do: nil
+  def validate_max_depth!(:infinity), do: :infinity
+  def validate_max_depth!(val) when is_integer(val) and val > 0, do: val
+
+  def validate_max_depth!(val) do
+    raise ArgumentError,
+          "Invalid :max_depth option #{inspect(val)}: expected a positive integer, :infinity, or nil"
+  end
+
+  @doc false
+  @spec extract_max_depth!(keyword()) :: pos_integer() | :infinity | nil
+  def extract_max_depth!(opts) do
+    unless Keyword.keyword?(opts) do
+      raise ArgumentError, "Invalid options: expected a keyword list"
+    end
+
+    validated = Keyword.validate!(opts, [:max_depth])
+
+    case Keyword.fetch(validated, :max_depth) do
+      :error -> @default_max_depth
+      {:ok, val} -> validate_max_depth!(val)
+    end
+  end
+
   @doc """
   Deserialize a node from its JSON representation.
 
   Takes a schema and a JSON map. Validates structure, attributes, marks,
-  and content expressions.
+  content expressions, UTF-8 validity, and maximum nesting depth.
+
+  ## Options
+
+  - `:max_depth` — maximum allowed node nesting depth (default `128`, or
+    `:infinity` / `nil` for unlimited).
   """
-  @spec from_json(term(), term()) :: t()
-  def from_json(schema, json) do
-    do_from_json(schema, json, true)
+  @spec from_json(Schema.t(), term(), keyword()) :: t()
+  def from_json(schema, json, opts \\ []) do
+    max_depth = extract_max_depth!(opts)
+    do_from_json(schema, json, true, 1, max_depth)
   end
 
   @doc """
   Safely deserialize a node from its JSON representation.
 
+  Accepts the same options as `from_json/3` (e.g., `max_depth: 128`).
   Returns `{:ok, node}` on success or `{:error, reason}` on invalid input.
   """
-  @spec decode(Schema.t(), term()) :: {:ok, t()} | {:error, String.t()}
-  def decode(%Schema{} = schema, json) do
-    {:ok, from_json(schema, json)}
+  @spec decode(Schema.t(), term(), keyword()) :: {:ok, t()} | {:error, String.t()}
+  def decode(schema, json, opts \\ [])
+
+  def decode(%Schema{} = schema, json, opts) when is_list(opts) do
+    {:ok, from_json(schema, json, opts)}
   rescue
     e -> {:error, Exception.message(e)}
   end
 
-  def decode(_schema, _json), do: {:error, "Invalid schema"}
+  def decode(%Schema{}, _json, _opts), do: {:error, "Invalid options for Node.decode"}
+
+  def decode(_schema, _json, _opts), do: {:error, "Invalid schema"}
 
   @doc """
-  Bang variant of `decode/2` (alias for `from_json/2`). Raises on invalid input.
+  Bang variant of `decode/3` (alias for `from_json/3`). Raises on invalid input.
   """
-  @spec decode!(Schema.t(), term()) :: t()
-  def decode!(schema, json), do: from_json(schema, json)
+  @spec decode!(Schema.t(), term(), keyword()) :: t()
+  def decode!(schema, json, opts \\ []), do: from_json(schema, json, opts)
 
   @doc """
   Safely validate a node structure, attributes, marks, and content.
@@ -811,12 +861,30 @@ defmodule ProsemirrorEx.Model.Node do
   def validate(_other), do: {:error, "Expected a ProsemirrorEx.Model.Node struct"}
 
   @doc false
-  @spec from_json_in_slice(term(), term()) :: t()
-  def from_json_in_slice(schema, json) do
-    do_from_json(schema, json, false)
+  @spec from_json_in_slice(Schema.t(), term(), keyword()) :: t()
+  def from_json_in_slice(schema, json, opts \\ []) do
+    max_depth = extract_max_depth!(opts)
+    do_from_json(schema, json, false, 1, max_depth)
   end
 
-  defp do_from_json(schema, json, validate_content?)
+  @doc false
+  @spec from_json_at_depth(
+          Schema.t(),
+          term(),
+          boolean(),
+          pos_integer(),
+          pos_integer() | :infinity | nil
+        ) :: t()
+  def from_json_at_depth(schema, json, validate_content?, depth, max_depth) do
+    do_from_json(schema, json, validate_content?, depth, max_depth)
+  end
+
+  defp do_from_json(_schema, _json, _validate_content?, depth, max_depth)
+       when is_integer(max_depth) and depth > max_depth do
+    raise ArgumentError, "Maximum nesting depth (#{max_depth}) exceeded"
+  end
+
+  defp do_from_json(schema, json, validate_content?, depth, max_depth)
        when is_map(json) and not is_struct(json) do
     type_name = json["type"]
 
@@ -829,11 +897,11 @@ defmodule ProsemirrorEx.Model.Node do
     if type_name == "text" do
       parse_text_node(schema, json, marks)
     else
-      parse_element_node(schema, type_name, json, marks, validate_content?)
+      parse_element_node(schema, type_name, json, marks, validate_content?, depth, max_depth)
     end
   end
 
-  defp do_from_json(_schema, _json, _validate_content?) do
+  defp do_from_json(_schema, _json, _validate_content?, _depth, _max_depth) do
     raise "Invalid input for Node.fromJSON"
   end
 
@@ -869,6 +937,10 @@ defmodule ProsemirrorEx.Model.Node do
       raise "Invalid text node in JSON"
     end
 
+    unless String.valid?(text) do
+      raise ArgumentError, "Text node contains invalid UTF-8"
+    end
+
     case Map.get(json, "attrs") do
       nil -> :ok
       attrs when is_map(attrs) and map_size(attrs) == 0 -> :ok
@@ -883,7 +955,7 @@ defmodule ProsemirrorEx.Model.Node do
     %{node | text_size: Utf16.length(text)}
   end
 
-  defp parse_element_node(schema, type_name, json, marks, validate_content?) do
+  defp parse_element_node(schema, type_name, json, marks, validate_content?, depth, max_depth) do
     node_type = Schema.node_type(schema, type_name)
     raw_attrs = Map.get(json, "attrs")
 
@@ -900,11 +972,13 @@ defmodule ProsemirrorEx.Model.Node do
     end
 
     content =
-      if validate_content? do
-        Fragment.from_json(schema, json["content"])
-      else
-        Fragment.from_json_in_slice(schema, json["content"])
-      end
+      Fragment.from_json_at_depth(
+        schema,
+        json["content"],
+        validate_content?,
+        depth + 1,
+        max_depth
+      )
 
     node = NodeType.create(node_type, raw_attrs, content, marks)
     NodeType.check_attrs(node.type, node.attrs)

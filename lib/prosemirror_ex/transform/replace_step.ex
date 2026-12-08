@@ -10,6 +10,7 @@ defmodule ProsemirrorEx.Transform.ReplaceStep do
   alias ProsemirrorEx.Model.{Fragment, Node, ResolvedPos, Schema, Slice}
   alias ProsemirrorEx.Transform.{Mappable, MapResult, Step, StepMap, StepResult}
 
+  @enforce_keys [:from, :to, :slice]
   defstruct [:from, :to, :slice, structure: false]
 
   @type t :: %__MODULE__{
@@ -31,8 +32,11 @@ defmodule ProsemirrorEx.Transform.ReplaceStep do
     doc_size = (doc.content || Fragment.empty()).size
 
     cond do
-      step.from < 0 or step.to > doc_size or step.from > step.to ->
+      not valid_range?(step.from, step.to, doc_size) ->
         StepResult.fail("Position out of range")
+
+      Step.any_splits_surrogate?(doc, [step.from, step.to]) ->
+        StepResult.fail("Position splits a UTF-16 surrogate pair")
 
       step.structure and content_between(doc, step.from, step.to) ->
         StepResult.fail("Structure replace would overwrite content")
@@ -40,6 +44,10 @@ defmodule ProsemirrorEx.Transform.ReplaceStep do
       true ->
         StepResult.from_replace(doc, step.from, step.to, step.slice)
     end
+  end
+
+  defp valid_range?(from, to, doc_size) do
+    is_integer(from) and is_integer(to) and from >= 0 and to <= doc_size and from <= to
   end
 
   @impl true
@@ -136,7 +144,11 @@ defmodule ProsemirrorEx.Transform.ReplaceStep do
 
   @impl true
   @spec from_json(Schema.t() | nil, map()) :: t()
-  def from_json(schema, json) do
+  def from_json(schema, json), do: from_json(schema, json, [])
+
+  @doc false
+  @spec from_json(Schema.t() | nil, map(), keyword()) :: t()
+  def from_json(schema, json, opts) do
     Step.validate_json_map!(json, "ReplaceStep")
     from = Step.parse_non_neg_int!(json, "from", "ReplaceStep")
     to = Step.parse_non_neg_int!(json, "to", "ReplaceStep")
@@ -145,7 +157,7 @@ defmodule ProsemirrorEx.Transform.ReplaceStep do
       raise ArgumentError, "Invalid input for ReplaceStep.fromJSON"
     end
 
-    slice = Step.parse_slice!(schema, Map.get(json, "slice"), "ReplaceStep")
+    slice = Step.parse_slice!(schema, Map.get(json, "slice"), "ReplaceStep", opts)
     structure = Step.parse_boolean!(json, "structure", false, "ReplaceStep")
     new(from, to, slice, structure)
   end
@@ -207,9 +219,10 @@ defmodule ProsemirrorEx.Transform.ReplaceAroundStep do
 
   @behaviour ProsemirrorEx.Transform.Step
 
-  alias ProsemirrorEx.Model.{Fragment, Node, RangeError, Schema, Slice}
+  alias ProsemirrorEx.Model.{Fragment, Node, RangeError, ReplaceError, Schema, Slice}
   alias ProsemirrorEx.Transform.{Mappable, MapResult, ReplaceStep, Step, StepMap, StepResult}
 
+  @enforce_keys [:from, :to, :gap_from, :gap_to, :slice, :insert]
   defstruct [:from, :to, :gap_from, :gap_to, :slice, :insert, structure: false]
 
   @type t :: %__MODULE__{
@@ -250,9 +263,11 @@ defmodule ProsemirrorEx.Transform.ReplaceAroundStep do
     doc_size = (doc.content || Fragment.empty()).size
 
     cond do
-      step.from < 0 or step.to > doc_size or step.from > step.gap_from or
-        step.gap_from > step.gap_to or step.gap_to > step.to ->
+      not valid_positions?(step, doc_size) ->
         StepResult.fail("Position out of range")
+
+      Step.any_splits_surrogate?(doc, [step.from, step.to, step.gap_from, step.gap_to]) ->
+        StepResult.fail("Position splits a UTF-16 surrogate pair")
 
       step.structure and
           (ReplaceStep.content_between(doc, step.from, step.gap_from) or
@@ -260,25 +275,32 @@ defmodule ProsemirrorEx.Transform.ReplaceAroundStep do
         StepResult.fail("Structure gap-replace would overwrite content")
 
       true ->
-        try do
-          gap = Node.slice(doc, step.gap_from, step.gap_to)
-
-          if gap.open_start != 0 or gap.open_end != 0 do
-            StepResult.fail("Gap is not a flat range")
-          else
-            inserted = Slice.insert_at(step.slice, step.insert, gap.content)
-
-            if inserted do
-              StepResult.from_replace(doc, step.from, step.to, inserted)
-            else
-              StepResult.fail("Content does not fit in gap")
-            end
-          end
-        rescue
-          e in [RangeError] ->
-            StepResult.fail(e.message)
-        end
+        apply_gap_replace(step, doc)
     end
+  end
+
+  defp valid_positions?(step, doc_size) do
+    is_integer(step.from) and is_integer(step.to) and
+      is_integer(step.gap_from) and is_integer(step.gap_to) and
+      step.from >= 0 and step.from <= step.gap_from and
+      step.gap_from <= step.gap_to and step.gap_to <= step.to and
+      step.to <= doc_size
+  end
+
+  defp apply_gap_replace(step, doc) do
+    gap = Node.slice(doc, step.gap_from, step.gap_to)
+
+    if gap.open_start != 0 or gap.open_end != 0 do
+      StepResult.fail("Gap is not a flat range")
+    else
+      case Slice.insert_at(step.slice, step.insert, gap.content) do
+        nil -> StepResult.fail("Content does not fit in gap")
+        inserted -> StepResult.from_replace(doc, step.from, step.to, inserted)
+      end
+    end
+  rescue
+    e in [RangeError, ReplaceError] ->
+      StepResult.fail(e.message)
   end
 
   @impl true
@@ -378,7 +400,11 @@ defmodule ProsemirrorEx.Transform.ReplaceAroundStep do
 
   @impl true
   @spec from_json(Schema.t() | nil, map()) :: t()
-  def from_json(schema, json) do
+  def from_json(schema, json), do: from_json(schema, json, [])
+
+  @doc false
+  @spec from_json(Schema.t() | nil, map(), keyword()) :: t()
+  def from_json(schema, json, opts) do
     Step.validate_json_map!(json, "ReplaceAroundStep")
     from = Step.parse_non_neg_int!(json, "from", "ReplaceAroundStep")
     to = Step.parse_non_neg_int!(json, "to", "ReplaceAroundStep")
@@ -390,7 +416,8 @@ defmodule ProsemirrorEx.Transform.ReplaceAroundStep do
       raise ArgumentError, "Invalid input for ReplaceAroundStep.fromJSON"
     end
 
-    slice = Step.parse_slice!(schema, Map.get(json, "slice"), "ReplaceAroundStep", insert: insert)
+    slice_opts = Keyword.put(opts, :insert, insert)
+    slice = Step.parse_slice!(schema, Map.get(json, "slice"), "ReplaceAroundStep", slice_opts)
 
     if insert > Slice.size(slice) do
       raise ArgumentError, "Invalid input for ReplaceAroundStep.fromJSON"

@@ -32,10 +32,25 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
                     "button",
                     "textarea",
                     "select",
-                    "option"
+                    "option",
+                    "xmp",
+                    "plaintext",
+                    "noembed",
+                    "noframes"
                   ])
 
-  @raw_text_tags MapSet.new(["script", "style", "textarea", "title", "noscript"])
+  @raw_text_tags MapSet.new([
+                   "script",
+                   "style",
+                   "textarea",
+                   "title",
+                   "noscript",
+                   "iframe",
+                   "xmp",
+                   "plaintext",
+                   "noembed",
+                   "noframes"
+                 ])
 
   @void_tags MapSet.new([
                "area",
@@ -61,7 +76,10 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
                      "action",
                      "background",
                      "dynsrc",
-                     "lowsrc"
+                     "lowsrc",
+                     "srcset",
+                     "imagesrcset",
+                     "ping"
                    ])
 
   @url_attrs MapSet.new([
@@ -216,14 +234,24 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
   end
 
   defp decode_codepoint(digits, base) do
-    case Integer.parse(digits, base) do
-      {cp, ""} when cp > 0 and cp <= 0x10FFFF and (cp < 0xD800 or cp > 0xDFFF) ->
-        <<cp::utf8>>
+    trimmed = strip_leading_zeros(digits)
+    max_len = if base == 16, do: 6, else: 7
 
-      _ ->
-        ""
+    if trimmed == "" or byte_size(trimmed) > max_len do
+      ""
+    else
+      case Integer.parse(trimmed, base) do
+        {cp, ""} when cp > 0 and cp <= 0x10FFFF and (cp < 0xD800 or cp > 0xDFFF) ->
+          <<cp::utf8>>
+
+        _ ->
+          ""
+      end
     end
   end
+
+  defp strip_leading_zeros(<<"0", rest::binary>>), do: strip_leading_zeros(rest)
+  defp strip_leading_zeros(rest), do: rest
 
   @doc """
   Sanitizes a URL string against an allowlist of safe schemes.
@@ -299,7 +327,8 @@ defmodule ProsemirrorEx.HTML.Sanitizer do
 
   @doc """
   Returns `true` if `tag` (case-insensitive) is a raw-text element in HTML
-  (`script`, `style`, `textarea`, `title`).
+  (`script`, `style`, `textarea`, `title`, `noscript`, `iframe`, `xmp`,
+  `plaintext`, `noembed`, `noframes`).
   """
   @spec raw_text_tag?(String.t()) :: boolean()
   def raw_text_tag?(tag) when is_binary(tag) do

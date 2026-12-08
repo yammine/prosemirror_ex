@@ -52,8 +52,8 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
           Schema.node(schema, "paragraph", nil, [Schema.text(schema, "abc")])
         ])
 
-      assert_raise ArgumentError, fn -> Node.resolve(doc, -1) end
-      assert_raise ArgumentError, fn -> Node.resolve(doc, doc.content.size + 1) end
+      assert_raise RangeError, fn -> Node.resolve(doc, -1) end
+      assert_raise RangeError, fn -> Node.resolve(doc, doc.content.size + 1) end
       assert_raise ArgumentError, fn -> Node.resolve(doc, "1") end
       assert_raise RangeError, fn -> Fragment.find_index(doc.content, -1) end
       assert_raise RangeError, fn -> Fragment.find_index(doc.content, doc.content.size + 1) end

@@ -11,6 +11,7 @@ defmodule ProsemirrorEx.Model.Mark do
   alias ProsemirrorEx.Model.MarkType
   alias ProsemirrorEx.Model.Schema
 
+  @enforce_keys [:type]
   defstruct [:type, attrs: %{}]
 
   @type t :: %__MODULE__{

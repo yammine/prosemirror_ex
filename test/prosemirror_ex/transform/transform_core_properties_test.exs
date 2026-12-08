@@ -75,7 +75,7 @@ defmodule ProsemirrorEx.TransformCorePropertiesTest do
 
   # ── StepMap properties ────────────────────────────────────────────────
 
-  property "pure insertion StepMaps never set any deleted flags" do
+  property "pure insertion StepMaps match JS prosemirror-transform@1.11.0 del_info semantics" do
     check all(
             start <- integer(0..50),
             ins_len <- integer(0..20),
@@ -85,12 +85,19 @@ defmodule ProsemirrorEx.TransformCorePropertiesTest do
       smap = StepMap.new([start, 0, ins_len])
       res = StepMap.map_result(smap, pos, assoc)
 
-      assert res.del_info == 0
       assert res.recover == nil
       refute MapResult.deleted?(res)
       refute MapResult.deleted_before?(res)
-      refute MapResult.deleted_after?(res)
       refute MapResult.deleted_across?(res)
+
+      if pos == start do
+        assert res.del_info == MapResult.del_after()
+        assert MapResult.deleted_after?(res)
+      else
+        assert res.del_info == 0
+        refute MapResult.deleted_after?(res)
+      end
+
       assert StepMap.map(smap, pos, assoc) == res.pos
     end
   end

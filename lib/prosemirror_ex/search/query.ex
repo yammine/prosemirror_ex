@@ -9,6 +9,15 @@ defmodule ProsemirrorEx.Search.Query do
   @default_match_limit 1_000_000
   @default_match_limit_recursion 10_000
 
+  @compile_opts [
+    :case_sensitive,
+    :regexp,
+    :whole_word,
+    :literal,
+    :match_limit,
+    :match_limit_recursion
+  ]
+
   # Explicit Unicode word-character class used for `:whole_word` boundaries.
   # Across OTP 27+ (PCRE1 and PCRE2), PCRE1 (OTP 27) excludes combining marks
   # (`\p{M}`) and non-ASCII connector punctuation (`\p{Pc}`) from `\w` even under
@@ -64,13 +73,19 @@ defmodule ProsemirrorEx.Search.Query do
   @spec compile(raw_query(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def compile(query, opts \\ [])
 
-  def compile(%__MODULE__{} = query, _opts), do: {:ok, query}
+  def compile(%__MODULE__{} = query, opts) when is_list(opts) do
+    Keyword.validate!(opts, @compile_opts)
+    {:ok, query}
+  end
 
-  def compile({:regexp, pattern}, opts) when is_binary(pattern) do
+  def compile({:regexp, pattern}, opts) when is_binary(pattern) and is_list(opts) do
+    Keyword.validate!(opts, @compile_opts)
     compile(pattern, Keyword.put(opts, :regexp, true))
   end
 
   def compile(query, opts) when is_binary(query) and is_list(opts) do
+    Keyword.validate!(opts, @compile_opts)
+
     if String.valid?(query) do
       compile_binary_query(query, opts)
     else
@@ -79,6 +94,8 @@ defmodule ProsemirrorEx.Search.Query do
   end
 
   def compile(%Regex{source: source} = regex, opts) when is_list(opts) do
+    Keyword.validate!(opts, @compile_opts)
+
     if String.valid?(source) do
       compile_valid_regex(regex, source, opts)
     else
@@ -86,8 +103,13 @@ defmodule ProsemirrorEx.Search.Query do
     end
   end
 
-  def compile(query, _opts) do
+  def compile(query, opts) when is_list(opts) do
+    Keyword.validate!(opts, @compile_opts)
     {:error, "Invalid search query: #{inspect(query)}"}
+  end
+
+  def compile(_query, opts) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
   end
 
   defp compile_binary_query(query, opts) do
@@ -205,10 +227,7 @@ defmodule ProsemirrorEx.Search.Query do
     end
   end
 
-  @doc """
-  Execute a compiled query against a UTF-8 block string, returning global
-  non-empty match index tuples `[[{start_byte, byte_len} | captures]]`.
-  """
+  @doc false
   @spec run(t(), String.t()) :: {:ok, [[{integer(), integer()}]]} | {:error, String.t()}
   def run(%__MODULE__{empty?: true}, _subject), do: {:ok, []}
 
@@ -234,10 +253,7 @@ defmodule ProsemirrorEx.Search.Query do
     end
   end
 
-  @doc """
-  Expand `$&`, `$0`, `$1`..`$99`, and `$$` backreferences in `replacement` using
-  the capture list in `result` when appropriate.
-  """
+  @doc false
   @spec expand_replacement(t() | nil, String.t(), Result.t(), keyword()) :: String.t()
   def expand_replacement(query, replacement, %Result{} = result, opts \\ [])
       when is_binary(replacement) do
@@ -251,10 +267,7 @@ defmodule ProsemirrorEx.Search.Query do
     end
   end
 
-  @doc """
-  Expand `$&`, `$0`, `$1`..`$99`, and `$$` backreferences in `replacement` using
-  `result.match`.
-  """
+  @doc false
   @spec expand_match_string(String.t(), Result.t()) :: String.t()
   def expand_match_string(replacement, %Result{text: text, match: match})
       when is_binary(replacement) and is_list(match) do

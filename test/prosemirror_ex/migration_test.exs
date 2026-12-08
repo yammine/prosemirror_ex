@@ -895,4 +895,109 @@ defmodule ProsemirrorEx.MigrationTest do
       end
     end
   end
+
+  describe "H2 & M3: walk_nodes max_depth guard and canonical rename_mark deduplication" do
+    test "walk_nodes enforces bounded max_depth (default 128) and custom max_depth option" do
+      schema = basic_schema()
+
+      deep_json =
+        Enum.reduce(1..200, %{"type" => "paragraph"}, fn _i, acc ->
+          %{"type" => "blockquote", "content" => [acc]}
+        end)
+
+      deep_doc = %{"type" => "doc", "content" => [deep_json]}
+
+      assert_raise ArgumentError, ~r/maximum of 128/, fn ->
+        Migration.walk_nodes(deep_doc, fn n -> n end)
+      end
+
+      assert {:error, msg} =
+               Migration.migrate(deep_doc, [Migration.rename_node("old", "new")], schema)
+
+      assert msg =~ "maximum of 128"
+
+      # Custom max_depth option on walk_nodes/2 and walk_nodes/3
+      shallow_doc = %{
+        "type" => "doc",
+        "content" => [
+          %{"type" => "blockquote", "content" => [%{"type" => "paragraph"}]}
+        ]
+      }
+
+      assert shallow_doc == Migration.walk_nodes(shallow_doc, fn n -> n end, max_depth: 3)
+
+      assert_raise ArgumentError, ~r/maximum of 2/, fn ->
+        Migration.walk_nodes(shallow_doc, fn n -> n end, max_depth: 2)
+      end
+
+      curried = Migration.walk_nodes(fn n -> n end, max_depth: 2)
+
+      assert_raise ArgumentError, ~r/maximum of 2/, fn ->
+        curried.(shallow_doc)
+      end
+
+      assert_raise ArgumentError, ~r/Expected positive integer for :max_depth/, fn ->
+        Migration.walk_nodes(shallow_doc, fn n -> n end, max_depth: 0)
+      end
+    end
+
+    test "rename_mark canonicalizes nil/empty/omitted attrs when deduplicating renamed marks" do
+      schema = basic_schema()
+
+      json_a = %{
+        "type" => "doc",
+        "content" => [
+          %{
+            "type" => "paragraph",
+            "content" => [
+              %{
+                "type" => "text",
+                "text" => "hello",
+                "marks" => [
+                  %{"type" => "strong", "attrs" => %{}},
+                  %{"type" => "bold"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+
+      renamed_a = Migration.rename_mark(json_a, "bold", "strong")
+      [p_a] = renamed_a["content"]
+      [t_a] = p_a["content"]
+      assert length(t_a["marks"]) == 1
+
+      assert {:ok, %Node{}} =
+               Migration.migrate(json_a, [Migration.rename_mark("bold", "strong")], schema)
+
+      json_b = %{
+        "type" => "doc",
+        "content" => [
+          %{
+            "type" => "paragraph",
+            "content" => [
+              %{
+                "type" => "text",
+                "text" => "world",
+                "marks" => [
+                  %{"type" => "bold", "attrs" => %{}},
+                  %{"type" => "strong"},
+                  %{"type" => "bold", "attrs" => nil}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+
+      renamed_b = Migration.rename_mark(json_b, "bold", "strong")
+      [p_b] = renamed_b["content"]
+      [t_b] = p_b["content"]
+      assert length(t_b["marks"]) == 1
+
+      assert {:ok, %Node{}} =
+               Migration.migrate(json_b, [Migration.rename_mark("bold", "strong")], schema)
+    end
+  end
 end

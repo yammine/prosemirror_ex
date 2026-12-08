@@ -9,23 +9,23 @@ defmodule ProsemirrorEx.Model.NodeType do
   alias ProsemirrorEx.Model.Schema
 
   @type t :: %__MODULE__{
-          name: String.t() | nil,
+          name: String.t(),
           schema: Schema.t() | nil,
           spec: map() | nil,
           groups: [String.t()] | nil,
           content_match: ContentMatch.t() | nil,
           mark_set: [MarkType.t()] | nil,
           mark_set_names: MapSet.t(String.t()) | nil,
-          inline_content: boolean() | nil,
-          is_block: boolean() | nil,
-          is_text: boolean() | nil,
-          is_inline: boolean() | nil,
-          is_textblock: boolean() | nil,
-          is_leaf: boolean() | nil,
-          is_atom: boolean() | nil,
+          inline_content: boolean(),
+          is_block: boolean(),
+          is_text: boolean(),
+          is_inline: boolean(),
+          is_textblock: boolean(),
+          is_leaf: boolean(),
+          is_atom: boolean(),
           default_attrs: map() | nil,
           attrs: map() | nil,
-          has_required_attrs: boolean() | nil
+          has_required_attrs: boolean()
         }
 
   defstruct [
@@ -133,7 +133,7 @@ defmodule ProsemirrorEx.Model.NodeType do
     ContentMatch.compatible(cm_a, cm_b)
   end
 
-  @doc "Compute attrs, filling in defaults for missing values."
+  @doc false
   @spec compute_attrs(t(), map() | nil) :: map()
   def compute_attrs(%__MODULE__{attrs: attrs, default_attrs: default_attrs}, value) do
     cond do
@@ -387,13 +387,13 @@ defmodule ProsemirrorEx.Model.NodeType do
     :ok
   end
 
-  @doc "Validate attributes against the spec."
+  @doc false
   @spec check_attrs(t(), map() | nil) :: :ok
   def check_attrs(%__MODULE__{attrs: attrs}, values) do
     Schema.validate_attrs(attrs || %{}, values, "node")
   end
 
-  @doc "Validate raw JSON attribute keys against the node type's attribute spec before defaulting."
+  @doc false
   @spec check_attrs_map(t(), term()) :: :ok
   def check_attrs_map(%__MODULE__{name: name, attrs: attrs}, raw_attrs) do
     Schema.check_attrs_map(attrs || %{}, raw_attrs, "node #{name}")

@@ -1,8 +1,9 @@
 defmodule ProsemirrorEx.Extract do
   @moduledoc """
   Structured content extraction for ProseMirror documents: headings / Table of
-  Contents (`headings/2`, `toc/2`), mark spans (`marks/3`), links (`links/2`),
-  mentions (`mentions/2`), and general node queries (`nodes/3`).
+  Contents (`headings/2`, `toc/2`), heading-aware section chunking
+  (`sections/2`), mark spans (`marks/3`), links (`links/2`), mentions
+  (`mentions/2`), and general node queries (`nodes/3`).
 
   All returned positions (`:from`, `:to`) are exact UTF-16 document offsets
   matching `ProsemirrorEx.Model.Node` and `ProsemirrorEx.Transform.Mapping`.
@@ -19,6 +20,18 @@ defmodule ProsemirrorEx.Extract do
           required(:to) => non_neg_integer(),
           required(:attrs) => map(),
           optional(:children) => [heading_entry()]
+        }
+
+  @type section_entry :: %{
+          heading: String.t() | nil,
+          level: integer() | nil,
+          slug: String.t() | nil,
+          path: [String.t()],
+          text: String.t(),
+          from: non_neg_integer(),
+          to: non_neg_integer(),
+          char_count: non_neg_integer(),
+          word_count: non_neg_integer()
         }
 
   @type mark_entry :: %{
@@ -75,6 +88,18 @@ defmodule ProsemirrorEx.Extract do
   ]
 
   @toc_opts [:nested | @headings_opts]
+
+  @sections_opts [
+    :node_names,
+    :min_level,
+    :max_level,
+    :unique_slugs,
+    :slug_fn,
+    :empty_slug,
+    :max_chars
+    | @text_opts
+  ]
+
   @marks_opts [:coalesce | @text_opts]
   @links_opts [:mark_name | @marks_opts]
   @mentions_opts [:node_names, :mark_name | @marks_opts]
@@ -176,6 +201,50 @@ defmodule ProsemirrorEx.Extract do
   end
 
   def toc(other, _opts) do
+    raise ArgumentError, "Expected a %ProsemirrorEx.Model.Node{}, got: #{inspect(other)}"
+  end
+
+  @doc """
+  Splits `doc` into ordered, heading-aware sections with exact UTF-16 `{from, to}`
+  ranges, hierarchical heading breadcrumb `:path`, plain `:text`, `:char_count`,
+  and `:word_count`.
+
+  Content appearing before the first matching heading is emitted as a lead
+  section with `heading: nil`, `level: nil`, `slug: nil`, and `path: []`.
+  Documents without matching headings yield a single lead section covering all
+  blocks (or `[]` when the document has no child nodes).
+
+  Pass `:max_chars` to split oversized sections on top-level block boundaries
+  for RAG/indexing pipelines while preserving each chunk's heading metadata,
+  breadcrumb `:path`, and exact UTF-16 `{from, to}` positions.
+
+  ## Options
+  - `:node_names` — list of heading node type names (default: `["heading"]`).
+  - `:min_level` — minimum heading level that starts a section (default: `1`).
+  - `:max_level` — maximum heading level that starts a section (default: `6`).
+  - `:unique_slugs` — deduplicate identical slugs with `"-2"`, `"-3"`, etc. (default: `true`).
+  - `:slug_fn` — custom 1-arity slugifier `(text -> slug)`.
+  - `:empty_slug` — fallback slug when slugification yields `""` (default: `"section"`).
+  - `:max_chars` — optional positive integer soft character cap for splitting
+    oversized sections on block boundaries (default: `nil`).
+  - `:block_separator` — separator inserted between blocks (default: `"\\n"`).
+  - `:hard_break_text` — string emitted for hard breaks (default: `"\\n"`).
+  - `:leaf_text` — leaf text resolver passed to `ProsemirrorEx.Text`.
+  """
+  @spec sections(Node.t(), keyword()) :: [section_entry()]
+  def sections(doc, opts \\ [])
+
+  def sections(%Node{} = doc, opts) when is_list(opts) do
+    Keyword.validate!(opts, @sections_opts)
+    validate_max_chars!(Keyword.get(opts, :max_chars))
+    do_sections(doc, opts)
+  end
+
+  def sections(%Node{}, opts) do
+    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
+  end
+
+  def sections(other, _opts) do
     raise ArgumentError, "Expected a %ProsemirrorEx.Model.Node{}, got: #{inspect(other)}"
   end
 
@@ -419,6 +488,250 @@ defmodule ProsemirrorEx.Extract do
       {siblings, remaining} = collect_toc_children(after_children, min_level)
       {[node_with_children | siblings], remaining}
     end
+  end
+
+  # ── Section Helpers ──────────────────────────────────────────────────
+
+  defp validate_max_chars!(nil), do: :ok
+  defp validate_max_chars!(n) when is_integer(n) and n > 0, do: :ok
+
+  defp validate_max_chars!(other) do
+    raise ArgumentError, "Expected positive integer for :max_chars, got: #{inspect(other)}"
+  end
+
+  defp do_sections(doc, opts) do
+    text_opts = Keyword.take(opts, @text_opts)
+    # Fail fast on invalid text options even when doc is empty.
+    _ = Text.text_between(doc, 0, 0, text_opts)
+
+    if Node.is_text(doc) or Node.is_leaf(doc) do
+      section_for_leaf_root(doc, text_opts)
+    else
+      section_for_container(doc, opts, text_opts)
+    end
+  end
+
+  defp section_for_leaf_root(doc, text_opts) do
+    size = Node.node_size(doc)
+
+    if size == 0 do
+      []
+    else
+      text = Text.to_text(doc, text_opts)
+      [build_section_entry(nil, nil, nil, [], text, 0, size)]
+    end
+  end
+
+  defp section_for_container(doc, opts, text_opts) do
+    children = node_children(doc)
+
+    if children == [] do
+      []
+    else
+      cfg = %{
+        name_set: opts |> resolve_node_names_opt(["heading"]) |> MapSet.new(),
+        min_level: Keyword.get(opts, :min_level, 1),
+        max_level: Keyword.get(opts, :max_level, 6),
+        unique_slugs?: Keyword.get(opts, :unique_slugs, true),
+        slug_fn: Keyword.get(opts, :slug_fn),
+        empty_slug: Keyword.get(opts, :empty_slug, "section"),
+        max_chars: Keyword.get(opts, :max_chars),
+        block_sep: Keyword.get(text_opts, :block_separator, "\n"),
+        text_opts: text_opts,
+        heading_text_opts: Keyword.put(text_opts, :block_separator, "")
+      }
+
+      raw_sections = group_blocks_into_sections(children, cfg)
+      materialize_sections(doc, raw_sections, cfg)
+    end
+  end
+
+  defp group_blocks_into_sections(children, cfg) do
+    init = %{pos: 0, current: nil, sections_rev: [], stack: [], seen: MapSet.new()}
+
+    final =
+      Enum.reduce(children, init, fn child, state ->
+        child_from = state.pos
+        child_to = child_from + Node.node_size(child)
+        block = {child, child_from, child_to}
+
+        if section_heading?(child, cfg) do
+          start_heading_section(child, block, %{state | pos: child_to}, cfg)
+        else
+          append_block_to_section(block, %{state | pos: child_to})
+        end
+      end)
+
+    final_rev =
+      if final.current != nil,
+        do: [final.current | final.sections_rev],
+        else: final.sections_rev
+
+    Enum.reverse(final_rev)
+  end
+
+  defp section_heading?(node, cfg) do
+    if MapSet.member?(cfg.name_set, Map.get(node.type, :name)) do
+      level = heading_level(node)
+      level >= cfg.min_level and level <= cfg.max_level
+    else
+      false
+    end
+  end
+
+  defp start_heading_section(heading_node, block, state, cfg) do
+    level = heading_level(heading_node)
+    heading_text = Text.to_text(heading_node, cfg.heading_text_opts)
+    base_slug = compute_slug(heading_text, cfg.slug_fn, cfg.empty_slug)
+    {slug, next_seen} = ensure_unique_slug(base_slug, cfg.unique_slugs?, state.seen)
+    next_stack = push_heading_stack(state.stack, level, heading_text)
+    path = next_stack |> Enum.reverse() |> Enum.map(&elem(&1, 1))
+
+    sections_rev =
+      if state.current != nil, do: [state.current | state.sections_rev], else: state.sections_rev
+
+    next_current = %{
+      heading: heading_text,
+      level: level,
+      slug: slug,
+      path: path,
+      blocks_rev: [block]
+    }
+
+    %{
+      state
+      | current: next_current,
+        sections_rev: sections_rev,
+        stack: next_stack,
+        seen: next_seen
+    }
+  end
+
+  defp append_block_to_section(block, %{current: nil} = state) do
+    preamble = %{heading: nil, level: nil, slug: nil, path: [], blocks_rev: [block]}
+    %{state | current: preamble}
+  end
+
+  defp append_block_to_section(block, %{current: current} = state) do
+    %{state | current: %{current | blocks_rev: [block | current.blocks_rev]}}
+  end
+
+  defp push_heading_stack(stack, level, heading_text) do
+    trimmed = Enum.drop_while(stack, fn {entry_level, _} -> entry_level >= level end)
+    [{level, heading_text} | trimmed]
+  end
+
+  defp materialize_sections(doc, raw_sections, %{max_chars: nil} = cfg) do
+    Enum.map(raw_sections, fn sec ->
+      blocks = Enum.reverse(sec.blocks_rev)
+      from = elem(hd(blocks), 1)
+      to = elem(List.last(blocks), 2)
+      text = Text.text_between(doc, from, to, cfg.text_opts)
+      build_section_entry(sec.heading, sec.level, sec.slug, sec.path, text, from, to)
+    end)
+  end
+
+  defp materialize_sections(doc, raw_sections, %{max_chars: max_chars} = cfg) do
+    Enum.flat_map(raw_sections, fn sec ->
+      blocks = Enum.reverse(sec.blocks_rev)
+      ranges = split_blocks_by_max_chars(blocks, max_chars, cfg.block_sep, cfg.text_opts)
+
+      Enum.map(ranges, fn {from, to} ->
+        text = Text.text_between(doc, from, to, cfg.text_opts)
+        build_section_entry(sec.heading, sec.level, sec.slug, sec.path, text, from, to)
+      end)
+    end)
+  end
+
+  defp split_blocks_by_max_chars(blocks, max_chars, block_sep, text_opts) do
+    sep_chars = if is_binary(block_sep), do: String.length(block_sep), else: 0
+
+    {chunks_rev, cur} =
+      Enum.reduce(blocks, {[], nil}, fn {node, b_from, b_to}, {acc, cur} ->
+        b_text = Text.to_text(node, text_opts)
+        b_len = String.length(b_text)
+        b_sep? = block_contributes_separator?(node, b_text, text_opts)
+        accumulate_chunk_block({b_from, b_to, b_len, b_sep?}, cur, acc, max_chars, sep_chars)
+      end)
+
+    final_rev = if cur != nil, do: [{cur.from, cur.to} | chunks_rev], else: chunks_rev
+    Enum.reverse(final_rev)
+  end
+
+  defp accumulate_chunk_block({b_from, b_to, b_len, b_sep?}, nil, acc, _max_chars, _sep_chars) do
+    {acc, %{from: b_from, to: b_to, len: b_len, has_sep?: b_sep?}}
+  end
+
+  defp accumulate_chunk_block(
+         {b_from, b_to, b_len, b_sep?},
+         cur,
+         acc,
+         max_chars,
+         sep_chars
+       ) do
+    added_sep = if cur.has_sep? and b_sep?, do: sep_chars, else: 0
+    candidate_len = cur.len + added_sep + b_len
+
+    if candidate_len > max_chars do
+      {[{cur.from, cur.to} | acc], %{from: b_from, to: b_to, len: b_len, has_sep?: b_sep?}}
+    else
+      {acc, %{cur | to: b_to, len: candidate_len, has_sep?: cur.has_sep? or b_sep?}}
+    end
+  end
+
+  defp block_contributes_separator?(node, text, text_opts) do
+    is_block = Map.get(node.type, :is_block, false)
+    is_leaf = Map.get(node.type, :is_leaf, false)
+
+    cond do
+      is_block and Node.is_textblock(node) ->
+        true
+
+      is_block and is_leaf ->
+        text != ""
+
+      is_block ->
+        has_separator_descendant?(node_children(node), text_opts)
+
+      true ->
+        false
+    end
+  end
+
+  defp has_separator_descendant?(children, text_opts) do
+    Enum.any?(children, fn child ->
+      is_block = Map.get(child.type, :is_block, false)
+      is_leaf = Map.get(child.type, :is_leaf, false)
+
+      cond do
+        is_block and Node.is_textblock(child) -> true
+        is_block and is_leaf -> Text.to_text(child, text_opts) != ""
+        is_block -> has_separator_descendant?(node_children(child), text_opts)
+        true -> false
+      end
+    end)
+  end
+
+  defp build_section_entry(heading, level, slug, path, text, from, to) do
+    %{
+      heading: heading,
+      level: level,
+      slug: slug,
+      path: path,
+      text: text,
+      from: from,
+      to: to,
+      char_count: String.length(text),
+      word_count: count_section_words(text)
+    }
+  end
+
+  defp count_section_words(""), do: 0
+
+  defp count_section_words(text) do
+    text
+    |> String.split(~r/\s+/u, trim: true)
+    |> length()
   end
 
   # ── Mark Helpers ─────────────────────────────────────────────────────

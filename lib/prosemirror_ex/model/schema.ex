@@ -20,12 +20,10 @@ defmodule ProsemirrorEx.Model.Schema do
           nodes: %{String.t() => NodeType.t()},
           marks: %{String.t() => MarkType.t()},
           top_node_type: NodeType.t() | nil,
-          linebreak_replacement: NodeType.t() | nil,
-          cached: map()
+          linebreak_replacement: NodeType.t() | nil
         }
 
-  # `cached` is preserved as `%{}` for struct parity with JS ProseMirror Schema.
-  defstruct [:spec, :nodes, :marks, :top_node_type, :linebreak_replacement, :cached]
+  defstruct [:spec, :nodes, :marks, :top_node_type, :linebreak_replacement]
 
   @doc """
   Construct a schema from a schema specification map.
@@ -46,8 +44,7 @@ defmodule ProsemirrorEx.Model.Schema do
       nodes: %{},
       marks: %{},
       top_node_type: nil,
-      linebreak_replacement: nil,
-      cached: %{}
+      linebreak_replacement: nil
     }
 
     # Step 1: Compile NodeTypes
@@ -219,8 +216,7 @@ defmodule ProsemirrorEx.Model.Schema do
       nodes: %{"text" => bare_text},
       marks: %{},
       top_node_type: nil,
-      linebreak_replacement: nil,
-      cached: %{}
+      linebreak_replacement: nil
     }
 
     lbr_node =
@@ -232,8 +228,7 @@ defmodule ProsemirrorEx.Model.Schema do
       nodes: %{"text" => bare_text},
       marks: %{},
       top_node_type: nil,
-      linebreak_replacement: lbr_node,
-      cached: %{}
+      linebreak_replacement: lbr_node
     }
 
     core_schema = %__MODULE__{
@@ -241,8 +236,7 @@ defmodule ProsemirrorEx.Model.Schema do
       nodes: core_nodes,
       marks: bare_marks,
       top_node_type: core_nodes[top_node_name],
-      linebreak_replacement: lbr_node,
-      cached: %{}
+      linebreak_replacement: lbr_node
     }
 
     top_nodes =
@@ -256,8 +250,7 @@ defmodule ProsemirrorEx.Model.Schema do
       nodes: %{},
       marks: bare_marks,
       top_node_type: nil,
-      linebreak_replacement: nil,
-      cached: %{}
+      linebreak_replacement: nil
     }
 
     tiny_schema = %__MODULE__{
@@ -265,8 +258,7 @@ defmodule ProsemirrorEx.Model.Schema do
       nodes: %{},
       marks: %{},
       top_node_type: nil,
-      linebreak_replacement: nil,
-      cached: %{}
+      linebreak_replacement: nil
     }
 
     top_marks =
@@ -426,11 +418,15 @@ defmodule ProsemirrorEx.Model.Schema do
     NodeType.create_checked(type, attrs, content, marks)
   end
 
-  @doc "Create a text node in the schema. Empty text nodes are not allowed."
+  @doc "Create a text node in the schema. Empty text nodes and invalid UTF-8 are not allowed."
   @spec text(t(), String.t(), [Mark.t()] | Mark.t() | nil) :: PmNode.t()
   def text(schema, text, marks \\ nil) when is_binary(text) do
     if text == "" do
       raise "Empty text nodes are not allowed"
+    end
+
+    unless String.valid?(text) do
+      raise ArgumentError, "Text node contains invalid UTF-8"
     end
 
     type = schema.nodes["text"]
@@ -473,9 +469,9 @@ defmodule ProsemirrorEx.Model.Schema do
   end
 
   @doc "Deserialize a node from its JSON representation."
-  @spec node_from_json(t(), map()) :: PmNode.t()
-  def node_from_json(schema, json) do
-    PmNode.from_json(schema, json)
+  @spec node_from_json(t(), map(), keyword()) :: PmNode.t()
+  def node_from_json(schema, json, opts \\ []) do
+    PmNode.from_json(schema, json, opts)
   end
 
   @doc "Deserialize a mark from its JSON representation."

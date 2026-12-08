@@ -380,10 +380,10 @@ defmodule ProsemirrorEx.Tables.Cells do
     else
       [cell_rel] = cells
       cell = Node.node_at(table, cell_rel)
-      cs = Map.get(cell.attrs || %{}, "colspan", 1)
-      rs = Map.get(cell.attrs || %{}, "rowspan", 1)
+      cs = Util.normalize_span(cell.attrs, "colspan")
+      rs = Util.normalize_span(cell.attrs, "rowspan")
 
-      if cs == 1 and rs == 1 do
+      if cs <= 1 and rs <= 1 do
         {:error, :cannot_split_unspanned_cell}
       else
         apply_split_cell(tr, ctx, cell_rel, cell, get_cell_type)

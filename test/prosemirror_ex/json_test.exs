@@ -74,15 +74,18 @@ defmodule ProsemirrorEx.JSONTest do
       end
     end
 
-    test "decode/1 raises ArgumentError on invalid iodata across backends" do
+    test "decode/1 returns {:error, {:invalid_input, reason}} on invalid iodata across backends" do
       for backend <- [:default, Elixir.JSON, MinimalJsonLib] do
         case backend do
           :default -> Application.delete_env(:prosemirror_ex, :json_library)
           mod -> Application.put_env(:prosemirror_ex, :json_library, mod)
         end
 
+        assert {:error, {:invalid_input, reason}} = PmJSON.decode([:not_iodata])
+        assert is_binary(reason)
+
         assert_raise ArgumentError, fn ->
-          PmJSON.decode([:not_iodata])
+          PmJSON.decode!([:not_iodata])
         end
       end
     end

@@ -9,6 +9,7 @@ defmodule ProsemirrorEx.Changeset.Change do
 
   alias ProsemirrorEx.Changeset.Span
 
+  @enforce_keys [:from_a, :to_a, :from_b, :to_b]
   defstruct [:from_a, :to_a, :from_b, :to_b, deleted: [], inserted: []]
 
   @type t :: %__MODULE__{

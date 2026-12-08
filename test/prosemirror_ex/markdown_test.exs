@@ -1664,5 +1664,107 @@ defmodule ProsemirrorEx.MarkdownTest do
       [auto_mark] = auto_node.marks
       assert :binary.referenced_byte_size(auto_mark.attrs["href"]) < 1_000
     end
+
+    test "C3: InlineParser eliminates O(N^2) text/bracket/link-epoch/backtick and deep emphasis DoS" do
+      schema = list_schema()
+
+      # 50k bare '<' and 20k escaped chars (reversed iodata accumulation in prepend_text)
+      {t_lt, lt_nodes} =
+        :timer.tc(fn -> Markdown.InlineParser.parse(String.duplicate("<", 50_000)) end)
+
+      assert t_lt < 500_000
+      assert [{:text, lt_text}] = lt_nodes
+      assert byte_size(lt_text) == 50_000
+
+      {t_esc, esc_nodes} =
+        :timer.tc(fn -> Markdown.InlineParser.parse(String.duplicate("\\*", 20_000)) end)
+
+      assert t_esc < 500_000
+      assert [{:text, esc_text}] = esc_nodes
+      assert byte_size(esc_text) == 20_000
+
+      # 20k softbreak lines (Markdown.Parser text buffer accumulation)
+      {t_nl, {:ok, nl_doc}} =
+        :timer.tc(fn -> Markdown.parse(schema, String.duplicate("a\n", 20_000)) end)
+
+      assert t_nl < 1_000_000
+      assert :ok == Node.check(nl_doc)
+
+      # Bracket stack + O(1) link epoch deactivation (10k outer '[' + 5k inner links)
+      outer_brackets_with_links =
+        String.duplicate("[", 10_000) <> String.duplicate("[x](https://a.com)", 5_000)
+
+      {t_bl, bl_nodes} =
+        :timer.tc(fn -> Markdown.InlineParser.parse(outer_brackets_with_links) end)
+
+      assert t_bl < 1_000_000
+      link_count = Enum.count(bl_nodes, &match?({:link, "https://a.com", nil, _}, &1))
+      assert link_count == 5_000
+
+      # 10k nested '[a' + 10k ']' (O(1) failed bracket merging without quadratic ++ rebuild)
+      nested_brackets = String.duplicate("[a", 10_000) <> String.duplicate("]", 10_000)
+
+      {t_nb, nb_nodes} =
+        :timer.tc(fn -> Markdown.InlineParser.parse(nested_brackets) end)
+
+      assert t_nb < 500_000
+      assert [{:text, nb_text}] = nb_nodes
+      assert nb_text == nested_brackets
+
+      # Unclosed double-quote link titles across 5k brackets
+      unclosed_titles = String.duplicate("[a](b \"c", 5_000) <> ")"
+      {t_ut, ut_nodes} = :timer.tc(fn -> Markdown.InlineParser.parse(unclosed_titles) end)
+      assert t_ut < 500_000
+      assert [{:text, ^unclosed_titles}] = ut_nodes
+
+      # Unclosed backtick O(N^1.5) cmark DoS payload (200 distinct unclosed backtick run lengths)
+      unclosed_ticks = Enum.map_join(1..200, " a ", &String.duplicate("`", &1))
+      {t_bt, bt_nodes} = :timer.tc(fn -> Markdown.InlineParser.parse(unclosed_ticks) end)
+      assert t_bt < 500_000
+      assert [{:text, ^unclosed_ticks}] = bt_nodes
+
+      # Deep emphasis nesting capped at max_inline_nesting (default 100)
+      deep_stars = String.duplicate("*", 20_000) <> "x" <> String.duplicate("*", 20_000)
+      {t_ds, ds_nodes} = :timer.tc(fn -> Markdown.InlineParser.parse(deep_stars) end)
+      assert t_ds < 500_000
+      assert inline_ast_depth(ds_nodes) <= 100
+
+      {t_ds_doc, {:ok, ds_doc}} = :timer.tc(fn -> Markdown.parse(schema, deep_stars) end)
+      assert t_ds_doc < 500_000
+      assert :ok == Node.check(ds_doc)
+      assert Node.text_content(ds_doc) =~ "x"
+
+      # Separated nested emphasis (10k '*a ' + 'x' + 10k ' a*') capped and linear
+      sep_stars = String.duplicate("*a ", 10_000) <> "x" <> String.duplicate(" a*", 10_000)
+      {t_ss, ss_nodes} = :timer.tc(fn -> Markdown.InlineParser.parse(sep_stars) end)
+      assert t_ss < 500_000
+      assert inline_ast_depth(ss_nodes) <= 100
+
+      # Explicit :max_inline_nesting option honored on InlineParser and Markdown.parse
+      stars_40 = String.duplicate("*", 40) <> "x" <> String.duplicate("*", 40)
+      capped_5 = Markdown.InlineParser.parse(stars_40, max_inline_nesting: 5)
+      assert inline_ast_depth(capped_5) <= 5
+      assert {:ok, capped_doc} = Markdown.parse(schema, stars_40, max_inline_nesting: 5)
+      assert :ok == Node.check(capped_doc)
+      assert Node.text_content(capped_doc) =~ "x"
+
+      # Deeply nested images capped safely
+      deep_imgs =
+        String.duplicate("![a ", 2_000) <> "x" <> String.duplicate("](https://a.com)", 2_000)
+
+      {t_img, _img_nodes} = :timer.tc(fn -> Markdown.InlineParser.parse(deep_imgs) end)
+      assert t_img < 500_000
+    end
   end
+
+  defp inline_ast_depth(nodes) when is_list(nodes) do
+    nodes |> Enum.map(&inline_node_depth/1) |> Enum.max(fn -> 0 end)
+  end
+
+  defp inline_node_depth({:link, _, _, children}), do: 1 + inline_ast_depth(children)
+
+  defp inline_node_depth({mark, children}) when mark in [:em, :strong, :strike],
+    do: 1 + inline_ast_depth(children)
+
+  defp inline_node_depth(_), do: 0
 end

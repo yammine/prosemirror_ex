@@ -1177,6 +1177,42 @@ defmodule ProsemirrorEx.Model.NodeTest do
 
   # ── Helpers ──────────────────────────────────────────────────────────
 
+  describe "C1 UTF-16 surrogate cut guard & @enforce_keys" do
+    test "Node.cut/3 raises ReplaceError instead of creating empty text node at mid-surrogate offsets" do
+      emoji = txt("😀")
+
+      assert_raise ProsemirrorEx.Model.ReplaceError, ~r/surrogate pair/, fn ->
+        PmNode.cut(emoji, 0, 1)
+      end
+
+      assert_raise ProsemirrorEx.Model.ReplaceError, ~r/surrogate pair/, fn ->
+        PmNode.cut(emoji, 1, 2)
+      end
+
+      mixed = txt("a😀b")
+
+      assert_raise ProsemirrorEx.Model.ReplaceError, ~r/surrogate pair/, fn ->
+        PmNode.cut(mixed, 0, 2)
+      end
+
+      assert_raise ProsemirrorEx.Model.ReplaceError, ~r/surrogate pair/, fn ->
+        PmNode.cut(mixed, 2, 4)
+      end
+
+      # Valid boundaries around emoji succeed
+      assert PmNode.cut(mixed, 1, 3).text == "😀"
+      assert PmNode.cut(mixed, 1, 3).text_size == 2
+      assert PmNode.cut(emoji, 0, 2) == emoji
+    end
+
+    test "Model structs enforce required keys" do
+      assert_raise ArgumentError, fn -> struct!(PmNode, []) end
+      assert_raise ArgumentError, fn -> struct!(Mark, []) end
+      assert_raise ArgumentError, fn -> struct!(ProsemirrorEx.Model.Slice, []) end
+      assert_raise ArgumentError, fn -> struct!(ProsemirrorEx.Model.NodeRange, []) end
+    end
+  end
+
   defp collect_nodes_between(node, from, to) do
     ref = make_ref()
     me = self()

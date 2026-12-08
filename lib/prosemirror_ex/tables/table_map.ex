@@ -15,6 +15,7 @@ defmodule ProsemirrorEx.Tables.TableMap do
   # HTML5 colspan specification upper bound; prevents memory/CPU amplification
   # from untrusted cells with extreme colspan/rowspan values.
   @max_span 1_000
+  @default_max_cells 10_000
 
   defmodule Rect do
     @moduledoc """
@@ -22,6 +23,7 @@ defmodule ProsemirrorEx.Tables.TableMap do
     with exclusive `right` and `bottom` coordinates.
     """
 
+    @enforce_keys [:left, :top, :right, :bottom]
     defstruct [:left, :top, :right, :bottom]
 
     @type t :: %__MODULE__{
@@ -43,7 +45,29 @@ defmodule ProsemirrorEx.Tables.TableMap do
               bottom: integer()
             }
 
-  @type problem :: map()
+  @type problem ::
+          %{
+            type: :bad_span,
+            row: non_neg_integer(),
+            col: non_neg_integer(),
+            pos: non_neg_integer(),
+            attr: String.t(),
+            value: term()
+          }
+          | %{type: :overlong_rowspan, pos: non_neg_integer(), n: pos_integer()}
+          | %{
+              type: :colwidth_mismatch,
+              pos: non_neg_integer(),
+              expected: pos_integer(),
+              actual: term()
+            }
+          | %{
+              type: :collision,
+              row: non_neg_integer(),
+              col: non_neg_integer(),
+              pos: non_neg_integer()
+            }
+          | %{type: :missing, row: non_neg_integer(), n: pos_integer()}
 
   @type t :: %__MODULE__{
           width: non_neg_integer(),
@@ -53,16 +77,49 @@ defmodule ProsemirrorEx.Tables.TableMap do
         }
 
   @doc """
-  Compute the `TableMap` for a `table` node.
+  Compute the `TableMap` for a `table` node, returning `{:ok, map}` or
+  `{:error, :table_too_large}` if the table grid exceeds `:max_cells`
+  (default: `#{@default_max_cells}`).
+
+  ## Options
+  - `:max_cells` — positive integer cap on total grid cells (`width * height`,
+    default: `#{@default_max_cells}`).
   """
-  @spec get(Node.t()) :: t()
-  def get(%Node{} = table) do
+  @spec fetch(Node.t(), keyword()) :: {:ok, t()} | {:error, :table_too_large}
+  def fetch(%Node{} = table, opts \\ []) when is_list(opts) do
+    opts = Keyword.validate!(opts, max_cells: @default_max_cells)
+    max_cells = Keyword.fetch!(opts, :max_cells)
+
+    unless is_integer(max_cells) and max_cells > 0 do
+      raise ArgumentError,
+            "Expected positive integer for :max_cells, got: #{inspect(max_cells)}"
+    end
+
     height = Node.child_count(table)
 
     if height == 0 do
-      %__MODULE__{width: 0, height: 0, map: [], problems: nil}
+      {:ok, %__MODULE__{width: 0, height: 0, map: [], problems: nil}}
     else
-      compute_non_empty(table, height)
+      compute_non_empty(table, height, max_cells)
+    end
+  end
+
+  @doc """
+  Compute the `TableMap` for a `table` node.
+
+  Raises `ArgumentError` if the computed grid exceeds the default cell cap
+  (`#{@default_max_cells}`). Use `fetch/2` for non-raising error handling
+  or to customize `:max_cells`.
+  """
+  @spec get(Node.t()) :: t()
+  def get(%Node{} = table) do
+    case fetch(table) do
+      {:ok, map} ->
+        map
+
+      {:error, :table_too_large} ->
+        raise ArgumentError,
+              "Table too large: grid exceeds maximum cell limit (#{@default_max_cells})"
     end
   end
 
@@ -225,59 +282,92 @@ defmodule ProsemirrorEx.Tables.TableMap do
 
   # ── Private Grid Builder ─────────────────────────────────────────────
 
-  defp compute_non_empty(table, height) do
+  defp compute_non_empty(table, height, max_cells) do
     rows = (table.content || Fragment.empty()).content
 
-    {grid, problems, max_col, _row_offset} =
-      rows
-      |> Enum.with_index()
-      |> Enum.reduce({%{}, [], -1, 0}, fn {row_node, r}, {grid_acc, prob_acc, max_c, row_off} ->
-        {next_grid, next_probs, next_max_c} =
-          scan_row(row_node, r, height, row_off + 1, grid_acc, prob_acc, max_c)
+    case scan_rows(rows, height, max_cells) do
+      {:ok, grid, problems, max_col} ->
+        width = if max_col >= 0, do: max_col + 1, else: 0
 
-        {next_grid, next_probs, next_max_c, row_off + Node.node_size(row_node)}
-      end)
+        if width * height > max_cells do
+          {:error, :table_too_large}
+        else
+          {flat_map, final_probs} = build_flat_map(grid, width, height, problems)
 
-    width = if max_col >= 0, do: max_col + 1, else: 0
-    {flat_map, final_probs} = build_flat_map(grid, width, height, problems)
+          {:ok,
+           %__MODULE__{
+             width: width,
+             height: height,
+             map: flat_map,
+             problems: if(final_probs == [], do: nil, else: Enum.reverse(final_probs))
+           }}
+        end
 
-    %__MODULE__{
-      width: width,
-      height: height,
-      map: flat_map,
-      problems: if(final_probs == [], do: nil, else: Enum.reverse(final_probs))
-    }
+      {:error, :table_too_large} = err ->
+        err
+    end
   end
 
-  defp scan_row(row_node, r, height, first_cell_pos, grid, problems, max_col) do
+  defp scan_rows(rows, height, max_cells) do
+    rows
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, %{}, [], -1, 0}, fn {row_node, r},
+                                                   {:ok, grid_acc, prob_acc, max_c, row_off} ->
+      case scan_row(row_node, r, {height, max_cells}, {grid_acc, prob_acc, max_c, row_off + 1}) do
+        {:ok, next_grid, next_probs, next_max_c} ->
+          {:cont, {:ok, next_grid, next_probs, next_max_c, row_off + Node.node_size(row_node)}}
+
+        {:error, :table_too_large} = err ->
+          {:halt, err}
+      end
+    end)
+    |> case do
+      {:ok, grid, problems, max_col, _row_offset} -> {:ok, grid, problems, max_col}
+      {:error, :table_too_large} = err -> err
+    end
+  end
+
+  defp scan_row(row_node, r, {height, max_cells}, {grid, problems, max_col, first_cell_pos}) do
     cells = (row_node.content || Fragment.empty()).content
+    init_state = {grid, problems, max_col, 0, first_cell_pos}
 
-    {final_grid, final_probs, final_max_col, _col, _cell_pos} =
-      Enum.reduce(cells, {grid, problems, max_col, 0, first_cell_pos}, fn cell, acc ->
-        place_cell(cell, r, height, acc)
-      end)
+    Enum.reduce_while(cells, {:ok, init_state}, fn cell, {:ok, state} ->
+      case place_cell(cell, r, height, max_cells, state) do
+        {:ok, next_state} -> {:cont, {:ok, next_state}}
+        {:error, :table_too_large} = err -> {:halt, err}
+      end
+    end)
+    |> case do
+      {:ok, {final_grid, final_probs, final_max_col, _col, _cell_pos}} ->
+        {:ok, final_grid, final_probs, final_max_col}
 
-    {final_grid, final_probs, final_max_col}
+      {:error, :table_too_large} = err ->
+        err
+    end
   end
 
-  defp place_cell(cell, r, height, {grid, probs, max_col, col, cell_pos}) do
+  defp place_cell(cell, r, height, max_cells, {grid, probs, max_col, col, cell_pos}) do
     col = skip_occupied(grid, r, col)
     attrs = cell.attrs || %{}
     {cs, probs} = parse_span(Map.get(attrs, "colspan", 1), "colspan", r, col, cell_pos, probs)
     {rs, probs} = parse_span(Map.get(attrs, "rowspan", 1), "rowspan", r, col, cell_pos, probs)
-
-    {rs_eff, probs} =
-      if r + rs > height do
-        prob = %{type: :overlong_rowspan, pos: cell_pos, n: r + rs - height}
-        {height - r, [prob | probs]}
-      else
-        {rs, probs}
-      end
-
-    probs = check_colwidth(Map.get(attrs, "colwidth"), cs, cell_pos, probs)
-    {grid, probs} = fill_rect(grid, probs, r, col, rs_eff, cs, cell_pos)
     next_max = max(max_col, col + cs - 1)
-    {grid, probs, next_max, col + cs, cell_pos + Node.node_size(cell)}
+
+    if (next_max + 1) * height > max_cells do
+      {:error, :table_too_large}
+    else
+      {rs_eff, probs} =
+        if r + rs > height do
+          prob = %{type: :overlong_rowspan, pos: cell_pos, n: r + rs - height}
+          {height - r, [prob | probs]}
+        else
+          {rs, probs}
+        end
+
+      probs = check_colwidth(Map.get(attrs, "colwidth"), cs, cell_pos, probs)
+      {grid, probs} = fill_rect(grid, probs, r, col, rs_eff, cs, cell_pos)
+      {:ok, {grid, probs, next_max, col + cs, cell_pos + Node.node_size(cell)}}
+    end
   end
 
   defp skip_occupied(grid, r, col) do
@@ -302,7 +392,7 @@ defmodule ProsemirrorEx.Tables.TableMap do
 
   defp check_colwidth(widths, cs, pos, probs)
        when is_list(widths) and length(widths) == cs do
-    if Enum.all?(widths, &(is_number(&1) and &1 >= 0)) do
+    if Enum.all?(widths, &(is_nil(&1) or (is_number(&1) and &1 >= 0))) do
       probs
     else
       [%{type: :colwidth_mismatch, pos: pos, expected: cs, actual: widths} | probs]

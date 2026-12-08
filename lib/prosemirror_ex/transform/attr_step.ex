@@ -28,6 +28,7 @@ defmodule ProsemirrorEx.Transform.AttrStep do
   alias ProsemirrorEx.Model.{Fragment, Node, Schema, Slice}
   alias ProsemirrorEx.Transform.{AttrStepHelper, Mappable, MapResult, Step, StepMap, StepResult}
 
+  @enforce_keys [:pos, :attr, :value]
   defstruct [:pos, :attr, :value]
 
   @type t :: %__MODULE__{
@@ -144,6 +145,7 @@ defmodule ProsemirrorEx.Transform.DocAttrStep do
   alias ProsemirrorEx.Model.{Node, Schema}
   alias ProsemirrorEx.Transform.{AttrStepHelper, Mappable, Step, StepMap, StepResult}
 
+  @enforce_keys [:attr, :value]
   defstruct [:attr, :value]
 
   @type t :: %__MODULE__{

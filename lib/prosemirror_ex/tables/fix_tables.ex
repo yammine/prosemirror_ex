@@ -152,16 +152,18 @@ defmodule ProsemirrorEx.Tables.FixTables do
 
   defp fix_table_loop(tr, table_pos, passes_left) do
     cur_table = Node.node_at(tr.doc, table_pos)
-    map = TableMap.get(cur_table)
 
-    case map.problems do
-      nil ->
+    case TableMap.fetch(cur_table) do
+      {:error, _} = err ->
+        err
+
+      {:ok, %{problems: nil}} ->
         {:ok, tr}
 
-      [] ->
+      {:ok, %{problems: []}} ->
         {:ok, tr}
 
-      problems ->
+      {:ok, %TableMap{problems: problems} = map} ->
         case apply_fix_pass(tr, cur_table, table_pos, map, problems) do
           {:ok, next_tr, :continue} -> fix_table_loop(next_tr, table_pos, passes_left - 1)
           {:ok, next_tr, :done} -> {:ok, next_tr}
@@ -193,10 +195,27 @@ defmodule ProsemirrorEx.Tables.FixTables do
     map_from = length(tr.steps)
 
     bad_spans
-    |> Enum.uniq_by(&{&1.pos, &1.attr})
-    |> Enum.reduce(tr, fn prob, acc_tr ->
-      mapped_pos = Mapping.map(Mapping.slice(acc_tr.mapping, map_from), table_start + prob.pos, 1)
-      Transform.set_node_attribute(acc_tr, mapped_pos, prob.attr, 1)
+    |> Enum.group_by(& &1.pos, & &1.attr)
+    |> Enum.sort_by(fn {pos, _attrs} -> pos end)
+    |> Enum.reduce(tr, fn {cell_pos, attrs}, acc_tr ->
+      mapped_pos = Mapping.map(Mapping.slice(acc_tr.mapping, map_from), table_start + cell_pos, 1)
+      unique_attrs = Enum.uniq(attrs)
+
+      case {unique_attrs, Node.node_at(acc_tr.doc, mapped_pos)} do
+        {[single_attr], _node} ->
+          Transform.set_node_attribute(acc_tr, mapped_pos, single_attr, 1)
+
+        {multi_attrs, %Node{} = cell} ->
+          fixed_attrs =
+            Enum.reduce(multi_attrs, cell.attrs || %{}, fn attr, acc ->
+              Map.put(acc, attr, 1)
+            end)
+
+          Transform.set_node_markup(acc_tr, mapped_pos, nil, fixed_attrs)
+
+        _ ->
+          acc_tr
+      end
     end)
   end
 
@@ -261,7 +280,7 @@ defmodule ProsemirrorEx.Tables.FixTables do
     |> Enum.filter(&(&1.type == :overlong_rowspan))
     |> Enum.reduce(tr, fn prob, acc_tr ->
       cell = Node.node_at(cur_table, prob.pos)
-      cur_rs = Map.get(cell.attrs || %{}, "rowspan", 1)
+      cur_rs = Util.normalize_span(cell.attrs, "rowspan")
       new_rs = max(1, cur_rs - prob.n)
       mapped_pos = Mapping.map(Mapping.slice(acc_tr.mapping, map_from), table_start + prob.pos, 1)
       Transform.set_node_attribute(acc_tr, mapped_pos, "rowspan", new_rs)

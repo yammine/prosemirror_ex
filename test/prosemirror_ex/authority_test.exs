@@ -578,6 +578,62 @@ defmodule ProsemirrorEx.AuthorityTest do
       {:ok, auth_b2} = Authority.receive_steps(auth_b1, "cli", 1, [r1, r2])
       assert Node.text_content(Authority.doc(auth_b2)) == "XXhello!?"
     end
+
+    test "rebase_steps/3 handles multi-step interleaved edits with drops and empty batches" do
+      schema = make_schema()
+      {doc0, _} = doc([p(["0123456789"])])
+      auth0 = Authority.new(schema, doc0)
+
+      # Empty client steps still validates since bounds
+      assert {:ok, []} = Authority.rebase_steps(auth0, 0, [])
+      assert {:error, :invalid_version} = Authority.rebase_steps(auth0, 5, [])
+
+      # Server applies 3 steps: prefix "AA", delete "345" (shifted to 6..9), suffix "ZZ"
+      s1 = make_insert_step(schema, "AA", 1)
+      s2 = ReplaceStep.new(6, 9, Slice.empty())
+      s3 = make_insert_step(schema, "ZZ", 10)
+      {:ok, auth_srv} = Authority.receive_steps(auth0, "srv", 0, [s1, s2, s3])
+      assert Node.text_content(Authority.doc(auth_srv)) == "AA0126789ZZ"
+
+      # Client applies 5 sequential steps against doc0:
+      # 1. Insert "b" after "0" (pos 2) -> "0b123456789"
+      # 2. Replace "4" (now at pos 6..7) with "X" -> dropped because "345" deleted on server
+      # 3. Insert "c" after "b" (pos 3) -> "0bc123X56789"
+      # 4. Insert "d" after "8" (pos 12) -> "0bc123X5678d9"
+      # 5. Insert "e" after "d" (pos 13) -> "0bc123X5678de9"
+      c1 = make_insert_step(schema, "b", 2)
+      c2 = ReplaceStep.new(6, 7, Slice.new(Fragment.from(Schema.text(schema, "X")), 0, 0))
+      c3 = make_insert_step(schema, "c", 3)
+      c4 = make_insert_step(schema, "d", 12)
+      c5 = make_insert_step(schema, "e", 13)
+
+      {:ok, rebased} = Authority.rebase_steps(auth_srv, 0, [c1, c2, c3, c4, c5])
+      assert length(rebased) == 4
+
+      {:ok, auth_final} = Authority.receive_steps(auth_srv, "cli", 3, rebased)
+      assert Node.text_content(Authority.doc(auth_final)) == "AA0bc12678de9ZZ"
+    end
+
+    test "rebase_steps/3 handles large multi-step batches without quadratic blowup" do
+      schema = make_schema()
+      {doc0, _} = doc([p(["start-end"])])
+      auth0 = Authority.new(schema, doc0)
+
+      # 50 server insertions at start (pos 1)
+      server_steps = for _ <- 1..50, do: make_insert_step(schema, "S", 1)
+      {:ok, auth_srv} = Authority.receive_steps(auth0, "srv", 0, server_steps)
+
+      # 50 sequential client insertions at end (initial end pos 10, shifting by +1 each)
+      client_steps = for i <- 0..49, do: make_insert_step(schema, "C", 10 + i)
+
+      {:ok, rebased} = Authority.rebase_steps(auth_srv, 0, client_steps)
+      assert length(rebased) == 50
+
+      {:ok, auth_final} = Authority.receive_steps(auth_srv, "cli", 50, rebased)
+
+      assert Node.text_content(Authority.doc(auth_final)) ==
+               String.duplicate("S", 50) <> "start-end" <> String.duplicate("C", 50)
+    end
   end
 
   describe "retry idempotency (R5.5)" do
@@ -847,6 +903,10 @@ defmodule ProsemirrorEx.AuthorityTest do
       assert inspected == "#ProsemirrorEx.Authority<version: 1, steps: 1, max_history: 10>"
       refute inspected =~ "secret body text"
       refute inspected =~ "schema_data"
+    end
+
+    test "Authority struct enforces :schema and :doc keys" do
+      assert_raise ArgumentError, fn -> struct!(Authority, []) end
     end
   end
 end

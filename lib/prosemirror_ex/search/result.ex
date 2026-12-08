@@ -11,6 +11,7 @@ defmodule ProsemirrorEx.Search.Result do
   `""`). For literal string queries, `match` is `nil`.
   """
 
+  @enforce_keys [:from, :to, :text]
   defstruct [:from, :to, :text, :match]
 
   @type t :: %__MODULE__{

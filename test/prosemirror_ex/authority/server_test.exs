@@ -1151,6 +1151,47 @@ defmodule ProsemirrorEx.Authority.ServerTest do
                Server.receive_steps(default_srv, 42, 1, [make_insert_step_json(schema, "?", 7)],
                  idempotency_key: {:req, 42}
                )
+
+      # H4: Oversized non-binary client_id / idempotency_key (maps, lists, tuples, atoms)
+      # cannot bypass :max_id_bytes
+      huge_map = %{"blob" => String.duplicate("x", 300)}
+      huge_list = List.duplicate("x", 100)
+      huge_tuple = {:payload, String.duplicate("y", 300)}
+      long_atom = :aaaaaaaaaaaaaaaaaaaa
+
+      for bad_id <- [huge_map, huge_list, huge_tuple] do
+        assert {:error, :invalid_client_id} =
+                 Server.receive_steps(default_srv, bad_id, 2, [step_json])
+
+        assert {:error, :invalid_idempotency_key} =
+                 Server.receive_steps(default_srv, "c1", 2, [step_json], idempotency_key: bad_id)
+
+        assert {:error, :invalid_client_id} =
+                 Server.transform(default_srv, bad_id, fn d -> Transform.new(d) end)
+
+        assert {:error, :invalid_idempotency_key} =
+                 Server.transform(default_srv, "c1", fn d -> Transform.new(d) end,
+                   idempotency_key: bad_id
+                 )
+      end
+
+      # Atom exceeding small max_id_bytes (16) is rejected, while short atom and integer pass
+      assert {:error, :invalid_client_id} =
+               Server.receive_steps(server, long_atom, 0, [step_json])
+
+      assert {:error, :invalid_idempotency_key} =
+               Server.receive_steps(server, "c1", 0, [step_json], idempotency_key: long_atom)
+
+      assert {:ok, 3} =
+               Server.receive_steps(
+                 default_srv,
+                 :short_atom,
+                 2,
+                 [
+                   make_insert_step_json(schema, "!", 8)
+                 ],
+                 idempotency_key: :ok_key
+               )
     end
   end
 
@@ -1808,6 +1849,106 @@ defmodule ProsemirrorEx.Authority.ServerTest do
 
       refute log =~ secret
       refute log =~ "ProsemirrorEx.Model.Schema"
+    end
+
+    test "strict option validation rejects unknown options without raising on start_link/start/init and calls" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["opts"])])
+      step_json = make_insert_step_json(schema, "!", 5)
+
+      # start_link/1, start/1, and init/1 return {:error, {:unknown_options, ...}} / {:stop, ...}
+      assert {:error, {:unknown_options, [:bogus_opt]}} =
+               Server.start_link(schema: schema, doc: doc_node, bogus_opt: true)
+
+      assert {:error, {:unknown_options, [:typo_opt]}} =
+               Server.start(schema: schema, doc: doc_node, typo_opt: 123)
+
+      assert {:stop, {:unknown_options, [:direct_bad]}} =
+               Server.init(schema: schema, doc: doc_node, direct_bad: :nope)
+
+      # Non-keyword opts never raise either
+      assert {:error, {:invalid_option, :opts}} = Server.start(:not_a_keyword)
+
+      # All valid GenServer start options are allowed
+      uniq_name = :"authority_gen_opts_#{System.unique_integer([:positive])}"
+
+      assert {:ok, gen_srv} =
+               Server.start(
+                 schema: schema,
+                 doc: doc_node,
+                 name: uniq_name,
+                 timeout: 5_000,
+                 debug: [],
+                 spawn_opt: [],
+                 hibernate_after: 5_000
+               )
+
+      assert Process.whereis(uniq_name) == gen_srv
+      GenServer.stop(gen_srv)
+
+      # All 6 call APIs reject unknown options cleanly
+      srv = start_server(schema: schema, doc: doc_node)
+
+      assert {:error, {:unknown_options, [:extra]}} =
+               Server.receive_steps(srv, "c1", 0, [step_json], extra: true)
+
+      assert {:error, {:unknown_options, [:extra]}} =
+               Server.transform(srv, "srv", fn d -> Transform.new(d) end, extra: true)
+
+      assert {:error, {:unknown_options, [:extra]}} = Server.get_doc(srv, extra: true)
+      assert {:error, {:unknown_options, [:extra]}} = Server.get_version(srv, extra: true)
+      assert {:error, {:unknown_options, [:extra]}} = Server.first_version(srv, extra: true)
+      assert {:error, {:unknown_options, [:extra]}} = Server.steps_since(srv, 0, extra: true)
+    end
+
+    test "enforces configurable :max_depth on initial doc_json and received steps (H2)" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["ok"])])
+
+      leaf = %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "deep"}]}
+
+      build_nested = fn levels ->
+        Enum.reduce(1..levels, leaf, fn _, inner ->
+          %{"type" => "blockquote", "content" => [inner]}
+        end)
+      end
+
+      # Invalid :max_depth option is rejected
+      for bad <- [0, -5, "10"] do
+        assert {:error, {:invalid_option, :max_depth}} =
+                 Server.start(schema: schema, doc: doc_node, max_depth: bad)
+      end
+
+      # Deep doc_json (> default 128) rejected cleanly at start
+      deep_doc_json = %{"type" => "doc", "content" => [build_nested.(200)]}
+
+      assert {:error, msg} = Server.start(schema: schema, doc_json: deep_doc_json)
+      assert msg =~ "Maximum nesting depth (128) exceeded"
+
+      # Server with custom max_depth: 3 rejects deeper step slices and accepts shallow ones
+      srv = start_server(schema: schema, doc: doc_node, max_depth: 3)
+
+      too_deep_step = %{
+        "stepType" => "replace",
+        "from" => 0,
+        "to" => 0,
+        "slice" => %{"content" => [build_nested.(3)]}
+      }
+
+      assert {:error, {:invalid_step, step_msg}} =
+               Server.receive_steps(srv, "c1", 0, [too_deep_step])
+
+      assert step_msg =~ "Maximum nesting depth (3) exceeded"
+      assert Server.get_version(srv) == 0
+
+      ok_step = %{
+        "stepType" => "replace",
+        "from" => 0,
+        "to" => 0,
+        "slice" => %{"content" => [build_nested.(1)]}
+      }
+
+      assert {:ok, 1} = Server.receive_steps(srv, "c1", 0, [ok_step])
     end
   end
 

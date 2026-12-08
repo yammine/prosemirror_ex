@@ -1258,5 +1258,76 @@ defmodule ProsemirrorEx.Transform.StepJsonTest do
         })
       end
     end
+
+    test "Step.from_json/3 and Step.decode/3 enforce max_depth (default 128) and reject invalid UTF-8" do
+      schema = test_schema()
+
+      leaf = %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "x"}]}
+
+      nested_500 =
+        Enum.reduce(1..500, leaf, fn _, inner ->
+          %{"type" => "blockquote", "content" => [inner]}
+        end)
+
+      deep_replace = %{
+        "stepType" => "replace",
+        "from" => 0,
+        "to" => 0,
+        "slice" => %{"content" => [nested_500]}
+      }
+
+      assert {:error, msg} = Step.decode(schema, deep_replace)
+      assert msg =~ "Maximum nesting depth (128) exceeded"
+
+      assert_raise ArgumentError, ~r/Maximum nesting depth \(128\) exceeded/, fn ->
+        Step.from_json(schema, deep_replace)
+      end
+
+      # Custom max_depth works on both ReplaceStep and ReplaceAroundStep
+      nested_2 = %{
+        "type" => "blockquote",
+        "content" => [%{"type" => "blockquote", "content" => [leaf]}]
+      }
+
+      small_replace = %{
+        "stepType" => "replace",
+        "from" => 0,
+        "to" => 0,
+        "slice" => %{"content" => [nested_2]}
+      }
+
+      assert {:ok, %ReplaceStep{}} = Step.decode(schema, small_replace, max_depth: 4)
+      assert {:error, _} = Step.decode(schema, small_replace, max_depth: 3)
+
+      # Invalid UTF-8 in step slice text is rejected cleanly
+      bad_utf8_step = %{
+        "stepType" => "replace",
+        "from" => 0,
+        "to" => 0,
+        "slice" => %{"content" => [%{"type" => "text", "text" => <<0xFF, 0xFE>>}]}
+      }
+
+      assert {:error, utf8_msg} = Step.decode(schema, bad_utf8_step)
+      assert utf8_msg =~ "invalid UTF-8"
+
+      assert_raise ArgumentError, ~r/invalid UTF-8/, fn ->
+        Step.from_json(schema, bad_utf8_step)
+      end
+    end
+
+    test "all 8 Step structs enforce required keys" do
+      for mod <- [
+            ReplaceStep,
+            ReplaceAroundStep,
+            AddMarkStep,
+            RemoveMarkStep,
+            AddNodeMarkStep,
+            RemoveNodeMarkStep,
+            AttrStep,
+            DocAttrStep
+          ] do
+        assert_raise ArgumentError, fn -> struct!(mod, []) end
+      end
+    end
   end
 end

@@ -174,22 +174,18 @@ defmodule ProsemirrorEx.Transform.StepMap do
               make_recover(index, pos - start)
             end
 
-          del =
-            if old_size == 0 do
-              0
-            else
-              base =
-                cond do
-                  pos == start -> MapResult.del_after()
-                  pos == end_pos -> MapResult.del_before()
-                  true -> MapResult.del_across()
-                end
+          base =
+            cond do
+              pos == start -> MapResult.del_after()
+              pos == end_pos -> MapResult.del_before()
+              true -> MapResult.del_across()
+            end
 
-              if (assoc < 0 and pos != start) or (assoc >= 0 and pos != end_pos) do
-                bor(base, MapResult.del_side())
-              else
-                base
-              end
+          del =
+            if (assoc < 0 and pos != start) or (assoc >= 0 and pos != end_pos) do
+              bor(base, MapResult.del_side())
+            else
+              base
             end
 
           %MapResult{pos: result, del_info: del, recover: recover}

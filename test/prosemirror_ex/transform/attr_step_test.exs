@@ -8,7 +8,16 @@ defmodule ProsemirrorEx.Transform.AttrStepTest do
   alias ProsemirrorEx.Schema.{Basic, List}
 
   alias ProsemirrorEx.Transform
-  alias ProsemirrorEx.Transform.{AttrStep, DocAttrStep, Step, StepMap, TransformError}
+
+  alias ProsemirrorEx.Transform.{
+    AddNodeMarkStep,
+    AttrStep,
+    DocAttrStep,
+    RemoveNodeMarkStep,
+    Step,
+    StepMap,
+    TransformError
+  }
 
   # Helper to test step JSON round-trip
   defp test_step_json(doc_node, step_module, step) do
@@ -70,11 +79,34 @@ defmodule ProsemirrorEx.Transform.AttrStepTest do
       assert inv == AttrStep.new(100, "level", nil)
     end
 
-    test "maps across a pure insertion at step.pos without returning nil" do
-      step = AttrStep.new(0, "level", 2)
-      mapped = AttrStep.map(step, StepMap.new([0, 0, 5]))
-      assert mapped != nil
-      assert mapped.pos == 5
+    test "AttrStep, AddNodeMarkStep, and RemoveNodeMarkStep map matches JS prosemirror-transform@1.11.0 on pure insertions" do
+      schema = test_schema()
+      em_mark = Schema.mark(schema, "em")
+      ins_at_0 = StepMap.new([0, 0, 5])
+      ins_at_5 = StepMap.new([5, 0, 3])
+
+      # Pure insertion exactly at step.pos sets DEL_AFTER -> map returns nil (matching JS)
+      assert AttrStep.map(AttrStep.new(0, "level", 2), ins_at_0) == nil
+      assert AddNodeMarkStep.map(AddNodeMarkStep.new(0, em_mark), ins_at_0) == nil
+      assert RemoveNodeMarkStep.map(RemoveNodeMarkStep.new(0, em_mark), ins_at_0) == nil
+
+      # Pure insertion strictly before step.pos shifts pos forward cleanly
+      assert AttrStep.map(AttrStep.new(1, "level", 2), ins_at_0) == AttrStep.new(6, "level", 2)
+
+      assert AddNodeMarkStep.map(AddNodeMarkStep.new(1, em_mark), ins_at_0) ==
+               AddNodeMarkStep.new(6, em_mark)
+
+      assert RemoveNodeMarkStep.map(RemoveNodeMarkStep.new(1, em_mark), ins_at_0) ==
+               RemoveNodeMarkStep.new(6, em_mark)
+
+      # Pure insertion strictly after step.pos leaves pos unchanged
+      assert AttrStep.map(AttrStep.new(2, "level", 2), ins_at_5) == AttrStep.new(2, "level", 2)
+
+      assert AddNodeMarkStep.map(AddNodeMarkStep.new(2, em_mark), ins_at_5) ==
+               AddNodeMarkStep.new(2, em_mark)
+
+      assert RemoveNodeMarkStep.map(RemoveNodeMarkStep.new(2, em_mark), ins_at_5) ==
+               RemoveNodeMarkStep.new(2, em_mark)
     end
 
     test "step_map returns empty StepMap" do

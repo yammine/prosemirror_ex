@@ -5,9 +5,9 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
   steps for each incoming UTF-8 text chunk.
   """
 
-  alias ProsemirrorEx.Model.{Fragment, Mark, Node, ResolvedPos, Schema, Slice, Utf16}
+  alias ProsemirrorEx.Model.{Fragment, Mark, Node, NodeType, ResolvedPos, Schema, Slice, Utf16}
   alias ProsemirrorEx.Transform
-  alias ProsemirrorEx.Transform.{Mappable, Mapping, MapResult, ReplaceStep, Step}
+  alias ProsemirrorEx.Transform.{Mappable, Mapping, MapResult, ReplaceStep, Step, TransformError}
 
   defstruct [:pos, :anchor, marks: nil, assoc: 1, deleted: false, status: :active]
 
@@ -113,22 +113,31 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
       cursor.pos < 0 or cursor.pos > doc_size ->
         {:error, :invalid_position}
 
-      invalid_inline_pos?(doc, cursor.pos) ->
-        {:error, :invalid_position}
-
       true ->
-        text_node = Schema.text(schema, chunk, cursor.marks || [])
-        slice = Slice.new(Fragment.from(text_node), 0, 0)
-        step = ReplaceStep.new(cursor.pos, cursor.pos, slice)
+        insert_at_resolved(cursor, doc, schema, chunk)
+    end
+  end
 
-        case apply_step(doc, step) do
-          {:ok, tr} ->
-            chunk_len = Utf16.length(chunk)
-            {:ok, tr, %{cursor | pos: cursor.pos + chunk_len}}
+  defp insert_at_resolved(cursor, doc, schema, chunk) do
+    rpos = Node.resolve(doc, cursor.pos)
+    parent = ResolvedPos.parent(rpos)
 
-          {:error, reason} ->
-            {:error, reason}
-        end
+    if mid_surrogate_rpos?(rpos) or not Node.inline_content(parent) do
+      {:error, :invalid_position}
+    else
+      allowed_marks = NodeType.allowed_marks(parent.type, cursor.marks || [])
+      text_node = Schema.text(schema, chunk, allowed_marks)
+      slice = Slice.new(Fragment.from(text_node), 0, 0)
+      step = ReplaceStep.new(cursor.pos, cursor.pos, slice)
+
+      case apply_step(doc, step) do
+        {:ok, tr} ->
+          chunk_len = Utf16.length(chunk)
+          {:ok, tr, %{cursor | pos: cursor.pos + chunk_len}}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
     end
   end
 
@@ -136,10 +145,16 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
   Map the cursor through a `Mapping`, `StepMap`, `Transform`, or any `Mappable`.
 
   Sets `deleted: true` and `status: :deleted` when a deletion spans strictly
-  across the cursor position (`MapResult.deleted_across?/1`).
+  across the cursor position (`MapResult.deleted_across?/1`). Cursors already in
+  a terminal state (`:deleted`, `:finalized`, or `:cancelled`) are returned
+  unchanged.
   """
   @spec map(t(), Mapping.t() | Transform.t() | Mappable.t()) :: t()
   def map(%__MODULE__{deleted: true} = cursor, _mappable), do: cursor
+
+  def map(%__MODULE__{status: status} = cursor, _mappable)
+      when status in [:deleted, :finalized, :cancelled],
+      do: cursor
 
   def map(%__MODULE__{} = cursor, %{mapping: %Mapping{} = mapping}) do
     map(cursor, mapping)
@@ -176,7 +191,12 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
 
   @doc """
   Replace the entire streamed range (`anchor..pos`) in `doc` with `content`
-  (a string, `%Node{}`, list of nodes, `%Fragment{}`, or `%Slice{}`).
+  (a string, `%Node{}` including a full parsed root `"doc"` node, list of nodes,
+  `%Fragment{}`, or `%Slice{}`) using `ProsemirrorEx.Transform.replace_range/4`.
+
+  Handles both inline replacements and multi-block rich structures (headings,
+  lists, tables, paragraphs) as well as streamed ranges whose endpoints sit at
+  divergent tree depths after concurrent edits.
 
   Returns `{:ok, %Transform{} = tr, next_cursor}` or `{:error, reason}`.
   """
@@ -209,13 +229,15 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
         {:error, :missing_schema}
 
       true ->
-        slice = build_replace_slice(content, schema, cursor.marks || [])
-        step = ReplaceStep.new(from, to, slice)
+        slice = build_replace_slice(doc, from, content, schema, cursor.marks || [])
 
-        case apply_step(doc, step) do
+        case safe_transform(fn ->
+               Transform.replace_range(Transform.new(doc), from, to, slice)
+             end) do
           {:ok, tr} ->
-            new_pos = from + Slice.size(slice)
-            {:ok, tr, %{cursor | anchor: from, pos: new_pos}}
+            new_anchor = Mapping.map(tr.mapping, from, -1)
+            new_pos = Mapping.map(tr.mapping, to, 1)
+            {:ok, tr, %{cursor | anchor: min(new_anchor, new_pos), pos: new_pos}}
 
           {:error, reason} ->
             {:error, reason}
@@ -236,18 +258,48 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
   defp proper_node_list?([%Node{} | rest]), do: proper_node_list?(rest)
   defp proper_node_list?(_), do: false
 
-  defp build_replace_slice("", _schema, _marks), do: Slice.empty()
+  defp build_replace_slice(_doc, _from, "", _schema, _marks), do: Slice.empty()
 
-  defp build_replace_slice(text, schema, marks) when is_binary(text) do
-    Slice.new(Fragment.from(Schema.text(schema, text, marks)), 0, 0)
+  defp build_replace_slice(doc, from, text, schema, marks) when is_binary(text) do
+    parent = doc |> Node.resolve(from) |> ResolvedPos.parent()
+    allowed_marks = NodeType.allowed_marks(parent.type, marks)
+    Slice.new(Fragment.from(Schema.text(schema, text, allowed_marks)), 0, 0)
   end
 
-  defp build_replace_slice(%Slice{} = slice, _schema, _marks), do: slice
-  defp build_replace_slice(%Fragment{} = frag, _schema, _marks), do: Slice.new(frag, 0, 0)
-  defp build_replace_slice(nodes, _schema, _marks), do: Slice.new(Fragment.from(nodes), 0, 0)
+  defp build_replace_slice(_doc, _from, %Slice{} = slice, _schema, _marks), do: slice
+
+  defp build_replace_slice(_doc, _from, %Fragment{} = frag, _schema, _marks),
+    do: Slice.new(frag, 0, 0)
+
+  defp build_replace_slice(doc, _from, %Node{} = node, schema, _marks) do
+    if root_doc_node?(node, doc, schema) do
+      Slice.new(node.content || Fragment.empty(), 0, 0)
+    else
+      Slice.new(Fragment.from(node), 0, 0)
+    end
+  end
+
+  defp build_replace_slice(_doc, _from, nodes, _schema, _marks),
+    do: Slice.new(Fragment.from(nodes), 0, 0)
+
+  defp root_doc_node?(%Node{type: %{name: name}}, doc, schema) when is_binary(name) do
+    top_name =
+      if schema != nil and schema.top_node_type != nil do
+        schema.top_node_type.name
+      else
+        doc.type.name
+      end
+
+    name == top_name
+  end
+
+  defp root_doc_node?(_node, _doc, _schema), do: false
 
   @doc """
   Cancel the stream and delete any content streamed between `anchor` and `pos`.
+
+  Uses `ProsemirrorEx.Transform.delete_range/3` so cancellation succeeds cleanly
+  even when concurrent edits split or wrapped content across divergent tree depths.
 
   Returns `{:ok, %Transform{} = tr, cancelled_cursor}` or `{:error, reason}`.
   """
@@ -272,11 +324,10 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
         {:ok, Transform.new(doc), %{cursor | pos: from, anchor: from, status: :cancelled}}
 
       true ->
-        step = ReplaceStep.new(from, to, Slice.empty())
-
-        case apply_step(doc, step) do
+        case safe_transform(fn -> Transform.delete_range(Transform.new(doc), from, to) end) do
           {:ok, tr} ->
-            {:ok, tr, %{cursor | pos: from, anchor: from, status: :cancelled}}
+            new_pos = Mapping.map(tr.mapping, from, -1)
+            {:ok, tr, %{cursor | pos: new_pos, anchor: new_pos, status: :cancelled}}
 
           {:error, reason} ->
             {:error, reason}
@@ -314,12 +365,13 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
     end
   end
 
-  # ── UTF-16 surrogate guard ──────────────────────────────────────────
-
-  defp invalid_inline_pos?(doc, pos) do
-    rpos = Node.resolve(doc, pos)
-    mid_surrogate_rpos?(rpos) or not Node.inline_content(ResolvedPos.parent(rpos))
+  defp safe_transform(fun) when is_function(fun, 0) do
+    {:ok, fun.()}
+  rescue
+    e in [TransformError, ArgumentError] -> {:error, Exception.message(e)}
   end
+
+  # ── UTF-16 surrogate guard ──────────────────────────────────────────
 
   defp mid_surrogate?(doc, pos) do
     doc |> Node.resolve(pos) |> mid_surrogate_rpos?()

@@ -108,8 +108,8 @@ defmodule ProsemirrorEx.Tables.Util do
   def resolve_cell_context(%Node{} = doc, pos) do
     with {:ok, rpos} <- safe_resolve(doc, pos),
          %ResolvedPos{} = cell_rpos <- cell_around(rpos) || {:error, :not_in_table},
-         {:ok, table_ctx} <- extract_table_coords(cell_rpos) do
-      map = TableMap.get(table_ctx.table)
+         {:ok, table_ctx} <- extract_table_coords(cell_rpos),
+         {:ok, map} <- TableMap.fetch(table_ctx.table) do
       cell_rel_pos = cell_rpos.pos - table_ctx.table_start
 
       case TableMap.find_cell(map, cell_rel_pos) do
@@ -227,25 +227,57 @@ defmodule ProsemirrorEx.Tables.Util do
   @type tr_input :: Transform.t() | Transform.transform_like()
 
   @doc """
+  Normalize a `"colspan"` or `"rowspan"` attribute from `attrs` into a positive
+  integer (`>= 1`), defaulting any missing, non-integer, or non-positive value
+  to `1`.
+  """
+  @spec normalize_span(map() | nil, String.t()) :: pos_integer()
+  def normalize_span(attrs, key) when is_map(attrs) do
+    case Map.get(attrs, key, 1) do
+      v when is_integer(v) and v >= 1 -> v
+      _ -> 1
+    end
+  end
+
+  def normalize_span(_attrs, _key), do: 1
+
+  @doc """
   Unwrap `{:ok, tr}` or raise `TransformError` on `{:error, reason}`.
   """
   @spec unwrap_or_raise!({:ok, tr_input()} | {:error, term()}) :: tr_input()
   def unwrap_or_raise!({:ok, tr}), do: tr
+
+  def unwrap_or_raise!({:error, reason}) when is_binary(reason) do
+    raise TransformError, message: "Table transform failed: #{reason}"
+  end
 
   def unwrap_or_raise!({:error, reason}) do
     raise TransformError, message: "Table transform failed: #{inspect(reason)}"
   end
 
   @doc """
-  Execute a zero-arity transform builder, catching `TransformError` or
-  `ArgumentError` into `{:error, reason}` tuples.
+  Execute a zero-arity transform builder, catching `TransformError`,
+  `ArgumentError`, or `:table_too_large` into `{:error, reason}` tuples.
   """
   @spec safe_run((-> {:ok, tr_input()} | {:error, term()})) ::
           {:ok, tr_input()} | {:error, term()}
   def safe_run(fun) when is_function(fun, 0) do
     fun.()
   rescue
-    e in [TransformError, ArgumentError] -> {:error, Exception.message(e)}
+    e in ArgumentError ->
+      msg = Exception.message(e)
+
+      if String.contains?(msg, "Table too large") do
+        {:error, :table_too_large}
+      else
+        {:error, msg}
+      end
+
+    e in TransformError ->
+      {:error, Exception.message(e)}
+  catch
+    :throw, :table_too_large -> {:error, :table_too_large}
+    :throw, {:table_too_large, _} -> {:error, :table_too_large}
   end
 
   @doc """

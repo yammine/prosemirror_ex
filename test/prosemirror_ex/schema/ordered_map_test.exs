@@ -107,6 +107,29 @@ defmodule ProsemirrorEx.Schema.OrderedMapTest do
       assert_received {:seen, "x", 1}
       assert_received {:seen, "y", 2}
     end
+
+    test "Collectable protocol collects {key, value} pairs preserving order and deduplicating" do
+      collected =
+        for {k, v} <- [{"a", 1}, {"b", 2}, {"a", 10}, {"c", 3}], into: OrderedMap.new() do
+          {k, v}
+        end
+
+      assert OrderedMap.to_list(collected) == [{"a", 10}, {"b", 2}, {"c", 3}]
+
+      merged = Enum.into([{"b", 20}, {"d", 4}], collected)
+      assert OrderedMap.to_list(merged) == [{"a", 10}, {"b", 20}, {"c", 3}, {"d", 4}]
+
+      assert_raise ArgumentError, ~r/Expected \{key, value\} tuple/, fn ->
+        Enum.into([:invalid_entry], OrderedMap.new())
+      end
+    end
+
+    test "Inspect protocol renders compact ordered entries" do
+      assert inspect(OrderedMap.new()) == "#ProsemirrorEx.Schema.OrderedMap<[]>"
+
+      om = OrderedMap.from([{"a", 1}, {"b", 2}])
+      assert inspect(om) == ~s(#ProsemirrorEx.Schema.OrderedMap<[{"a", 1}, {"b", 2}]>)
+    end
   end
 
   describe "update, put, remove, and positional insertions" do

@@ -1,6 +1,10 @@
 defimpl Inspect, for: ProsemirrorEx.Model.Node do
   import Inspect.Algebra
 
+  def inspect(%ProsemirrorEx.Model.Node{type: type}, opts) when not is_map(type) do
+    concat(["#ProsemirrorEx.Model.Node<type: ", to_doc(type, opts), ">"])
+  end
+
   def inspect(%ProsemirrorEx.Model.Node{type: type, text: text} = node, opts)
       when is_binary(text) do
     spec = Map.get(type, :spec) || %{}
@@ -24,17 +28,44 @@ defimpl Inspect, for: ProsemirrorEx.Model.Node do
       if is_function(to_debug, 1) do
         truncate_debug(to_debug.(node), opts)
       else
+        name = Map.get(type, :name) || "unknown"
         children = (node.content && node.content.content) || []
+        attrs_doc = format_attrs(node.attrs, opts)
 
         if children == [] do
-          string(type.name)
+          concat([string(name), attrs_doc])
         else
-          container_doc(type.name <> "(", children, ")", opts, &to_doc/2, separator: ",")
+          concat([
+            string(name),
+            attrs_doc,
+            container_doc("(", children, ")", opts, &to_doc/2, separator: ",")
+          ])
         end
       end
 
     wrap_marks(node.marks || [], base)
   end
+
+  defp format_attrs(attrs, opts)
+       when is_map(attrs) and not is_struct(attrs) and map_size(attrs) > 0 do
+    sorted =
+      attrs
+      |> Map.to_list()
+      |> Enum.sort_by(fn {k, _v} -> Kernel.to_string(k) end)
+
+    container_doc(
+      "[",
+      sorted,
+      "]",
+      opts,
+      fn {k, v}, item_opts ->
+        concat([Kernel.to_string(k), "=", to_doc(v, item_opts)])
+      end,
+      separator: ","
+    )
+  end
+
+  defp format_attrs(_attrs, _opts), do: empty()
 
   defp wrap_marks([], doc), do: doc
 
@@ -76,12 +107,20 @@ defimpl Inspect, for: ProsemirrorEx.Model.Mark do
   import Inspect.Algebra
 
   def inspect(mark, opts) do
-    name = mark.type.name
+    name =
+      if is_map(mark.type) do
+        Map.get(mark.type, :name) || "unknown"
+      else
+        Kernel.inspect(mark.type)
+      end
 
     if mark.attrs == nil or mark.attrs == %{} do
       string(name)
     else
-      attrs = Map.to_list(mark.attrs)
+      attrs =
+        mark.attrs
+        |> Map.to_list()
+        |> Enum.sort_by(fn {k, _v} -> Kernel.to_string(k) end)
 
       container_doc(
         name <> "(",
@@ -184,6 +223,80 @@ defimpl Inspect, for: ProsemirrorEx.Model.Schema do
   end
 end
 
+defimpl Inspect, for: ProsemirrorEx.Model.NodeType do
+  import Inspect.Algebra
+
+  def inspect(%ProsemirrorEx.Model.NodeType{} = nt, opts) do
+    kind =
+      cond do
+        nt.is_text -> :text
+        nt.is_leaf and nt.is_inline -> :inline_leaf
+        nt.is_leaf -> :leaf
+        nt.is_textblock -> :textblock
+        nt.is_block -> :block
+        nt.is_inline -> :inline
+        true -> :node
+      end
+
+    concat([
+      "#ProsemirrorEx.Model.NodeType<",
+      to_doc(nt.name, opts),
+      ", kind: ",
+      Atom.to_string(kind),
+      ">"
+    ])
+  end
+end
+
+defimpl Inspect, for: ProsemirrorEx.Model.MarkType do
+  import Inspect.Algebra
+
+  def inspect(%ProsemirrorEx.Model.MarkType{} = mt, opts) do
+    concat([
+      "#ProsemirrorEx.Model.MarkType<",
+      to_doc(mt.name, opts),
+      ", rank: ",
+      to_doc(mt.rank, opts),
+      ">"
+    ])
+  end
+end
+
+defimpl Inspect, for: ProsemirrorEx.Model.ContentMatch do
+  import Inspect.Algebra
+
+  def inspect(%ProsemirrorEx.Model.ContentMatch{} = cm, opts) do
+    edge_names =
+      case cm.states do
+        states when is_map(states) ->
+          case Map.get(states, cm.state_id) do
+            %{edges: edges} when is_list(edges) ->
+              Enum.map(edges, fn
+                {%{name: name}, _} -> name
+                {name, _} -> name
+              end)
+
+            _ ->
+              []
+          end
+
+        _ ->
+          Enum.map(cm.next || [], fn
+            {%{name: name}, _} -> name
+            {name, _} -> name
+          end)
+      end
+
+    concat([
+      "#ProsemirrorEx.Model.ContentMatch<valid_end: ",
+      to_doc(cm.valid_end, opts),
+      ", edges: ",
+      to_doc(edge_names, opts),
+      ">"
+    ])
+  end
+end
+
 defimpl String.Chars, for: ProsemirrorEx.Model.Node do
   def to_string(node) do
     ProsemirrorEx.Model.Node.debug_string(node)
@@ -209,7 +322,10 @@ defimpl String.Chars, for: ProsemirrorEx.Model.Mark do
       "#{name}"
     else
       attrs_str =
-        Enum.map_join(mark.attrs, ", ", fn {k, v} -> "#{k}=#{Kernel.inspect(v)}" end)
+        mark.attrs
+        |> Map.to_list()
+        |> Enum.sort_by(fn {k, _v} -> Kernel.to_string(k) end)
+        |> Enum.map_join(", ", fn {k, v} -> "#{k}=#{Kernel.inspect(v)}" end)
 
       "#{name}(#{attrs_str})"
     end

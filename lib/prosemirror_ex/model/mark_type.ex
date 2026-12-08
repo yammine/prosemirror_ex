@@ -5,8 +5,8 @@ defmodule ProsemirrorEx.Model.MarkType do
   alias ProsemirrorEx.Model.Schema
 
   @type t :: %__MODULE__{
-          name: String.t() | nil,
-          rank: non_neg_integer() | nil,
+          name: String.t(),
+          rank: non_neg_integer(),
           schema: Schema.t() | nil,
           spec: map() | nil,
           excluded: [t()] | :all | nil,
@@ -69,13 +69,13 @@ defmodule ProsemirrorEx.Model.MarkType do
     Enum.find(set, fn mark -> mark.type.name == type.name end)
   end
 
-  @doc "Validate attributes against the spec."
+  @doc false
   @spec check_attrs(t(), map() | nil) :: :ok
   def check_attrs(%__MODULE__{attrs: attrs}, values) do
     Schema.validate_attrs(attrs || %{}, values, "mark")
   end
 
-  @doc "Validate raw JSON attribute keys against the mark type's attribute spec before defaulting."
+  @doc false
   @spec check_attrs_map(t(), term()) :: :ok
   def check_attrs_map(%__MODULE__{name: name, attrs: attrs}, raw_attrs) do
     Schema.check_attrs_map(attrs || %{}, raw_attrs, "mark #{name}")

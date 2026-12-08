@@ -1480,8 +1480,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
           attrs: nil,
           default_attrs: nil,
           has_required_attrs: false
-        },
-        cached: %{}
+        }
       }
 
       assert {:error, _} =
@@ -1507,8 +1506,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
           attrs: %{"x" => %{has_default: false}},
           default_attrs: nil,
           has_required_attrs: true
-        },
-        cached: %{}
+        }
       }
 
       assert {:error, _} =
@@ -1535,8 +1533,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
           attrs: %{},
           default_attrs: %{},
           has_required_attrs: false
-        },
-        cached: %{}
+        }
       }
 
       assert {:error, _} =
@@ -1586,8 +1583,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
           nodes: %{"text" => basic_text},
           marks: %{},
           top_node_type: nil,
-          linebreak_replacement: %NodeType{valid_lbr | content_match: bad_cm},
-          cached: %{}
+          linebreak_replacement: %NodeType{valid_lbr | content_match: bad_cm}
         }
 
         assert {:error, _} =
@@ -1608,24 +1604,21 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
           nodes: %{"text" => nil},
           marks: %{},
           top_node_type: nil,
-          linebreak_replacement: valid_lbr,
-          cached: %{}
+          linebreak_replacement: valid_lbr
         },
         %Schema{
           spec: %{},
           nodes: %{"text" => %NodeType{basic_text | content_match: nil, schema: nil}},
           marks: %{},
           top_node_type: nil,
-          linebreak_replacement: valid_lbr,
-          cached: %{}
+          linebreak_replacement: valid_lbr
         },
         %Schema{
           spec: %{},
           nodes: %{"text" => basic_text},
           marks: :bad,
           top_node_type: nil,
-          linebreak_replacement: valid_lbr,
-          cached: %{}
+          linebreak_replacement: valid_lbr
         }
       ]
 
@@ -1635,8 +1628,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
           nodes: %{"text" => basic_text},
           marks: %{},
           top_node_type: nil,
-          linebreak_replacement: %NodeType{valid_lbr | schema: poison},
-          cached: %{}
+          linebreak_replacement: %NodeType{valid_lbr | schema: poison}
         }
 
         assert {:error, _} =
@@ -1658,8 +1650,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
             nodes: %{"text" => %NodeType{basic_text | schema: nil}},
             marks: %{},
             top_node_type: nil,
-            linebreak_replacement: %NodeType{valid_lbr | schema: acc},
-            cached: %{}
+            linebreak_replacement: %NodeType{valid_lbr | schema: acc}
           }
         end)
 
@@ -1713,8 +1704,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
               nodes: %{"text" => nil},
               marks: %{},
               top_node_type: nil,
-              linebreak_replacement: nil,
-              cached: %{}
+              linebreak_replacement: nil
             }
         }
       ]
@@ -1725,8 +1715,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
           nodes: %{"text" => bad_text},
           marks: %{},
           top_node_type: nil,
-          linebreak_replacement: valid_lbr,
-          cached: %{}
+          linebreak_replacement: valid_lbr
         }
 
         assert {:error, _} =
@@ -1770,11 +1759,9 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
               nodes: %{"text" => %NodeType{basic_text | schema: nil}},
               marks: %{},
               top_node_type: nil,
-              linebreak_replacement: valid_lbr,
-              cached: %{}
+              linebreak_replacement: valid_lbr
             }
-        },
-        cached: %{}
+        }
       }
 
       assert {:ok, _} =
@@ -1807,8 +1794,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
         nodes: %{},
         marks: %{},
         top_node_type: nil,
-        linebreak_replacement: nil,
-        cached: %{}
+        linebreak_replacement: nil
       }
 
       sub_only_lbr = %Schema{
@@ -1816,8 +1802,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
         nodes: %{"hard_break" => valid_lbr},
         marks: %{},
         top_node_type: nil,
-        linebreak_replacement: valid_lbr,
-        cached: %{}
+        linebreak_replacement: valid_lbr
       }
 
       for bad_sub <- [sub_empty_nodes, sub_only_lbr] do
@@ -1838,8 +1823,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
         nodes: %{"text" => %NodeType{basic_text | schema: nil}},
         marks: %{},
         top_node_type: nil,
-        linebreak_replacement: %NodeType{valid_lbr | schema: sub_empty_nodes},
-        cached: %{}
+        linebreak_replacement: %NodeType{valid_lbr | schema: sub_empty_nodes}
       }
 
       assert {:error, _} =
@@ -1874,8 +1858,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
           nodes: %{"text" => %NodeType{basic_text | schema: nil}},
           marks: %{},
           top_node_type: nil,
-          linebreak_replacement: bad_lbr,
-          cached: %{}
+          linebreak_replacement: bad_lbr
         }
 
         assert {:error, _} =
@@ -1913,8 +1896,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
           nodes: %{"text" => bad_text},
           marks: %{},
           top_node_type: nil,
-          linebreak_replacement: nil,
-          cached: %{}
+          linebreak_replacement: nil
         }
 
         assert {:error, _} =
@@ -1934,8 +1916,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
         nodes: %{"text" => %NodeType{basic_text | schema: nil}},
         marks: %{"em" => %MarkType{name: "em", rank: :bad}},
         top_node_type: nil,
-        linebreak_replacement: nil,
-        cached: %{}
+        linebreak_replacement: nil
       }
 
       assert {:error, _} =
@@ -1978,6 +1959,123 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
           0,
           p_without_text_schema
         )
+      end
+    end
+  end
+
+  describe "H2 max_depth decode guard & H5 valid UTF-8 enforcement" do
+    defp nested_blockquotes_json(levels) do
+      leaf = %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "deep"}]}
+
+      nested =
+        Enum.reduce(1..levels, leaf, fn _, inner ->
+          %{"type" => "blockquote", "content" => [inner]}
+        end)
+
+      %{"type" => "doc", "content" => [nested]}
+    end
+
+    test "Node.decode/3 and Node.from_json/3 enforce default max_depth (128) and custom max_depth" do
+      schema = Basic.schema()
+
+      # 500 nested blockquotes exceed default max_depth=128 cleanly
+      deep_500 = nested_blockquotes_json(500)
+      assert {:error, msg} = Node.decode(schema, deep_500)
+      assert msg =~ "Maximum nesting depth (128) exceeded"
+
+      assert_raise ArgumentError, ~r/Maximum nesting depth \(128\) exceeded/, fn ->
+        Node.from_json(schema, deep_500)
+      end
+
+      # Custom max_depth boundary: doc(1) -> bq(2) -> bq(3) -> p(4) -> text(5) => depth 5
+      depth_5_json = nested_blockquotes_json(2)
+      assert {:ok, %Node{}} = Node.decode(schema, depth_5_json, max_depth: 5)
+      assert {:error, msg4} = Node.decode(schema, depth_5_json, max_depth: 4)
+      assert msg4 =~ "Maximum nesting depth (4) exceeded"
+
+      # :infinity disables the depth guard
+      assert {:ok, %Node{}} =
+               Node.decode(schema, nested_blockquotes_json(140), max_depth: :infinity)
+
+      # Invalid max_depth or unknown options return {:error, _} on decode and raise on from_json
+      for bad_opts <- [[max_depth: 0], [max_depth: -1], [max_depth: "10"], [unknown: true]] do
+        assert {:error, _} = Node.decode(schema, depth_5_json, bad_opts)
+
+        assert_raise ArgumentError, fn ->
+          Node.from_json(schema, depth_5_json, bad_opts)
+        end
+      end
+    end
+
+    test "Slice.from_json/3 and Slice.decode/3 enforce max_depth and validate options strictly" do
+      schema = Basic.schema()
+
+      leaf = %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "x"}]}
+
+      nested_500 =
+        Enum.reduce(1..500, leaf, fn _, inner ->
+          %{"type" => "blockquote", "content" => [inner]}
+        end)
+
+      deep_slice_json = %{"content" => [nested_500]}
+
+      assert {:error, msg} = Slice.decode(schema, deep_slice_json)
+      assert msg =~ "Maximum nesting depth (128) exceeded"
+
+      assert_raise ArgumentError, ~r/Maximum nesting depth \(128\) exceeded/, fn ->
+        Slice.from_json(schema, deep_slice_json)
+      end
+
+      # Small slice within custom max_depth passes; exceeding fails
+      nested_2 = %{"content" => [%{"type" => "blockquote", "content" => [leaf]}]}
+      assert {:ok, %Slice{}} = Slice.decode(schema, nested_2, max_depth: 3)
+      assert {:error, _} = Slice.decode(schema, nested_2, max_depth: 2)
+
+      # Unknown options rejected via Keyword.validate!(opts, [:insert, :max_depth])
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Slice.from_json(schema, nested_2, bogus: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Slice.from_json(schema, nil, bogus: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Slice.from_json(schema, %{}, bogus: true)
+      end
+    end
+
+    test "rejects invalid UTF-8 binaries in Node.decode/2, Schema.text/3, and Slice.decode/2" do
+      schema = Basic.schema()
+      bad_utf8 = <<0xFF, 0xFE>>
+
+      assert_raise ArgumentError, ~r/invalid UTF-8/, fn ->
+        Schema.text(schema, bad_utf8)
+      end
+
+      bad_doc_json = %{
+        "type" => "doc",
+        "content" => [
+          %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => bad_utf8}]}
+        ]
+      }
+
+      assert {:error, msg} = Node.decode(schema, bad_doc_json)
+      assert msg =~ "invalid UTF-8"
+
+      assert_raise ArgumentError, ~r/invalid UTF-8/, fn ->
+        Node.from_json(schema, bad_doc_json)
+      end
+
+      bad_slice_json = %{
+        "content" => [%{"type" => "text", "text" => bad_utf8}]
+      }
+
+      assert {:error, slice_msg} = Slice.decode(schema, bad_slice_json)
+      assert slice_msg =~ "invalid UTF-8"
+
+      assert_raise ArgumentError, ~r/invalid UTF-8/, fn ->
+        Slice.from_json(schema, bad_slice_json)
       end
     end
   end

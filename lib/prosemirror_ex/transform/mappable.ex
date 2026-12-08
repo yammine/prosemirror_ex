@@ -11,13 +11,13 @@ defprotocol ProsemirrorEx.Transform.Mappable do
   in which direction to move when a chunk of content is inserted at the
   mapped position.
   """
-  @spec map(t(), non_neg_integer(), integer()) :: non_neg_integer()
+  @spec map(t(), integer(), integer()) :: integer()
   def map(mappable, pos, assoc)
 
   @doc """
   Map a position, and return a MapResult containing additional
   information about the mapping.
   """
-  @spec map_result(t(), non_neg_integer(), integer()) :: ProsemirrorEx.Transform.MapResult.t()
+  @spec map_result(t(), integer(), integer()) :: ProsemirrorEx.Transform.MapResult.t()
   def map_result(mappable, pos, assoc)
 end

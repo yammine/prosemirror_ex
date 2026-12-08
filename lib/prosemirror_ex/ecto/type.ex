@@ -9,8 +9,7 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
     ## Usage in `Ecto.Schema`
 
     `Ecto.Schema.field/3` reserves the `:schema` option for the calling Ecto
-    schema module, so pass your ProseMirror schema under `:pm_schema` (or
-    `:document_schema` / `:prosemirror_schema`).
+    schema module, so pass your ProseMirror schema under `:pm_schema`.
 
     For production apps, register your compiled schema once at application boot
     with `ProsemirrorEx.Model.Schema.register/2` and resolve it via an MFA
@@ -43,17 +42,18 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
 
     ## Options
 
-    - `:pm_schema` / `:document_schema` / `:prosemirror_schema` / `:schema` —
-      `%ProsemirrorEx.Model.Schema{}`, `{mod, fun, args}`, or `0-arity` function
-      (required).
+    - `:pm_schema` / `:schema` — `%ProsemirrorEx.Model.Schema{}`,
+      `{mod, fun, args}`, or `0-arity` function (required; use `:pm_schema`
+      inside `Ecto.Schema.field/3`).
     - `:allow_nil` — whether `cast(nil, params)` returns `{:ok, nil}`
       (default: `true`). `load/3` and `dump/3` always return `{:ok, nil}` for
       `nil` per `Ecto.ParameterizedType` contract.
-    - `:allow_empty` — whether empty documents pass `cast/2` (default: `true`).
-    - `:non_empty` — shorthand for `allow_empty: false` (default: `false`).
+    - `:non_empty` — whether empty documents are rejected on `cast/2`
+      (default: `false`).
     - `:require_top_node` — whether root node must match
       `schema.top_node_type.name` (default: `true`).
-    - `:max_bytes` — optional positive integer max JSON byte size on `cast/2`.
+    - `:max_bytes` — optional positive integer max JSON byte size on `cast/2`
+      (enforced on both raw JSON strings and normalized document JSON).
     - `:max_depth` — optional positive integer max tree depth on `cast/2`.
     - `:allowed_nodes` — optional list/`MapSet` of allowed node names on `cast/2`.
     - `:allowed_marks` — optional list/`MapSet` of allowed mark names on `cast/2`.
@@ -64,7 +64,9 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
       or `{mod, fun, args}` returning upcasters (prefer MFAs or declarative
       tuples inside `Ecto.Schema.field/3` to avoid compile-time closures).
 
-    Unknown option keys raise `ArgumentError` at `init/1` time.
+    Invalid option values raise `ArgumentError` at `init/1` time; unrecognized
+    Ecto field options are ignored for forward compatibility with future Ecto
+    versions.
 
     ## Detailed Cast Errors
 
@@ -201,7 +203,7 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
       else
         case ProsemirrorEx.JSON.decode(data) do
           {:ok, decoded} when is_map(decoded) ->
-            cast(decoded, %{params | max_bytes: nil})
+            cast(decoded, params)
 
           {:ok, _other} ->
             {:error, [message: "expected a ProseMirror JSON object", reason: :invalid_json]}
