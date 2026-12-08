@@ -1,7 +1,16 @@
 defmodule CollabDemoWeb.Endpoint do
   use Phoenix.Endpoint, otp_app: :collab_demo
 
+  @session_options [
+    store: :cookie,
+    key: "_collab_demo_key",
+    signing_salt: "collab_salt",
+    same_site: "Lax"
+  ]
+
   socket "/socket", CollabDemoWeb.UserSocket, websocket: true
+
+  socket "/live", Phoenix.LiveView.Socket, websocket: [connect_info: [session: @session_options]]
 
   plug Plug.Static,
     at: "/",
@@ -14,10 +23,7 @@ defmodule CollabDemoWeb.Endpoint do
     pass: ["*/*"],
     json_decoder: Phoenix.json_library()
 
-  plug Plug.Session,
-    store: :cookie,
-    key: "_collab_demo_key",
-    signing_salt: "collab_salt"
+  plug Plug.Session, @session_options
 
   plug CollabDemoWeb.Router
 end
