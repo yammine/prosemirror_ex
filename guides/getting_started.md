@@ -11,9 +11,21 @@ Add `prosemirror_ex` to your dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:prosemirror_ex, "~> 0.5.0"}
+    {:prosemirror_ex, "~> 1.0"}
   ]
 end
+```
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+  Client["JS ProseMirror / Tiptap"] <-->|JSON Steps & Docs| Auth["Authority.Server (OT GenServer)"]
+  Auth --> Model["Model (Schema / Node / UTF-16)"]
+  Auth --> Transform["Transform (8 Invertible Steps + Diff)"]
+  Model --> Pipelines["HTML/HEEx · GFM Markdown · Text · Extract"]
+  Transform --> Tools["Tables · Search · Changeset · StreamSession"]
+  Model --> Integrations["Migration · Optional Ecto / PubSub / Telemetry"]
 ```
 
 If you plan to use optional integrations, ensure the corresponding package is in your application's dependencies:
@@ -40,8 +52,14 @@ prose_schema =
     "marks" => Basic.marks()
   })
 
-# 3. Tiptap StarterKit v2 compatible schema (camelCase wire names: bulletList, bold, italic, ...)
+# 3. Tiptap StarterKit v3 compatible schema (camelCase wire names, includes link & underline)
 tiptap_schema = Tiptap.schema()
+
+# 4. Full Tiptap schema (+ image, taskList/taskItem, highlight, mention, camelCase tables)
+full_tiptap = Tiptap.full_schema()
+
+# Deterministic 64-char SHA-256 fingerprint for client/server drift verification
+fingerprint = Schema.fingerprint(full_tiptap)
 ```
 
 See the [Custom Schemas & Migrations](custom_schemas_and_migrations.md) guide for customizing specs with `ProsemirrorEx.Schema.OrderedMap` and writing custom node/mark definitions.
@@ -112,11 +130,12 @@ For trusted internal data, `ProsemirrorEx.Model.Node.from_json/2`, `ProsemirrorE
 
 ## Transforming Documents
 
-All document mutations run through `ProsemirrorEx.Transform.Transform`, which accumulates invertible, serializable `Step` structs and maintains a `ProsemirrorEx.Transform.Mapping` so positions remain valid across edits:
+All document mutations run through `ProsemirrorEx.Transform`, which accumulates invertible, serializable `Step` structs and maintains a `ProsemirrorEx.Transform.Mapping` so positions remain valid across edits:
 
 ```elixir
 alias ProsemirrorEx.Model.Schema
-alias ProsemirrorEx.Transform.{Mapping, Step, Transform}
+alias ProsemirrorEx.Transform
+alias ProsemirrorEx.Transform.{Mapping, Step}
 
 tr =
   Transform.new(doc)
@@ -126,6 +145,9 @@ tr =
 # Inspect results
 new_doc = tr.doc
 steps = Transform.steps(tr)
+
+# Invert the entire transform back to the original document
+undo_tr = Transform.invert(tr)
 
 # Map an earlier position through all accumulated steps
 new_pos = Mapping.map(tr.mapping, tags["b"])
@@ -138,15 +160,13 @@ ProseMirror uses a flat integer position coordinate system where text offsets ar
 
 ## Testing Documents & Transforms
 
-`ProsemirrorEx.Testing` ships public structural assertion helpers that work both inside `ExUnit` test suites and in standalone scripts:
+`ProsemirrorEx.Testing` ships public structural assertion helpers that work both inside `ExUnit` test suites and in standalone scripts with zero `Kernel` import conflicts:
 
 ```elixir
-import Kernel, except: [node: 1]
 import ProsemirrorEx.Testing
-alias ProsemirrorEx.Builder
+alias ProsemirrorEx.{Builder, Transform}
 alias ProsemirrorEx.Model.Schema
 alias ProsemirrorEx.Schema.Basic
-alias ProsemirrorEx.Transform.Transform
 
 schema = Basic.schema()
 
@@ -165,7 +185,7 @@ expected_built =
 
 tr =
   before_built
-  |> node()
+  |> unwrap()
   |> Transform.new()
   |> Transform.add_mark(tag(before_built, :a), tag(before_built, :b), Schema.mark(schema, "strong"))
 
@@ -175,8 +195,8 @@ assert_transform(tr, expected_built, tags(before_built))
 
 Key helpers in `ProsemirrorEx.Testing`:
 
-- `node/1` — unwraps a `{node, tags}` builder tuple or passes `%Node{}` through
+- `unwrap/1` — unwraps a `{node, tags}` builder tuple or passes `%Node{}` through
 - `tag/2` and `tags/1` — read UTF-16 tag positions from builder output
 - `assert_eq/2` — structural equality with readable `ProsemirrorEx.Model.Node.debug_string/1` diffs
 - `assert_valid/1` — asserts `ProsemirrorEx.Model.Node.validate/1` succeeds
-- `assert_transform/3` / `ist/3` — verifies output document equality, step invertibility (applying inverted steps recovers the original document), and mapped tag positions
+- `assert_transform/3` — verifies output document equality, step invertibility (applying inverted steps recovers the original document), and mapped tag positions

@@ -13,6 +13,15 @@ defmodule ProsemirrorEx.Markdown do
       schema = ProsemirrorEx.Schema.Tiptap.schema()
       {:ok, doc} = ProsemirrorEx.Markdown.parse(schema, "# Hello **world**")
       md = ProsemirrorEx.Markdown.to_markdown(doc)
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.Markdown
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> schema = Tiptap.full_schema()
+      iex> {:ok, doc} = Markdown.parse(schema, "# Launch\\n\\n- [x] Ship **v1.0**\\n")
+      iex> Markdown.to_markdown(doc, schema: schema)
+      "# Launch\\n\\n- [x] Ship **v1.0**"
   """
 
   alias ProsemirrorEx.Markdown.{Parser, Serializer}

@@ -48,6 +48,18 @@ defmodule ProsemirrorEx.Migration do
   Available combinators: `walk_nodes/1-2`, `walk_marks/1-2`,
   `rename_node/2-3`, `rename_mark/2-3`, `remove_node/1-2`, `remove_mark/1-2`,
   `set_default_attr/3-4`, `transform_attr/3-4`, and `pipeline/1-2`.
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.Migration
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> legacy = %{
+      ...>   "type" => "doc",
+      ...>   "content" => [%{"type" => "callout", "content" => [%{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "Note"}]}]}]
+      ...> }
+      iex> {:ok, doc} = Migration.migrate(legacy, [Migration.rename_node("callout", "blockquote")], Tiptap.schema())
+      iex> ProsemirrorEx.Model.Node.child(doc, 0).type.name
+      "blockquote"
   """
 
   alias ProsemirrorEx.Model.Node, as: PmNode

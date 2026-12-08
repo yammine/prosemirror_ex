@@ -19,6 +19,17 @@ defmodule ProsemirrorEx.Builder do
             ProsemirrorEx.Builder.mark(schema, "bold", ["<a>world<b>"])
           ])
         ])
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.Builder
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> schema = Tiptap.schema()
+      iex> {doc, tags} = Builder.node(schema, "doc", [Builder.node(schema, "paragraph", ["Hello <a>world<b>"])])
+      iex> tags
+      %{"a" => 7, "b" => 12}
+      iex> ProsemirrorEx.Model.Node.text_content(doc)
+      "Hello world"
   """
 
   alias ProsemirrorEx.Model.{Fragment, Mark, MarkType, Node, NodeType, Schema, Utf16}

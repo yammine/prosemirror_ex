@@ -1,10 +1,5 @@
 defmodule ProsemirrorEx.Markdown.BlockParser do
-  @moduledoc """
-  Zero-dependency, linear-time CommonMark block-level parser.
-
-  Produces a pure block AST using an explicit container stack bounded by
-  `:max_nesting` (default `100`) and O(1) reversed-list accumulation.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Markdown.InlineParser
 

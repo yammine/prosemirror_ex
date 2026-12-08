@@ -1,9 +1,5 @@
 defmodule ProsemirrorEx.Model.Diff do
-  @moduledoc """
-  Finds the first and last differing positions between two fragments.
-
-  Ported from prosemirror-model's diff.ts.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Model.Fragment
   alias ProsemirrorEx.Model.Node, as: PmNode

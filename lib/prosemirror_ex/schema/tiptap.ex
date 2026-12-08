@@ -36,6 +36,16 @@ defmodule ProsemirrorEx.Schema.Tiptap do
 
       # All StarterKit + opt-in extensions in one call:
       full = ProsemirrorEx.Schema.Tiptap.full_schema()
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.Model.Schema
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> schema = Tiptap.full_schema()
+      iex> Map.has_key?(schema.nodes, "taskList") and Map.has_key?(schema.nodes, "table")
+      true
+      iex> byte_size(Schema.fingerprint(schema))
+      64
   """
 
   alias ProsemirrorEx.HTML.Sanitizer

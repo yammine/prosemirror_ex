@@ -1,8 +1,5 @@
 defmodule ProsemirrorEx.Tables.Util do
-  @moduledoc """
-  Internal position, selection-rect, role, and transformation helpers for
-  `ProsemirrorEx.Tables`.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Model.{ContentMatch, Fragment, Node, NodeType, ResolvedPos, Schema, Utf16}
   alias ProsemirrorEx.Tables.Schema, as: TablesSchema

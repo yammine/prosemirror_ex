@@ -1,19 +1,5 @@
 defmodule ProsemirrorEx.Tables.Schema do
-  @moduledoc """
-  Table node specifications and DOM rule metadata for `ProsemirrorEx.Tables`,
-  ported from `prosemirror-tables`.
-
-  Defines `"table"`, `"table_row"`, `"table_cell"`, and `"table_header"` node
-  specs (or camelCase `"table"`, `"tableRow"`, `"tableCell"`, `"tableHeader"`
-  when `naming: :camel_case`) with `"tableRole"` metadata and attribute
-  `"validate"` rules (`"colspan"`, `"rowspan"`, `"colwidth"`).
-
-  To keep compiled `%ProsemirrorEx.Model.Schema{}` ETF payloads compact,
-  `"toDOM"` and `"parseDOM"` rules are omitted by default (`dom: false`) because
-  `ProsemirrorEx.HTML` already provides built-in table DOM fallbacks. Pass
-  `dom: true` to embed `"toDOM"` and `"parseDOM"` directly into the node specs,
-  or call `to_dom/0-1`, `parse_dom/0-1`, and `dom_nodes/0-1` separately.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Model.{NodeType, Schema}
 

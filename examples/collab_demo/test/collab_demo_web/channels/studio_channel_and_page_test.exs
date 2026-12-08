@@ -10,10 +10,24 @@ defmodule CollabDemoWeb.StudioChannelAndPageTest do
   alias CollabDemoWeb.{DocChannel, UserSocket}
 
   setup do
+    for pid <- Task.Supervisor.children(CollabDemo.AiTaskSupervisor) do
+      Task.Supervisor.terminate_child(CollabDemo.AiTaskSupervisor, pid)
+    end
+
     for room <- Studio.rooms() do
       case Registry.lookup(CollabDemo.RoomRegistry, room.id) do
-        [{pid, _}] -> DynamicSupervisor.terminate_child(CollabDemo.RoomSupervisor, pid)
-        [] -> :ok
+        [{pid, _}] ->
+          ref = Process.monitor(pid)
+          DynamicSupervisor.terminate_child(CollabDemo.RoomSupervisor, pid)
+
+          receive do
+            {:DOWN, ^ref, :process, ^pid, _} -> :ok
+          after
+            1_000 -> :ok
+          end
+
+        [] ->
+          :ok
       end
 
       EtsStore.clear(room.id)

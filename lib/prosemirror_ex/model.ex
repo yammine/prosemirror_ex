@@ -46,9 +46,6 @@ defmodule ProsemirrorEx.Model do
     transforms (`lift`, `wrap`)
   * `ProsemirrorEx.Model.Slice` — document fragments with `open_start` /
     `open_end` depths for cut/paste and replacement
-  * `ProsemirrorEx.Model.Replace` — core open-depth fitting and splice engine
-  * `ProsemirrorEx.Model.Diff` — fragment divergence helpers (`find_diff_start/3`,
-    `find_diff_end/4`)
 
   ## Utilities & Exceptions
 

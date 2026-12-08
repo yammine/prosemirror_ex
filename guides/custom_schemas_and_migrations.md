@@ -2,21 +2,30 @@
 
 ProseMirror schemas evolve as your editor gains new node types, attributes, or formatting marks. This guide shows how to use the Tiptap preset, compose custom schemas with `ProsemirrorEx.Schema.OrderedMap`, and safely evolve persisted JSON documents using `ProsemirrorEx.Migration`.
 
-## Tiptap StarterKit v2 Schema (`ProsemirrorEx.Schema.Tiptap`)
+## Tiptap StarterKit v3 & Full-Stack Schema (`ProsemirrorEx.Schema.Tiptap`)
 
-If your frontend uses [Tiptap](https://tiptap.dev/), use `ProsemirrorEx.Schema.Tiptap` so your Elixir backend speaks Tiptap's exact camelCase wire names (`bulletList`, `orderedList`, `listItem`, `codeBlock`, `hardBreak`, `horizontalRule`, `bold`, `italic`, `strike`, `code`):
+If your frontend uses [Tiptap](https://tiptap.dev/), use `ProsemirrorEx.Schema.Tiptap` so your Elixir backend speaks Tiptap's exact camelCase wire names (`bulletList`, `orderedList`, `listItem`, `codeBlock`, `hardBreak`, `horizontalRule`, `taskList`, `taskItem`, `tableRow`, `tableCell`, `tableHeader`, `link`, `bold`, `italic`, `strike`, `underline`, `code`, `highlight`):
 
 ```elixir
+alias ProsemirrorEx.Model.Schema
 alias ProsemirrorEx.Schema.Tiptap
 
-# Full StarterKit v2 schema
+# StarterKit v3 default (includes link & underline; pass link: false / underline: false to omit)
 schema = Tiptap.schema()
+
+# Full Tiptap preset: StarterKit v3 + image, taskList/taskItem, highlight, mention & camelCase table
+full_schema = Tiptap.full_schema()
+
+# Verify schema identity across nodes or deploys with deterministic SHA-256 fingerprinting
+fingerprint = Schema.fingerprint(full_schema)
 
 # Disable or customize individual extensions (accepts atom/string, snake_case/camelCase)
 custom_schema =
   Tiptap.schema(
     blockquote: false,
     strike: false,
+    task_list: true,
+    table: true,
     heading: %{"attrs" => %{"level" => %{"default" => 2, "validate" => "number"}}}
   )
 ```

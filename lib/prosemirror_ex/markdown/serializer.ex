@@ -1,13 +1,5 @@
 defmodule ProsemirrorEx.Markdown.Serializer do
-  @moduledoc """
-  Zero-dependency, CommonMark-aligned Markdown serializer for
-  `%ProsemirrorEx.Model.Node{}` and `%ProsemirrorEx.Model.Fragment{}` values.
-
-  Handles contextual escaping, mark coalescing with emphasis whitespace
-  hoisting, dynamic backtick/tilde fencing, tight vs loose lists, URL
-  sanitization on `link` and `image`, and `leafText` fallback for custom leaf
-  nodes.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.HTML.Sanitizer
   alias ProsemirrorEx.Markdown.SchemaMap

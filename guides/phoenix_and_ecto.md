@@ -8,7 +8,7 @@ This guide covers integrating `ProsemirrorEx` into Phoenix and Ecto applications
 
 Wire a Phoenix Channel to `ProsemirrorEx.Authority.Server` and `ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub`. Subscribe to the PubSub topic **before** reading the initial document snapshot (so no updates are missed during join), handle `"steps_since"` for reconnect rebasing, forward `"idempotencyKey"` for timeout-safe retries, and verify version contiguity on incoming broadcasts before pushing to clients.
 
-First, define a race-safe supervisor lookup helper so concurrent `join/3` calls for the same `doc_id` converge on one authority process:
+First, define a race-safe supervisor lookup helper so concurrent `join/3` calls for the same `doc_id` converge on one authority process (see [Collaborative Editing — Single-Owner Rule](collaborative_editing.md) for multi-node clustering with Horde/Syn and `:stale_authority` fencing; see `examples/collab_demo/` for the complete **ProsemirrorEx Studio** LiveView + Channels workbench):
 
 ```elixir
 defmodule MyApp.DocSupervisor do
@@ -456,10 +456,9 @@ Attach handlers in your application supervision tree or `Telemetry.Metrics` defi
 `ProsemirrorEx.Tables` ports `prosemirror-tables` to pure Elixir `Transform` commands:
 
 ```elixir
+alias ProsemirrorEx.{Tables, Transform}
 alias ProsemirrorEx.Model.Schema
 alias ProsemirrorEx.Schema.Basic
-alias ProsemirrorEx.Tables
-alias ProsemirrorEx.Transform.Transform
 
 # Add table, table_row, table_cell, and table_header nodes to any schema
 schema =
@@ -494,8 +493,8 @@ Available operations include `add_row_before/2`, `add_row_after/2`, `delete_row/
 ```elixir
 alias ProsemirrorEx.Search
 
-# Literal or regex search with optional whole_word, case_sensitive, from/to, and node filter
-results = Search.find(doc, "prosemirror", case_sensitive: false, whole_word: true)
+# Literal or regex search with optional whole_word, case_sensitive, from/to, max_time_ms, and node filter
+{:ok, results} = Search.find(doc, "prosemirror", case_sensitive: false, whole_word: true)
 
 # Regex replace with capture group interpolation ($&, $1, $$) or 1-arity callback
 {:ok, tr} = Search.replace_all(doc, ~r/v(\d+)\.(\d+)/, "release $1.$2")
@@ -510,7 +509,7 @@ In addition to `ordered_list/0`, `bullet_list/0`, `list_item/0`, and `add_list_n
 
 ```elixir
 alias ProsemirrorEx.Schema.List, as: ListSchema
-alias ProsemirrorEx.Transform.Transform
+alias ProsemirrorEx.Transform
 
 tr = Transform.new(doc)
 

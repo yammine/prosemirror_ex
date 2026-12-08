@@ -1,15 +1,5 @@
 defmodule ProsemirrorEx.Tables.FixTables do
-  @moduledoc """
-  Table structure inspection and repair (`fix_tables/1-2`, `fix_table/3`),
-  ported from `prosemirror-tables`.
-
-  Repairs:
-  - `:bad_span` (non-integer or `<= 0` `colspan` / `rowspan` attributes)
-  - `:collision` (cells overlapping cells from earlier rows)
-  - `:overlong_rowspan` (`rowspan` extending past the last row of the table)
-  - `:colwidth_mismatch` (`colwidth` array length or element mismatch)
-  - `:missing` (ragged rows missing trailing cells)
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Model.{Node, NodeType}
   alias ProsemirrorEx.Tables.Schema, as: TablesSchema

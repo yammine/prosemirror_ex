@@ -1,10 +1,5 @@
 defmodule ProsemirrorEx.Markdown.SchemaMap do
-  @moduledoc """
-  Resolves semantic Markdown roles and attribute names across arbitrary
-  `ProsemirrorEx.Model.Schema` definitions (including `Schema.Basic`,
-  `Schema.List`, `Schema.Tiptap`, `prosemirror-markdown`-style schemas, and
-  custom schemas) with optional `:nodes` / `:marks` overrides.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Model.{ContentMatch, MarkType, NodeType, Schema}
 

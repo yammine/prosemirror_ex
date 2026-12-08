@@ -229,6 +229,12 @@ jobs:
           mix compile --warnings-as-errors
           mix docs --warnings-as-errors
 
+      - name: Verify Hex package build
+        run: mix hex.build
+
+      - name: Verify examples/schema_demo.exs
+        run: mix run examples/schema_demo.exs
+
       - name: Compile (test)
         env:
           MIX_ENV: test
@@ -243,12 +249,15 @@ jobs:
           BENCH_TIME: "0.01"
         run: mix run bench/prosemirror_bench.exs
 
-      - name: Verify examples/collab_demo
+      - name: Verify examples/collab_demo (ProsemirrorEx Studio)
         working-directory: examples/collab_demo
         env:
           MIX_ENV: test
         run: |
           mix deps.get
+          npm --prefix assets ci
+          mix esbuild.install --if-missing
+          mix assets.build
           mix format --check-formatted
           mix compile --warnings-as-errors
           mix test

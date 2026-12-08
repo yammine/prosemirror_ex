@@ -22,7 +22,7 @@ safe_heex = HTML.to_heex(doc)
 # => {:safe, [...]}
 ```
 
-Security guarantees enforced automatically on both parse and serialize paths (`ProsemirrorEx.HTML.Sanitizer`):
+Security guarantees enforced automatically on both parse and serialize paths:
 
 - Escapes `&`, `<`, `>`, `"`, and `'` in all text nodes and double-quoted attribute values.
 - Strips dangerous elements (`<script>`, `<style>`, `<svg>`, `<math>`, `<iframe>`, `<object>`, `<embed>`, `<form>`, etc.) and their subtrees, plus `on*` event handlers and unsafe attributes (`srcdoc`, `formaction`, `xlink:href`).
@@ -44,30 +44,34 @@ custom_html =
 
 `ProsemirrorEx.HTML` resolves DOM rules automatically for `Schema.Basic`, `Schema.List`, `Schema.Tiptap`, and `ProsemirrorEx.Tables`, as well as any custom `"toDOM"` / `"parseDOM"` rules in your schema specs.
 
-## CommonMark Markdown (`ProsemirrorEx.Markdown`)
+## CommonMark & GFM Markdown (`ProsemirrorEx.Markdown`)
 
-`ProsemirrorEx.Markdown` provides a zero-dependency CommonMark-aligned parser and serializer that automatically maps roles across `Schema.Basic`, `Schema.List`, `Schema.Tiptap`, and custom schemas:
+`ProsemirrorEx.Markdown` provides a zero-dependency CommonMark + GitHub Flavored Markdown (pipe tables, `- [ ]` / `- [x]` task lists, and bare URL autolinks) parser and serializer that automatically maps roles across `Schema.Basic`, `Schema.List`, `Schema.Tiptap`, `Tiptap.full_schema/1`, snake_case & camelCase `Tables`, and custom schemas:
 
 ```elixir
 alias ProsemirrorEx.Markdown
 alias ProsemirrorEx.Schema.Tiptap
 
-schema = Tiptap.schema()
+schema = Tiptap.full_schema()
 
-# Parse Markdown into a validated ProseMirror %Node{}
+# Parse CommonMark + GFM Markdown into a validated ProseMirror %Node{}
 {:ok, doc} =
   Markdown.parse(schema, """
   # Changelog
 
-  - Supports **bold**, *italic*, ~~strikethrough~~, and `code`
-  - Sanitizes [unsafe links](javascript:alert(1)) automatically
+  - [x] Supports **bold**, *italic*, ~~strikethrough~~, `code`, and https://hexdocs.pm
+  - [x] Sanitizes [unsafe links](javascript:alert(1)) automatically
+
+  | Subsystem | Runtime Deps |
+  | --- | --- |
+  | `Markdown` | 0 |
   """)
 
-# Serialize back to Markdown (or iodata via Markdown.to_iodata/3)
-md = Markdown.serialize(doc, schema, tight_lists: true, bullet_marker: "-")
+# Serialize back to Markdown (or iodata via Markdown.to_iodata/2)
+md = Markdown.to_markdown(doc, schema: schema, tight_lists: true, bullet_marker: "-")
 ```
 
-Use `:nodes` and `:marks` options on `parse/3` and `serialize/3` to bind custom node/mark names or override serialization for custom block/inline nodes.
+Use `:nodes` and `:marks` options on `parse/3` and `to_markdown/2` to bind custom node/mark names or override serialization for custom block/inline nodes.
 
 ## Plain Text, Stats & Structured Extraction
 
@@ -103,7 +107,7 @@ Custom leaf nodes (such as mentions or embeds) are supported via `"leafText"` in
 
 ### `ProsemirrorEx.Extract`
 
-Extract structured document metadata with exact UTF-16 `:pos`, `:from`, and `:to` offsets:
+Extract structured document metadata and RAG-ready heading-scoped chunks with exact UTF-16 `:from` and `:to` offsets:
 
 ```elixir
 alias ProsemirrorEx.Extract
@@ -113,6 +117,9 @@ headings = Extract.headings(doc, min_level: 1, max_level: 3)
 
 # Nested Table of Contents tree (with :children)
 toc = Extract.toc(doc, nested: true)
+
+# Heading-breadcrumb-aware RAG chunks with exact UTF-16 {from, to} offsets
+sections = Extract.sections(doc, max_chars: 1_000)
 
 # Links, mentions, arbitrary mark spans, and node queries
 links = Extract.links(doc)
@@ -126,9 +133,8 @@ images = Extract.nodes_by_type(doc, "image")
 `ProsemirrorEx.Changeset` ports `prosemirror-changeset`, tracking fine-grained deleted and inserted `ProsemirrorEx.Changeset.Span`s across multiple steps and authors:
 
 ```elixir
-alias ProsemirrorEx.Changeset
+alias ProsemirrorEx.{Changeset, Transform}
 alias ProsemirrorEx.Model.Schema
-alias ProsemirrorEx.Transform.Transform
 
 cs = Changeset.create(doc_v0)
 
@@ -146,28 +152,49 @@ Pass a custom 2-arity `combine` function to `Changeset.create/2` to control when
 
 ## Document Diffing (`ProsemirrorEx.Transform.Diff`)
 
-When an external system (such as a Markdown import, CMS sync, or full-document LLM rewrite) produces a target document `doc_b`, `ProsemirrorEx.Transform.Transform.diff/3` (delegating to `ProsemirrorEx.Transform.Diff.diff/3`) computes a minimal, valid, invertible `Transform` from `doc_a` to `doc_b`:
+When an external system (such as a Markdown import, CMS sync, or full-document LLM rewrite) produces a target document `doc_b`, `ProsemirrorEx.Transform.diff/3` (or raising `ProsemirrorEx.Transform.diff!/3`) computes a minimal, valid, invertible `Transform` from `doc_a` to `doc_b`:
 
 ```elixir
-alias ProsemirrorEx.Transform.{Diff, Transform}
+alias ProsemirrorEx.Transform
 
-# Raises on incompatible schemas; use Diff.diff_result/3 for {:ok, tr} | {:error, reason}
-tr = Transform.diff(old_doc, new_doc)
+# Returns {:ok, tr} | {:error, reason} (use Transform.diff!/3 for raising variant)
+{:ok, tr} = Transform.diff(old_doc, new_doc)
 
 # Apply an LLM Markdown rewrite cleanly into a live collaborative document
 {:ok, rewritten_doc} = ProsemirrorEx.Markdown.parse(schema, llm_markdown)
 
 {:ok, _version} =
   ProsemirrorEx.Authority.Server.transform(server, "llm-rewriter", fn current_doc ->
-    Diff.diff_result(current_doc, rewritten_doc)
+    Transform.diff(current_doc, rewritten_doc)
   end)
 ```
 
 Because `Transform.diff/2` emits granular ProseMirror steps (`ReplaceStep`, `AddMarkStep`, `RemoveMarkStep`, `AttrStep`, etc.), connected clients preserve selections and undo history outside the modified regions.
 
-## Streaming AI / LLM Edits (`ProsemirrorEx.Changeset.StreamCursor`)
+## Race-Free AI Streaming (`Authority.StreamSession` & `StreamCursor`)
 
-When streaming token-by-token completions from an LLM into a document that human collaborators are editing concurrently, `ProsemirrorEx.Changeset.StreamCursor` tracks the insertion anchor and cursor position in UTF-16 coordinates and maps them cleanly across interleaved edits:
+```mermaid
+flowchart LR
+  LLM["LLM Token Stream"] --> Session["Authority.StreamSession"]
+  Session -->|Atomic 2-arity transform/4| Auth["Authority.Server"]
+  Human["Concurrent Human Edits"] -->|OT Steps| Auth
+  Auth -->|Rebase via Mapping| Session
+  Session -->|finish format: :markdown| Rich["Native Heading / TaskList / Table"]
+```
+
+For live collaborative documents, use **`ProsemirrorEx.Authority.StreamSession`** — it combines `StreamCursor` with atomic 2-arity `Authority.Server.transform/4` calls so every token chunk, final GFM Markdown promotion, and cancellation rebases inside a single GenServer call with zero race window:
+
+```elixir
+alias ProsemirrorEx.Authority.StreamSession
+
+{:ok, session} =
+  StreamSession.stream(server, "ai-coauthor", insert_pos, llm_token_stream,
+    format: :markdown,
+    on_error: :cancel
+  )
+```
+
+For pure functional / offline workflows (or custom state loops), use `ProsemirrorEx.Changeset.StreamCursor` directly:
 
 ```elixir
 alias ProsemirrorEx.Changeset.StreamCursor

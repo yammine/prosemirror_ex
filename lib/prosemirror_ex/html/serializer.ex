@@ -1,13 +1,5 @@
 defmodule ProsemirrorEx.HTML.Serializer do
-  @moduledoc """
-  XSS-safe ProseMirror `DOMOutputSpec` serializer producing iodata or HTML.
-
-  Supports both JavaScript-style list `DOMOutputSpec`s (`["p", 0]`,
-  `["pre", ["code", 0]]`) and Elixir-style tuple `DOMOutputSpec`s
-  (`{"span", %{"class" => "mention"}, [label]}`), active-mark run coalescing
-  by `MarkType.rank`, HTML5 void elements, and serialize-time URL and attribute
-  sanitization for untrusted `%Node{}` structs.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.HTML.Sanitizer
   alias ProsemirrorEx.Model.{Fragment, Mark, MarkType, Node, NodeType}

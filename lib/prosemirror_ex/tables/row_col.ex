@@ -1,16 +1,5 @@
 defmodule ProsemirrorEx.Tables.RowCol do
-  @moduledoc """
-  Row and column manipulation transforms for `ProsemirrorEx.Tables`, ported
-  from `prosemirror-tables`:
-
-  - `add_row_before/2`, `add_row_after/2`, `delete_row/2`
-  - `add_column_before/2`, `add_column_after/2`, `delete_column/2`
-
-  All commands accept a document-level `pos` (either directly before a cell or
-  anywhere inside a cell) or a `{from_pos, to_pos}` tuple, and return
-  `{:ok, updated_tr} | {:error, reason}` (with `!` variants raising
-  `ProsemirrorEx.Transform.TransformError`).
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Model.{Node, NodeType}
   alias ProsemirrorEx.Tables.Schema, as: TablesSchema

@@ -12,6 +12,15 @@ defmodule ProsemirrorEx.Schema.OrderedMap do
   passed directly to `ProsemirrorEx.Model.Schema.new/1` or `Enum` functions),
   `Collectable` (`Enum.into/2`, `for ..., into: OrderedMap.new()`), and
   `Inspect`.
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.Schema.OrderedMap
+      iex> map = OrderedMap.from([{"a", 1}, {"c", 3}]) |> OrderedMap.add_before("c", "b", 2)
+      iex> OrderedMap.keys(map)
+      ["a", "b", "c"]
+      iex> map["b"]
+      2
   """
 
   @behaviour Access

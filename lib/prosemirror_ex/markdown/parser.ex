@@ -1,9 +1,5 @@
 defmodule ProsemirrorEx.Markdown.Parser do
-  @moduledoc """
-  Converts parsed Markdown block & inline ASTs into validated
-  `%ProsemirrorEx.Model.Node{}` trees using `ProsemirrorEx.Markdown.SchemaMap`
-  and `ContentMatch` wrapping/filling.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Markdown.{BlockParser, InlineParser, SchemaMap}
   alias ProsemirrorEx.Model.{ContentMatch, Fragment, Mark, Node, NodeType, Schema}

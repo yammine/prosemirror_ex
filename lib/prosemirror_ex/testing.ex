@@ -9,6 +9,17 @@ defmodule ProsemirrorEx.Testing do
 
   Can be imported cleanly (`import ProsemirrorEx.Testing`) with no `Kernel`
   function name collisions.
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.{Builder, Testing}
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> schema = Tiptap.schema()
+      iex> tagged = Builder.node(schema, "doc", [Builder.node(schema, "paragraph", ["Hi <a>there"])])
+      iex> Testing.tag(tagged, "a")
+      4
+      iex> Testing.unwrap(tagged).type.name
+      "doc"
   """
 
   alias ProsemirrorEx.Builder

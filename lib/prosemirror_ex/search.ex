@@ -16,6 +16,18 @@ defmodule ProsemirrorEx.Search do
     capture interpolation and 1-arity replacement functions).
   - Position tracking across edits via `map_results/3` using
     `ProsemirrorEx.Transform.Mapping`.
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.{HTML, Search, Text, Transform}
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> {:ok, doc} = HTML.parse(Tiptap.schema(), "<p>Hello <strong>Elixir</strong> world</p>")
+      iex> {:ok, [match]} = Search.find(doc, "Elixir world")
+      iex> {match.from, match.to, match.text}
+      {7, 19, "Elixir world"}
+      iex> {:ok, tr} = Search.replace_all(Transform.new(doc), "Elixir", "ProsemirrorEx")
+      iex> Text.to_text(tr.doc)
+      "Hello ProsemirrorEx world"
   """
 
   alias ProsemirrorEx.Model.{

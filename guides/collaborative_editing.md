@@ -216,25 +216,46 @@ before_receive: fn %{client_id: client_id, steps: steps} ->
 end
 ```
 
-### Server-Initiated Atomic Transforms (`transform/4`)
+### Server-Initiated Atomic Transforms (`transform/4`) & AI Streaming (`StreamSession`)
 
-Background jobs, webhooks, moderation tools, and AI streaming workers can edit a live collaborative document atomically without racing client steps using `Authority.Server.transform/4`:
+```mermaid
+sequenceDiagram
+  participant Alice as Alice (Tiptap)
+  participant Auth as Authority.Server (GenServer)
+  participant AI as Authority.StreamSession
+  participant Bob as Bob (Tiptap)
+  Alice->>Auth: receive_steps(v0, [stepA])
+  Auth-->>Alice: {:ok, 1}
+  Auth-->>Bob: PubSub {:authority_update, v1, [stepA]}
+  AI->>Auth: transform/4 (atomic rebase + push token)
+  Auth-->>AI: {:ok, 2, meta}
+  Auth-->>Alice: PubSub {:authority_update, v2, [aiStep]}
+  Auth-->>Bob: PubSub {:authority_update, v2, [aiStep]}
+```
+
+Background jobs, webhooks, moderation tools, and AI streaming workers can edit a live collaborative document atomically without racing client steps using `Authority.Server.transform/4` (1-arity `fn doc -> ... end` or 2-arity `fn doc, %{version: v, schema: s, mapping_since: fun} -> ... end`):
 
 ```elixir
+alias ProsemirrorEx.Authority.Server
+alias ProsemirrorEx.Model.Schema
+alias ProsemirrorEx.Transform
+
 {:ok, new_version} =
-  Authority.Server.transform(server, "ai-assistant", fn current_doc ->
+  Server.transform(server, "ai-assistant", fn current_doc, %{schema: schema} ->
     tr =
-      ProsemirrorEx.Transform.Transform.new(current_doc)
-      |> ProsemirrorEx.Transform.Transform.insert(
+      Transform.new(current_doc)
+      |> Transform.insert(
         current_doc.content.size - 1,
-        ProsemirrorEx.Model.Schema.text(schema, " [reviewed]")
+        Schema.text(schema, " [reviewed]")
       )
 
     {:ok, tr}
   end)
 ```
 
-If the transform produces zero steps, `transform/4` returns `{:ok, current_version}` without bumping the version or broadcasting. Otherwise, steps are persisted through `:store` and broadcast to all connected clients just like any client edit.
+For token-by-token streaming LLM edits, use `ProsemirrorEx.Authority.StreamSession`, which wraps `StreamCursor` + 2-arity `Authority.Server.transform/4` for zero-race rebasing, optional `format: :markdown` rich block promotion, and 1-step `cancel/1` rollback.
+
+If the transform produces zero steps, `transform/4` returns `{:ok, current_version}` (or `{:ok, current_version, meta}` when returning a 3-tuple `{:ok, tr, meta}`) without bumping the version or broadcasting. Otherwise, steps are persisted through `:store` and broadcast to all connected clients just like any client edit. All error returns use normalized 2-tuples (e.g. `{:error, {:step_failed, message}}`, `{:error, {:invalid_step, message}}`).
 
 ### Retry Idempotency
 

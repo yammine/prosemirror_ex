@@ -1,7 +1,7 @@
 defmodule ProsemirrorEx.MixProject do
   use Mix.Project
 
-  @version "0.5.0"
+  @version "1.0.0"
   @source_url "https://github.com/yammine/prosemirror_ex"
 
   def project do
@@ -15,6 +15,7 @@ defmodule ProsemirrorEx.MixProject do
       description: description(),
       package: package(),
       source_url: @source_url,
+      homepage_url: @source_url,
       docs: docs(),
       dialyzer: dialyzer()
     ]
@@ -26,8 +27,8 @@ defmodule ProsemirrorEx.MixProject do
 
   defp description do
     "Pure-Elixir port of ProseMirror (model, transform, tables, search, changeset) " <>
-      "with XSS-safe HTML/HEEx, CommonMark Markdown, AI streaming, schema migrations, " <>
-      "optional Ecto/Phoenix integrations, and a collaborative editing Authority."
+      "with XSS-safe HTML/HEEx, CommonMark + GFM Markdown, race-free AI streaming, " <>
+      "full Tiptap schemas, migrations, optional Ecto/Phoenix integrations, and a collaborative editing Authority."
   end
 
   defp package do
@@ -36,15 +37,21 @@ defmodule ProsemirrorEx.MixProject do
       licenses: ["MIT"],
       links: %{
         "GitHub" => @source_url,
+        "Docs" => "https://hexdocs.pm/prosemirror_ex",
         "Changelog" => "#{@source_url}/blob/v#{@version}/CHANGELOG.md"
       },
-      files: ~w(lib guides mix.exs README.md CHANGELOG.md LICENSE)
+      files: ~w(lib guides assets mix.exs README.md CHANGELOG.md LICENSE)
     ]
   end
 
   defp docs do
     [
       main: "readme",
+      logo: "assets/logo.svg",
+      assets: %{"assets" => "assets"},
+      canonical: "https://hexdocs.pm/prosemirror_ex",
+      nest_modules_by_prefix: [ProsemirrorEx],
+      before_closing_body_tag: &mermaid_script/1,
       extras: [
         "README.md",
         {"guides/getting_started.md", title: "Getting Started"},
@@ -52,6 +59,8 @@ defmodule ProsemirrorEx.MixProject do
         {"guides/content_pipelines_and_ai.md", title: "Content Pipelines & AI"},
         {"guides/phoenix_and_ecto.md", title: "Phoenix, Ecto, Tables & Search"},
         {"guides/custom_schemas_and_migrations.md", title: "Custom Schemas & Migrations"},
+        {"guides/benchmarks_and_conformance.md", title: "Benchmarks & Conformance"},
+        {"guides/upgrading_to_v1.md", title: "Upgrading to v1.0.0"},
         {"CHANGELOG.md", title: "Changelog"}
       ],
       groups_for_extras: [
@@ -60,8 +69,11 @@ defmodule ProsemirrorEx.MixProject do
       source_ref: "v#{@version}",
       source_url: @source_url,
       groups_for_modules: [
-        "Document Model": [
+        Overview: [
           ProsemirrorEx,
+          ProsemirrorEx.JSON
+        ],
+        "Document Model": [
           ProsemirrorEx.Model,
           ProsemirrorEx.Model.Schema,
           ProsemirrorEx.Model.Node,
@@ -73,13 +85,11 @@ defmodule ProsemirrorEx.MixProject do
           ProsemirrorEx.Model.ResolvedPos,
           ProsemirrorEx.Model.Slice,
           ProsemirrorEx.Model.NodeRange,
-          ProsemirrorEx.Model.Replace,
-          ProsemirrorEx.Model.Diff,
           ProsemirrorEx.Model.Utf16,
           ProsemirrorEx.Model.RangeError,
           ProsemirrorEx.Model.ReplaceError
         ],
-        "Document Transforms": [
+        "Transforms & Diffing": [
           ProsemirrorEx.Transform,
           ProsemirrorEx.Transform.Step,
           ProsemirrorEx.Transform.StepResult,
@@ -101,57 +111,16 @@ defmodule ProsemirrorEx.MixProject do
           ProsemirrorEx.Transform.Diff,
           ProsemirrorEx.Transform.TransformError
         ],
-        Schemas: [
+        "Schemas, Builder & Testing": [
           ProsemirrorEx.Schema,
           ProsemirrorEx.Schema.Basic,
           ProsemirrorEx.Schema.List,
           ProsemirrorEx.Schema.Tiptap,
-          ProsemirrorEx.Schema.OrderedMap
-        ],
-        "Builder & Testing": [
+          ProsemirrorEx.Schema.OrderedMap,
           ProsemirrorEx.Builder,
           ProsemirrorEx.Testing
         ],
-        "Content Pipelines": [
-          ProsemirrorEx.HTML,
-          ProsemirrorEx.HTML.Serializer,
-          ProsemirrorEx.HTML.Parser,
-          ProsemirrorEx.HTML.Sanitizer,
-          ProsemirrorEx.Markdown,
-          ProsemirrorEx.Markdown.Parser,
-          ProsemirrorEx.Markdown.BlockParser,
-          ProsemirrorEx.Markdown.InlineParser,
-          ProsemirrorEx.Markdown.Serializer,
-          ProsemirrorEx.Markdown.SchemaMap,
-          ProsemirrorEx.Text,
-          ProsemirrorEx.Extract
-        ],
-        Tables: [
-          ProsemirrorEx.Tables,
-          ProsemirrorEx.Tables.Schema,
-          ProsemirrorEx.Tables.TableMap,
-          ProsemirrorEx.Tables.TableMap.Rect,
-          ProsemirrorEx.Tables.Util,
-          ProsemirrorEx.Tables.FixTables,
-          ProsemirrorEx.Tables.RowCol,
-          ProsemirrorEx.Tables.Cells
-        ],
-        Search: [
-          ProsemirrorEx.Search,
-          ProsemirrorEx.Search.Query,
-          ProsemirrorEx.Search.Result
-        ],
-        Changeset: [
-          ProsemirrorEx.Changeset,
-          ProsemirrorEx.Changeset.Change,
-          ProsemirrorEx.Changeset.Span,
-          ProsemirrorEx.Changeset.Diff,
-          ProsemirrorEx.Changeset.StreamCursor
-        ],
-        Migration: [
-          ProsemirrorEx.Migration
-        ],
-        "Collaborative Authority": [
+        "Collaborative Editing": [
           ProsemirrorEx.Authority,
           ProsemirrorEx.Authority.Server,
           ProsemirrorEx.Authority.StreamSession,
@@ -160,20 +129,57 @@ defmodule ProsemirrorEx.MixProject do
           ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub,
           ProsemirrorEx.Authority.Store
         ],
-        JSON: [
-          ProsemirrorEx.JSON
+        "Content Pipelines & AI": [
+          ProsemirrorEx.HTML,
+          ProsemirrorEx.Markdown,
+          ProsemirrorEx.Text,
+          ProsemirrorEx.Extract,
+          ProsemirrorEx.Changeset,
+          ProsemirrorEx.Changeset.Change,
+          ProsemirrorEx.Changeset.Span,
+          ProsemirrorEx.Changeset.StreamCursor,
+          ProsemirrorEx.Migration
         ],
-        Ecto: [
+        "Tables & Search": [
+          ProsemirrorEx.Tables,
+          ProsemirrorEx.Tables.TableMap,
+          ProsemirrorEx.Tables.TableMap.Rect,
+          ProsemirrorEx.Search,
+          ProsemirrorEx.Search.Query,
+          ProsemirrorEx.Search.Result
+        ],
+        Integrations: [
           ProsemirrorEx.Ecto,
           ProsemirrorEx.Ecto.Type,
-          ProsemirrorEx.Ecto.Validators
-        ],
-        Telemetry: [
+          ProsemirrorEx.Ecto.Validators,
           ProsemirrorEx.Telemetry
         ]
       ]
     ]
   end
+
+  defp mermaid_script(:html) do
+    """
+    <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+    <script>
+      window.addEventListener("load", () => {
+        if (window.mermaid) {
+          mermaid.initialize({ startOnLoad: false, theme: document.body.className.includes("dark") ? "dark" : "default" });
+          document.querySelectorAll("pre code.mermaid").forEach((code) => {
+            const pre = code.parentElement;
+            const div = document.createElement("div");
+            div.className = "mermaid";
+            div.textContent = code.textContent;
+            pre.replaceWith(div);
+          });
+          mermaid.run();
+        }
+      });
+    </script>
+    """
+  end
+
+  defp mermaid_script(_), do: ""
 
   defp elixirc_paths(:test), do: ["lib", "test/support"]
   defp elixirc_paths(_), do: ["lib"]

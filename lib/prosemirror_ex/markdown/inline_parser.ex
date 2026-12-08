@@ -1,9 +1,5 @@
 defmodule ProsemirrorEx.Markdown.InlineParser do
-  @moduledoc """
-  Zero-dependency CommonMark inline parser with UTF-8/UTF-16-safe scanning,
-  backtick code spans, links/images with URL sanitization, autolinks,
-  backslash escapes, entity decoding, and CommonMark 6.2 emphasis resolution.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.HTML.Sanitizer
 

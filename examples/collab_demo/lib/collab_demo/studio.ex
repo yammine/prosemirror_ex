@@ -118,17 +118,38 @@ defmodule CollabDemo.Studio do
   @doc "Returns the current live PID of a room's `Authority.Server`, starting it if needed."
   def ensure_room(room_id) when is_binary(room_id) do
     if valid_room?(room_id) do
-      case Registry.lookup(CollabDemo.RoomRegistry, room_id) do
-        [{pid, _}] when is_pid(pid) ->
-          {:ok, pid}
-
-        [] ->
-          start_room(room_id)
-      end
+      do_ensure_room(room_id, 20)
     else
       {:error, :not_found}
     end
   end
+
+  defp do_ensure_room(room_id, attempts) do
+    case Registry.lookup(CollabDemo.RoomRegistry, room_id) do
+      [{pid, _}] when is_pid(pid) ->
+        if Process.alive?(pid) do
+          {:ok, pid}
+        else
+          retry_ensure_room(room_id, attempts)
+        end
+
+      [] ->
+        case start_room(room_id) do
+          {:ok, pid} ->
+            if Process.alive?(pid), do: {:ok, pid}, else: retry_ensure_room(room_id, attempts)
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+    end
+  end
+
+  defp retry_ensure_room(room_id, attempts) when attempts > 0 do
+    Process.sleep(10)
+    do_ensure_room(room_id, attempts - 1)
+  end
+
+  defp retry_ensure_room(_room_id, 0), do: {:error, :room_unavailable}
 
   defp start_room(room_id) do
     s = schema()

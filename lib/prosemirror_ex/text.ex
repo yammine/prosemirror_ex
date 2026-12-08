@@ -6,6 +6,16 @@ defmodule ProsemirrorEx.Text do
   Works with any `ProsemirrorEx.Model.Schema` (including `Schema.Basic`,
   `Schema.List`, `Schema.Tiptap`, and custom schemas with `leafText` specs)
   using UTF-16 code-unit positions consistent with `ProsemirrorEx.Model.Node`.
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.{Markdown, Text}
+      iex> alias ProsemirrorEx.Schema.Basic
+      iex> {:ok, doc} = Markdown.parse(Basic.schema(), "# Hello\\n\\nPure Elixir rich text.")
+      iex> Text.to_text(doc)
+      "Hello\\nPure Elixir rich text."
+      iex> Text.word_count(doc)
+      5
   """
 
   alias ProsemirrorEx.Model.{Fragment, Node, Utf16}

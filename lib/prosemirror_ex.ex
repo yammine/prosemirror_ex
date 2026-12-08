@@ -21,20 +21,23 @@ defmodule ProsemirrorEx do
     minimal document diffing (`ProsemirrorEx.Transform.Diff`).
   - `ProsemirrorEx.Schema` — built-in presets and schema composition utilities
     (`ProsemirrorEx.Schema.Basic`, `ProsemirrorEx.Schema.List` with server-side
-    list transforms, `ProsemirrorEx.Schema.Tiptap` StarterKit v2 preset, and
-    `ProsemirrorEx.Schema.OrderedMap`).
+    list transforms, `ProsemirrorEx.Schema.Tiptap` StarterKit v3 + opt-in
+    `full_schema/1`, and `ProsemirrorEx.Schema.OrderedMap`).
   - `ProsemirrorEx.Builder` & `ProsemirrorEx.Testing` — schema-agnostic document
     builder with `"<a>"` / `"<b>"` UTF-16 tag tracking and structural assertions.
-  - `ProsemirrorEx.Authority` & `ProsemirrorEx.Authority.Server` — central
-    collaborative editing authority (functional core + production `GenServer`
-    with pluggable `Broadcaster`, durable `Store`, catch-up, authorization hooks,
-    server transforms, and retry idempotency).
+  - `ProsemirrorEx.Authority`, `ProsemirrorEx.Authority.Server`, &
+    `ProsemirrorEx.Authority.StreamSession` — central collaborative editing
+    authority (functional core + production `GenServer` with pluggable
+    `Broadcaster`, durable `Store`, catch-up, authorization hooks, atomic server
+    transforms, retry idempotency, and race-free AI streaming sessions).
   - `ProsemirrorEx.HTML` — zero-dependency, XSS-safe HTML/HEEx serializer
     (`to_html/2`, `to_iodata/2`, `to_heex/2`) and HTML5-tolerant parser.
-  - `ProsemirrorEx.Markdown` — zero-dependency CommonMark parser and serializer
-    supporting `Basic`, `List`, `Tiptap`, and custom schemas.
+  - `ProsemirrorEx.Markdown` — zero-dependency CommonMark + GFM (pipe tables,
+    task lists, autolinks) parser and serializer supporting `Basic`, `List`,
+    `Tiptap`, and custom schemas.
   - `ProsemirrorEx.Text` & `ProsemirrorEx.Extract` — plain-text extraction,
-    reading stats, headings/TOC, links, mentions, and node/mark queries.
+    reading stats, headings/TOC, RAG-ready `sections/2`, links, mentions, and
+    node/mark queries.
   - `ProsemirrorEx.Tables` — server-side `prosemirror-tables` port (`TableMap`,
     `fix_tables/1-2`, row/column ops, cell merge/split, header toggles).
   - `ProsemirrorEx.Search` — position-mapped literal and ReDoS-bounded regex

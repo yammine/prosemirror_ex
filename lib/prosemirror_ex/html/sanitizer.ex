@@ -1,10 +1,5 @@
 defmodule ProsemirrorEx.HTML.Sanitizer do
-  @moduledoc """
-  Shared XSS defense-in-depth utilities for HTML escaping, entity decoding,
-  URL scheme sanitization, and dangerous tag/attribute filtering.
-
-  Pure Elixir with zero external dependencies.
-  """
+  @moduledoc false
 
   @default_allowed_schemes ["http", "https", "mailto", "tel"]
   @sanitize_url_opts [:allowed_schemes, :allow_data_images]

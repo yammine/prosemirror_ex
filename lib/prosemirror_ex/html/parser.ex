@@ -1,9 +1,5 @@
 defmodule ProsemirrorEx.HTML.Parser do
-  @moduledoc """
-  Zero-dependency, HTML5-tolerant, XSS-safe HTML parser producing validated
-  `%ProsemirrorEx.Model.Node{}` documents via schema `parseDOM` rules and
-  `ContentMatch`-guided wrapping and filling.
-  """
+  @moduledoc false
 
   import Bitwise
 

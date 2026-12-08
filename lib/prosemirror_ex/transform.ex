@@ -42,6 +42,19 @@ defmodule ProsemirrorEx.Transform do
   * `ProsemirrorEx.Transform.Structure` — structural operations (`lift`, `wrap`, `split`, `join`, `set_block_type`, `set_node_markup`)
   * `ProsemirrorEx.Transform.Mark` — inline mark helpers (`add_mark`, `remove_mark`, `clear_incompatible`)
   * `ProsemirrorEx.Transform.Diff` — minimal invertible document diffing (`diff/2-3`, `diff!/2-3`)
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.{Builder, Transform}
+      iex> alias ProsemirrorEx.Model.{Node, Schema}
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> schema = Tiptap.schema()
+      iex> {doc, tags} = Builder.node(schema, "doc", [Builder.node(schema, "paragraph", ["Hello <a>world<b>"])])
+      iex> tr = Transform.new(doc) |> Transform.insert(tags["b"], Schema.text(schema, "!"))
+      iex> Node.text_content(tr.doc)
+      "Hello world!"
+      iex> Node.eq(Transform.invert(tr).doc, doc)
+      true
   """
 
   alias ProsemirrorEx.Model.{

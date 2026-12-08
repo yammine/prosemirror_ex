@@ -20,6 +20,19 @@ defmodule ProsemirrorEx.Authority do
 
   This is a pure data structure with no process — use `ProsemirrorEx.Authority.Server`
   for a GenServer wrapper.
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.{Authority, Builder, Transform}
+      iex> alias ProsemirrorEx.Model.Schema
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> schema = Tiptap.schema()
+      iex> {doc, _} = Builder.node(schema, "doc", [Builder.node(schema, "paragraph", ["Hello"])])
+      iex> auth = Authority.new(schema, doc)
+      iex> tr = Transform.new(doc) |> Transform.insert(6, Schema.text(schema, "!"))
+      iex> {:ok, auth} = Authority.receive_steps(auth, "alice", 0, Transform.steps(tr))
+      iex> Authority.version(auth)
+      1
   """
 
   alias ProsemirrorEx.Model.{Node, NodeType, Schema}

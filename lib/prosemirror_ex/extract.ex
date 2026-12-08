@@ -7,6 +7,19 @@ defmodule ProsemirrorEx.Extract do
 
   All returned positions (`:from`, `:to`) are exact UTF-16 document offsets
   matching `ProsemirrorEx.Model.Node` and `ProsemirrorEx.Transform.Mapping`.
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.{Extract, Markdown}
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> {:ok, doc} = Markdown.parse(Tiptap.schema(), "# Intro\\n\\nRead [HexDocs](https://hexdocs.pm/prosemirror_ex).")
+      iex> Enum.map(Extract.toc(doc), &{&1.level, &1.text, &1.slug})
+      [{1, "Intro", "intro"}]
+      iex> Enum.map(Extract.links(doc), & &1.href)
+      ["https://hexdocs.pm/prosemirror_ex"]
+      iex> [section] = Extract.sections(doc)
+      iex> section.path
+      ["Intro"]
   """
 
   alias ProsemirrorEx.Model.{Fragment, Mark, MarkType, Node, NodeType}

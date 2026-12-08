@@ -1,10 +1,5 @@
 defmodule ProsemirrorEx.Model.Replace do
-  @moduledoc """
-  The replace algorithm for ProseMirror documents.
-
-  Ported from ProseMirror's replace.ts replace/replaceOuter/replaceThreeWay
-  and related helper functions.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Model.{
     Fragment,

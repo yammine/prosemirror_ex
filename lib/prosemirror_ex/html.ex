@@ -25,6 +25,18 @@ defmodule ProsemirrorEx.HTML do
     `xlink:href`, etc.).
   - Returns `{:safe, iodata}` from `to_heex/2` with zero `phoenix_html`
     compile-time or runtime dependency.
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.HTML
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> schema = Tiptap.schema()
+      iex> {:ok, doc} = HTML.parse(schema, ~s|<p><strong>Safe</strong> <script>alert(1)</script><a href="javascript:evil()">bad</a></p>|)
+      iex> HTML.to_html(doc)
+      "<p><strong>Safe</strong> bad</p>"
+      iex> {:safe, iodata} = HTML.to_heex(doc)
+      iex> IO.iodata_to_binary(iodata)
+      "<p><strong>Safe</strong> bad</p>"
   """
 
   alias ProsemirrorEx.HTML.{Parser, Sanitizer, Serializer}

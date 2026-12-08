@@ -1,10 +1,5 @@
 defmodule ProsemirrorEx.Tables.Cells do
-  @moduledoc """
-  Cell-level operations (`merge_cells`, `split_cell`, `split_cell_with_type`,
-  `set_cell_attr`, `toggle_header`, `toggle_header_row`, `toggle_header_column`,
-  `toggle_header_cell`, and `create_table`) for `ProsemirrorEx.Tables`, ported
-  from `prosemirror-tables`.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Model.{Fragment, Node, NodeType, ResolvedPos, Schema, Slice}
   alias ProsemirrorEx.Tables.Schema, as: TablesSchema
