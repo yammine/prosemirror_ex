@@ -18,6 +18,13 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
           | %{kind: :horizontal_rule}
           | %{kind: :code_block, info: String.t(), text: String.t()}
           | %{
+              kind: :table,
+              headers: [String.t()],
+              alignments: [:left | :center | :right | nil],
+              rows: [[String.t()]],
+              raw_lines: [String.t()]
+            }
+          | %{
               kind: :list,
               list_type: :bullet | :ordered,
               start: pos_integer(),
@@ -26,9 +33,11 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
             }
 
   @type list_item_node :: %{
-          kind: :list_item,
-          children: [block_node()],
-          has_internal_blank?: boolean()
+          required(:kind) => :list_item,
+          required(:children) => [block_node()],
+          required(:has_internal_blank?) => boolean(),
+          optional(:checked) => boolean(),
+          optional(:task_prefix) => String.t()
         }
 
   @doc """
@@ -36,7 +45,11 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
   """
   @spec parse(String.t(), keyword()) :: block_node()
   def parse(markdown, opts \\ []) when is_binary(markdown) and is_list(opts) do
-    max_nesting = Keyword.get(opts, :max_nesting, @default_max_nesting)
+    cfg = %{
+      max_nesting: Keyword.get(opts, :max_nesting, @default_max_nesting),
+      gfm_tables?: Keyword.get(opts, :gfm_tables, true) != false,
+      task_lists?: Keyword.get(opts, :task_lists, true) != false
+    }
 
     lines =
       markdown
@@ -48,7 +61,7 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
 
     final_stack =
       Enum.reduce(lines, initial_stack, fn line, stack ->
-        process_line(line, stack, max_nesting)
+        process_line(line, stack, cfg)
       end)
 
     [doc_frame] = final_stack |> Enum.reverse() |> close_frames_to(1)
@@ -64,17 +77,17 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
 
   # ── Per-Line Processing (3-Phase CommonMark) ─────────────────────────
 
-  defp process_line(line, stack, max_nesting) do
+  defp process_line(line, stack, cfg) do
     {matched_rev, unmatched, rest, col, consumed?} = match_open_blocks(stack, line, 0, [])
 
     if consumed? do
       close_unmatched_and_rejoin(matched_rev, unmatched)
     else
-      handle_unconsumed_line(matched_rev, unmatched, rest, col, max_nesting)
+      handle_unconsumed_line(matched_rev, unmatched, rest, col, cfg)
     end
   end
 
-  defp handle_unconsumed_line(matched_rev, unmatched, rest, col, max_nesting) do
+  defp handle_unconsumed_line(matched_rev, unmatched, rest, col, cfg) do
     {indent, after_ws, after_col} = measure_indent(rest, col)
 
     if after_ws == "" do
@@ -88,7 +101,7 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
         indent,
         after_ws,
         after_col,
-        max_nesting
+        cfg
       )
     end
   end
@@ -207,6 +220,25 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
     end
   end
 
+  defp match_open_blocks([%{kind: :table} = table | tail], rest, col, matched_rev) do
+    {indent, after_ws, after_col} = measure_indent(rest, col)
+
+    if after_ws == "" or table_interrupted?(indent, after_ws, after_col) do
+      {matched_rev, [table | tail], rest, col, false}
+    else
+      cells = rest |> parse_table_row() |> normalize_table_row(table.col_count)
+      raw_line = rest |> trim_leading_spaces_and_tabs() |> copy_if_pinned()
+
+      updated_table = %{
+        table
+        | rows_rev: [cells | table.rows_rev],
+          raw_lines_rev: [raw_line | table.raw_lines_rev]
+      }
+
+      {[updated_table | matched_rev], tail, "", col, true}
+    end
+  end
+
   defp match_open_blocks([%{kind: :paragraph} = para | tail], rest, col, matched_rev) do
     {matched_rev, [para | tail], rest, col, false}
   end
@@ -221,12 +253,12 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
          indent,
          after_ws,
          after_col,
-         max_nesting
+         cfg
        ) do
     depth = length(matched_rev)
 
     cond do
-      depth >= max_nesting ->
+      depth >= cfg.max_nesting ->
         finish_as_paragraph(matched_rev, unmatched, rest)
 
       indent <= 3 ->
@@ -237,11 +269,11 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
           indent,
           after_ws,
           after_col,
-          max_nesting
+          cfg
         )
 
       true ->
-        try_indented_code_or_para(matched_rev, unmatched, rest, col, indent, max_nesting)
+        try_indented_code_or_para(matched_rev, unmatched, rest, col, indent, cfg)
     end
   end
 
@@ -252,15 +284,16 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
          indent,
          after_ws,
          after_col,
-         max_nesting
+         cfg
        ) do
-    with :no_match <- try_blockquote(matched_rev, unmatched, after_ws, after_col, max_nesting),
+    with :no_match <- try_blockquote(matched_rev, unmatched, after_ws, after_col, cfg),
          :no_match <- try_atx_heading(matched_rev, unmatched, after_ws),
          :no_match <- try_fenced_code(matched_rev, unmatched, indent, after_ws),
          :no_match <- try_setext_heading(matched_rev, unmatched, after_ws),
          :no_match <- try_horizontal_rule(matched_rev, unmatched, after_ws),
+         :no_match <- try_table_delimiter(matched_rev, unmatched, after_ws, cfg),
          :no_match <-
-           try_list_marker(matched_rev, unmatched, indent, after_ws, after_col, max_nesting) do
+           try_list_marker(matched_rev, unmatched, indent, after_ws, after_col, cfg) do
       finish_as_paragraph(matched_rev, unmatched, rest)
     else
       {:matched, stack} ->
@@ -280,14 +313,14 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
             next_indent,
             next_after_ws,
             next_after_col,
-            max_nesting
+            cfg
           )
         end
     end
   end
 
-  defp try_blockquote(matched_rev, unmatched, ">" <> inner, after_col, max_nesting) do
-    if length(matched_rev) < max_nesting do
+  defp try_blockquote(matched_rev, unmatched, ">" <> inner, after_col, cfg) do
+    if length(matched_rev) < cfg.max_nesting do
       closed_rev = close_all_into_matched(unmatched, matched_rev)
       {next_rest, next_col} = consume_optional_space(inner, after_col + 1)
       {:continue, [%{kind: :blockquote, children_rev: []} | closed_rev], next_rest, next_col}
@@ -296,7 +329,7 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
     end
   end
 
-  defp try_blockquote(_matched_rev, _unmatched, _after_ws, _after_col, _max_nesting),
+  defp try_blockquote(_matched_rev, _unmatched, _after_ws, _after_col, _cfg),
     do: :no_match
 
   defp try_atx_heading(matched_rev, unmatched, "#" <> _ = after_ws) do
@@ -360,12 +393,38 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
     end
   end
 
-  defp try_list_marker(matched_rev, unmatched, indent, after_ws, after_col, max_nesting) do
+  defp try_table_delimiter(
+         matched_rev,
+         [%{kind: :paragraph, lines_rev: [header_line]}],
+         after_ws,
+         %{gfm_tables?: true}
+       ) do
+    with {:ok, alignments} <- parse_table_delimiter_row(after_ws),
+         headers = parse_table_row(header_line),
+         true <- length(headers) == length(alignments) do
+      table_frame = %{
+        kind: :table,
+        headers: headers,
+        alignments: alignments,
+        col_count: length(alignments),
+        rows_rev: [],
+        raw_lines_rev: [copy_if_pinned(after_ws), copy_if_pinned(header_line)]
+      }
+
+      {:matched, Enum.reverse([table_frame | matched_rev])}
+    else
+      _ -> :no_match
+    end
+  end
+
+  defp try_table_delimiter(_matched_rev, _unmatched, _after_ws, _cfg), do: :no_match
+
+  defp try_list_marker(matched_rev, unmatched, indent, after_ws, after_col, cfg) do
     case parse_list_marker(after_ws, after_col, indent) do
       {:ok, spec, rest_after_marker, next_col, empty_after?} ->
         if list_marker_allowed?(unmatched, spec, empty_after?) and
-             length(matched_rev) + 1 < max_nesting do
-          {next_matched_rev, item} = open_list_and_item(matched_rev, unmatched, spec)
+             length(matched_rev) + 1 < cfg.max_nesting do
+          {next_matched_rev, item} = open_list_and_item(matched_rev, unmatched, spec, cfg)
           {:continue, [item | next_matched_rev], rest_after_marker, next_col}
         else
           :no_match
@@ -392,7 +451,7 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
     end
   end
 
-  defp open_list_and_item(matched_rev, unmatched, spec) do
+  defp open_list_and_item(matched_rev, unmatched, spec, cfg) do
     {list_frame, outer_rev} =
       case unmatched do
         [%{kind: :list, list_type: lt, delimiter: delim} = existing_list | rest_unmatched]
@@ -412,6 +471,7 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
             delimiter: spec.delimiter,
             start: spec.start,
             tight?: true,
+            task_lists?: cfg.task_lists?,
             children_rev: [],
             last_ended_with_blank?: false
           }
@@ -430,7 +490,7 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
     {[list_frame | outer_rev], item}
   end
 
-  defp try_indented_code_or_para(matched_rev, unmatched, rest, col, _indent, _max_nesting) do
+  defp try_indented_code_or_para(matched_rev, unmatched, rest, col, _indent, _cfg) do
     if ends_with_paragraph?(unmatched) do
       finish_as_paragraph(matched_rev, unmatched, rest)
     else
@@ -529,6 +589,18 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
     end
   end
 
+  defp finalize_frame(%{kind: :table} = table, parent) do
+    table_node = %{
+      kind: :table,
+      headers: table.headers,
+      alignments: table.alignments,
+      rows: Enum.reverse(table.rows_rev),
+      raw_lines: Enum.reverse(table.raw_lines_rev)
+    }
+
+    add_child_node(parent, table_node)
+  end
+
   defp finalize_frame(%{kind: :blockquote, children_rev: children_rev}, parent) do
     add_child_node(parent, %{kind: :blockquote, children: Enum.reverse(children_rev)})
   end
@@ -550,7 +622,11 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
   end
 
   defp finalize_frame(%{kind: :list} = list, parent) do
-    items = Enum.reverse(list.children_rev)
+    items =
+      list.children_rev
+      |> Enum.reverse()
+      |> maybe_tag_task_items(list.list_type, list.task_lists?)
+
     tight? = list.tight? and not Enum.any?(items, & &1.has_internal_blank?)
 
     list_node = %{
@@ -571,6 +647,43 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
         parent
     end
   end
+
+  defp maybe_tag_task_items(items, :bullet, true) do
+    Enum.map(items, &tag_task_item/1)
+  end
+
+  defp maybe_tag_task_items(items, _list_type, _task_lists?), do: items
+
+  defp tag_task_item(%{children: [%{kind: :paragraph, raw: raw} = para | rest]} = item) do
+    case parse_task_checkbox(raw) do
+      {:ok, checked, prefix, remaining} ->
+        updated_para = %{para | raw: copy_if_pinned(remaining)}
+
+        item
+        |> Map.put(:children, [updated_para | rest])
+        |> Map.put(:checked, checked)
+        |> Map.put(:task_prefix, prefix)
+
+      :none ->
+        item
+    end
+  end
+
+  defp tag_task_item(item), do: item
+
+  defp parse_task_checkbox(<<"[ ] ", rest::binary>>), do: {:ok, false, "[ ] ", rest}
+  defp parse_task_checkbox(<<"[x] ", rest::binary>>), do: {:ok, true, "[x] ", rest}
+  defp parse_task_checkbox(<<"[X] ", rest::binary>>), do: {:ok, true, "[X] ", rest}
+  defp parse_task_checkbox(<<"[ ]\t", rest::binary>>), do: {:ok, false, "[ ]\t", rest}
+  defp parse_task_checkbox(<<"[x]\t", rest::binary>>), do: {:ok, true, "[x]\t", rest}
+  defp parse_task_checkbox(<<"[X]\t", rest::binary>>), do: {:ok, true, "[X]\t", rest}
+  defp parse_task_checkbox(<<"[ ]\n", rest::binary>>), do: {:ok, false, "[ ]\n", rest}
+  defp parse_task_checkbox(<<"[x]\n", rest::binary>>), do: {:ok, true, "[x]\n", rest}
+  defp parse_task_checkbox(<<"[X]\n", rest::binary>>), do: {:ok, true, "[X]\n", rest}
+  defp parse_task_checkbox("[ ]"), do: {:ok, false, "[ ]", ""}
+  defp parse_task_checkbox("[x]"), do: {:ok, true, "[x]", ""}
+  defp parse_task_checkbox("[X]"), do: {:ok, true, "[X]", ""}
+  defp parse_task_checkbox(_), do: :none
 
   defp add_child_node(%{kind: :list_item} = item, child) do
     has_internal? =
@@ -766,6 +879,193 @@ defmodule ProsemirrorEx.Markdown.BlockParser do
 
       true ->
         :error
+    end
+  end
+
+  # ── GFM Table Scanners ───────────────────────────────────────────────
+
+  defp table_interrupted?(indent, _after_ws, _after_col) when indent > 3, do: false
+
+  defp table_interrupted?(indent, after_ws, after_col) do
+    match?(">" <> _, after_ws) or
+      match?({:ok, _, _}, parse_atx_heading(after_ws)) or
+      match?({:ok, _, _, _}, parse_opening_fence(after_ws)) or
+      horizontal_rule?(after_ws) or
+      list_interrupts_table?(after_ws, after_col, indent)
+  end
+
+  defp list_interrupts_table?(after_ws, after_col, indent) do
+    case parse_list_marker(after_ws, after_col, indent) do
+      {:ok, spec, _rest, _col, empty_after?} ->
+        not empty_after? and (spec.list_type == :bullet or spec.start == 1)
+
+      :error ->
+        false
+    end
+  end
+
+  defp parse_table_delimiter_row(str) do
+    if delimiter_line_shape?(str, false, false) do
+      inner =
+        str
+        |> trim_leading_spaces_and_tabs()
+        |> trim_trailing_spaces_and_tabs()
+        |> strip_leading_pipe()
+        |> strip_trailing_pipe()
+
+      inner
+      |> String.split("|")
+      |> parse_delimiter_cells([])
+    else
+      :error
+    end
+  end
+
+  defp delimiter_line_shape?("", saw_pipe?, saw_dash?), do: saw_pipe? and saw_dash?
+
+  defp delimiter_line_shape?(<<?|, rest::binary>>, _saw_pipe?, saw_dash?),
+    do: delimiter_line_shape?(rest, true, saw_dash?)
+
+  defp delimiter_line_shape?(<<?-, rest::binary>>, saw_pipe?, _saw_dash?),
+    do: delimiter_line_shape?(rest, saw_pipe?, true)
+
+  defp delimiter_line_shape?(<<ch, rest::binary>>, saw_pipe?, saw_dash?)
+       when ch in [?:, ?\s, ?\t],
+       do: delimiter_line_shape?(rest, saw_pipe?, saw_dash?)
+
+  defp delimiter_line_shape?(_, _saw_pipe?, _saw_dash?), do: false
+
+  defp parse_delimiter_cells([], []), do: :error
+  defp parse_delimiter_cells([], acc), do: {:ok, Enum.reverse(acc)}
+
+  defp parse_delimiter_cells([raw_cell | rest], acc) do
+    case parse_delimiter_cell(raw_cell) do
+      {:ok, align} -> parse_delimiter_cells(rest, [align | acc])
+      :error -> :error
+    end
+  end
+
+  defp parse_delimiter_cell(raw_cell) do
+    trimmed = raw_cell |> trim_leading_spaces_and_tabs() |> trim_trailing_spaces_and_tabs()
+
+    case trimmed do
+      ":" <> rest -> parse_delimiter_dashes(rest, true)
+      rest -> parse_delimiter_dashes(rest, false)
+    end
+  end
+
+  defp parse_delimiter_dashes(str, left_colon?) do
+    {dashes, rest} = take_run(str, ?-, 0)
+
+    cond do
+      dashes == 0 -> :error
+      rest == "" -> {:ok, if(left_colon?, do: :left, else: nil)}
+      rest == ":" -> {:ok, if(left_colon?, do: :center, else: :right)}
+      true -> :error
+    end
+  end
+
+  defp parse_table_row(line) do
+    line
+    |> trim_leading_spaces_and_tabs()
+    |> trim_trailing_spaces_and_tabs()
+    |> strip_leading_pipe()
+    |> strip_trailing_unescaped_pipe()
+    |> split_table_cells()
+  end
+
+  defp strip_leading_pipe("|" <> rest), do: rest
+  defp strip_leading_pipe(str), do: str
+
+  defp strip_trailing_pipe(""), do: ""
+
+  defp strip_trailing_pipe(str) do
+    last_idx = byte_size(str) - 1
+    if :binary.at(str, last_idx) == ?|, do: binary_part(str, 0, last_idx), else: str
+  end
+
+  defp strip_trailing_unescaped_pipe(""), do: ""
+
+  defp strip_trailing_unescaped_pipe(str) do
+    last_idx = byte_size(str) - 1
+
+    if :binary.at(str, last_idx) == ?| and
+         rem(count_preceding_backslashes(str, last_idx - 1, 0), 2) == 0 do
+      binary_part(str, 0, last_idx)
+    else
+      str
+    end
+  end
+
+  defp count_preceding_backslashes(_str, idx, acc) when idx < 0, do: acc
+
+  defp count_preceding_backslashes(str, idx, acc) do
+    if :binary.at(str, idx) == ?\\ do
+      count_preceding_backslashes(str, idx - 1, acc + 1)
+    else
+      acc
+    end
+  end
+
+  defp split_table_cells(str) do
+    do_split_table_cells(str, byte_size(str), 0, 0, [], [])
+  end
+
+  defp do_split_table_cells(str, size, start, pos, cell_chunks, cells_rev) when pos >= size do
+    cell = finish_table_cell(str, start, size, cell_chunks)
+    Enum.reverse([cell | cells_rev])
+  end
+
+  defp do_split_table_cells(str, size, start, pos, cell_chunks, cells_rev) do
+    case :binary.at(str, pos) do
+      ?\\ when pos + 1 < size ->
+        if :binary.at(str, pos + 1) == ?| do
+          next_chunks = prepend_slice(cell_chunks, str, start, pos)
+          do_split_table_cells(str, size, pos + 2, pos + 2, ["|" | next_chunks], cells_rev)
+        else
+          do_split_table_cells(str, size, start, pos + 2, cell_chunks, cells_rev)
+        end
+
+      ?| ->
+        cell = finish_table_cell(str, start, pos, cell_chunks)
+        do_split_table_cells(str, size, pos + 1, pos + 1, [], [cell | cells_rev])
+
+      _ ->
+        do_split_table_cells(str, size, start, pos + 1, cell_chunks, cells_rev)
+    end
+  end
+
+  defp prepend_slice(chunks, str, start, pos) when pos > start do
+    [binary_part(str, start, pos - start) | chunks]
+  end
+
+  defp prepend_slice(chunks, _str, _start, _pos), do: chunks
+
+  defp finish_table_cell(str, start, end_pos, []) do
+    str
+    |> binary_part(start, end_pos - start)
+    |> trim_leading_spaces_and_tabs()
+    |> trim_trailing_spaces_and_tabs()
+    |> copy_if_pinned()
+  end
+
+  defp finish_table_cell(str, start, end_pos, chunks) do
+    chunks
+    |> prepend_slice(str, start, end_pos)
+    |> Enum.reverse()
+    |> IO.iodata_to_binary()
+    |> trim_leading_spaces_and_tabs()
+    |> trim_trailing_spaces_and_tabs()
+    |> copy_if_pinned()
+  end
+
+  defp normalize_table_row(cells, col_count) do
+    len = length(cells)
+
+    cond do
+      len == col_count -> cells
+      len < col_count -> cells ++ List.duplicate("", col_count - len)
+      true -> Enum.take(cells, col_count)
     end
   end
 

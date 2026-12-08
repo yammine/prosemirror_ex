@@ -19,6 +19,8 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
           | {:image, String.t(), String.t(), String.t() | nil}
 
   @default_max_inline_nesting 100
+  @default_allowed_schemes ["http", "https", "mailto", "tel"]
+  @bare_url_prefixes ["https://", "http://", "www."]
 
   @ascii_punct_set MapSet.new(String.to_charlist("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"))
 
@@ -41,12 +43,19 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
         _ -> @default_max_inline_nesting
       end
 
+    sanitize_urls? = Keyword.get(opts, :sanitize_urls, true)
+    sanitize_opts = Keyword.take(opts, [:allowed_schemes, :allow_data_images])
+    {autolink_http?, autolink_https?} = resolve_autolink_schemes(sanitize_urls?, sanitize_opts)
+
     ctx = %{
       raw: raw,
       raw_size: raw_size,
       strikethrough?: Keyword.get(opts, :strikethrough, false),
-      sanitize_urls?: Keyword.get(opts, :sanitize_urls, true),
-      sanitize_opts: Keyword.take(opts, [:allowed_schemes, :allow_data_images]),
+      autolinks?: Keyword.get(opts, :autolinks, false) == true,
+      autolink_http?: autolink_http?,
+      autolink_https?: autolink_https?,
+      sanitize_urls?: sanitize_urls?,
+      sanitize_opts: sanitize_opts,
       min_rparen_tail: compute_min_byte_tail(raw, ?)),
       min_dquote_tail: compute_min_byte_tail(raw, ?"),
       min_squote_tail: compute_min_byte_tail(raw, ?'),
@@ -63,6 +72,7 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
     |> flatten_tokens_rev()
     |> resolve_emphasis(max_inline_nesting)
     |> coalesce_text()
+    |> maybe_expand_autolinks(ctx)
   end
 
   # ── Scanner ──────────────────────────────────────────────────────────
@@ -910,6 +920,333 @@ defmodule ProsemirrorEx.Markdown.InlineParser do
   end
 
   defp delim_to_text(other), do: other
+
+  # ── GFM Bare URL Autolinks (O(N) Post-Pass) ──────────────────────────
+
+  defp resolve_autolink_schemes(false, _sanitize_opts), do: {true, true}
+
+  defp resolve_autolink_schemes(true, sanitize_opts) do
+    allowed =
+      sanitize_opts
+      |> Keyword.get(:allowed_schemes, @default_allowed_schemes)
+      |> Enum.map(&String.downcase/1)
+
+    {"http" in allowed, "https" in allowed}
+  end
+
+  defp maybe_expand_autolinks(nodes, %{autolinks?: true} = ctx) do
+    if ctx.autolink_http? or ctx.autolink_https? do
+      {expanded_rev, _prev} = expand_autolinks_list(nodes, nil, [], ctx)
+      Enum.reverse(expanded_rev)
+    else
+      nodes
+    end
+  end
+
+  defp maybe_expand_autolinks(nodes, _ctx), do: nodes
+
+  defp expand_autolinks_list([], prev_cp, acc_rev, _ctx), do: {acc_rev, prev_cp}
+
+  defp expand_autolinks_list([{:text, str} | rest], prev_cp, acc_rev, ctx) do
+    next_acc_rev = expand_text_autolinks(str, prev_cp, acc_rev, ctx)
+    next_prev = last_codepoint(str) || prev_cp
+    expand_autolinks_list(rest, next_prev, next_acc_rev, ctx)
+  end
+
+  defp expand_autolinks_list([{mark, children} | rest], _prev_cp, acc_rev, ctx)
+       when mark in [:em, :strong, :strike] do
+    delim_cp = if mark == :strike, do: ?~, else: ?*
+    {inner_rev, _} = expand_autolinks_list(children, delim_cp, [], ctx)
+    expand_autolinks_list(rest, delim_cp, [{mark, Enum.reverse(inner_rev)} | acc_rev], ctx)
+  end
+
+  defp expand_autolinks_list([{:soft_break} = node | rest], _prev_cp, acc_rev, ctx) do
+    expand_autolinks_list(rest, ?\n, [node | acc_rev], ctx)
+  end
+
+  defp expand_autolinks_list([{:hard_break} = node | rest], _prev_cp, acc_rev, ctx) do
+    expand_autolinks_list(rest, ?\n, [node | acc_rev], ctx)
+  end
+
+  defp expand_autolinks_list([{:code, _} = node | rest], _prev_cp, acc_rev, ctx) do
+    expand_autolinks_list(rest, ?`, [node | acc_rev], ctx)
+  end
+
+  defp expand_autolinks_list([node | rest], _prev_cp, acc_rev, ctx) do
+    expand_autolinks_list(rest, ?), [node | acc_rev], ctx)
+  end
+
+  defp expand_text_autolinks(str, prev_cp, acc_rev, ctx) do
+    size = byte_size(str)
+
+    case :binary.match(str, @bare_url_prefixes) do
+      :nomatch ->
+        [{:text, str} | acc_rev]
+
+      match ->
+        scan_bare_urls({str, size}, 0, match, prev_cp, acc_rev, ctx)
+    end
+  end
+
+  defp scan_bare_urls(
+         {str, _size} = src,
+         emit_from,
+         {match_pos, match_len},
+         prev_cp,
+         acc_rev,
+         ctx
+       ) do
+    if autolink_allowed_at?(str, match_pos, match_len, prev_cp, ctx) do
+      apply_bare_url_match(src, emit_from, match_pos, match_len, prev_cp, acc_rev, ctx)
+    else
+      continue_bare_url_scan(src, emit_from, match_pos + match_len, prev_cp, acc_rev, ctx)
+    end
+  end
+
+  defp apply_bare_url_match(
+         {str, size} = src,
+         emit_from,
+         match_pos,
+         match_len,
+         prev_cp,
+         acc_rev,
+         ctx
+       ) do
+    case try_match_bare_url(str, size, match_pos, match_len, ctx) do
+      {:ok, link_node, url_end} ->
+        next_acc = [link_node | maybe_prepend_text_slice(acc_rev, str, emit_from, match_pos)]
+        continue_bare_url_scan(src, url_end, url_end, prev_cp, next_acc, ctx)
+
+      {:no_match, next_search} ->
+        continue_bare_url_scan(src, emit_from, next_search, prev_cp, acc_rev, ctx)
+    end
+  end
+
+  defp continue_bare_url_scan({str, size} = src, emit_from, search_pos, prev_cp, acc_rev, ctx) do
+    if search_pos >= size do
+      finish_text_autolinks(str, size, emit_from, acc_rev)
+    else
+      case :binary.match(str, @bare_url_prefixes, scope: {search_pos, size - search_pos}) do
+        :nomatch ->
+          finish_text_autolinks(str, size, emit_from, acc_rev)
+
+        next_match ->
+          scan_bare_urls(src, emit_from, next_match, prev_cp, acc_rev, ctx)
+      end
+    end
+  end
+
+  defp finish_text_autolinks(str, _size, 0, acc_rev), do: [{:text, str} | acc_rev]
+
+  defp finish_text_autolinks(str, size, emit_from, acc_rev) do
+    maybe_prepend_text_slice(acc_rev, str, emit_from, size)
+  end
+
+  defp maybe_prepend_text_slice(acc_rev, str, from_pos, to_pos) when to_pos > from_pos do
+    slice = str |> binary_part(from_pos, to_pos - from_pos) |> copy_if_pinned()
+    [{:text, slice} | acc_rev]
+  end
+
+  defp maybe_prepend_text_slice(acc_rev, _str, _from_pos, _to_pos), do: acc_rev
+
+  defp autolink_allowed_at?(str, match_pos, match_len, prev_cp, ctx) do
+    scheme_allowed? = if match_len == 8, do: ctx.autolink_https?, else: ctx.autolink_http?
+
+    scheme_allowed? and
+      if match_pos == 0 do
+        autolink_boundary_cp?(prev_cp)
+      else
+        autolink_boundary_before_pos?(str, match_pos)
+      end
+  end
+
+  defp autolink_boundary_before_pos?(str, pos) do
+    b = :binary.at(str, pos - 1)
+
+    if b < 128 do
+      autolink_boundary_cp?(b)
+    else
+      autolink_boundary_cp?(prev_utf8_codepoint(str, pos - 1))
+    end
+  end
+
+  defp autolink_boundary_cp?(nil), do: true
+  defp autolink_boundary_cp?(cp) when cp in [?(, ?[, ?{, ?<, ?*, ?_, ?~], do: true
+  defp autolink_boundary_cp?(cp), do: whitespace_cp?(cp)
+
+  defp prev_utf8_codepoint(str, idx) do
+    start = find_utf8_start(str, idx)
+    <<cp::utf8, _::binary>> = binary_part(str, start, byte_size(str) - start)
+    cp
+  end
+
+  defp find_utf8_start(_str, idx) when idx <= 0, do: 0
+
+  defp find_utf8_start(str, idx) do
+    b = :binary.at(str, idx)
+    if b >= 0x80 and b <= 0xBF, do: find_utf8_start(str, idx - 1), else: idx
+  end
+
+  defp try_match_bare_url(str, size, match_pos, match_len, ctx) do
+    after_prefix = match_pos + match_len
+    {domain_end, saw_dot?} = scan_domain_run(str, size, after_prefix, false)
+
+    if domain_end == after_prefix or not saw_dot? do
+      {:no_match, max(domain_end, after_prefix)}
+    else
+      raw_end = scan_url_tail(str, size, domain_end)
+      trimmed_end = trim_bare_url_end(str, match_pos, raw_end)
+      finalize_bare_url(str, match_pos, match_len, domain_end, trimmed_end, ctx)
+    end
+  end
+
+  defp finalize_bare_url(str, match_pos, match_len, domain_end, trimmed_end, ctx) do
+    after_prefix = match_pos + match_len
+    effective_domain_end = min(domain_end, trimmed_end)
+
+    valid_host_sep? =
+      trimmed_end <= domain_end or :binary.at(str, domain_end) in [?/, ??, ?#, ?:]
+
+    with true <- valid_host_sep? and effective_domain_end > after_prefix,
+         domain = binary_part(str, after_prefix, effective_domain_end - after_prefix),
+         true <- valid_gfm_domain?(domain),
+         display = binary_part(str, match_pos, trimmed_end - match_pos),
+         href = if(match_len == 4, do: "http://" <> display, else: display),
+         safe_href when is_binary(safe_href) <- sanitize_bare_href(href, ctx) do
+      node = {:link, copy_if_pinned(safe_href), nil, [{:text, copy_if_pinned(display)}]}
+      {:ok, node, trimmed_end}
+    else
+      _ -> {:no_match, max(domain_end, after_prefix)}
+    end
+  end
+
+  defp sanitize_bare_href(href, %{sanitize_urls?: true, sanitize_opts: opts}) do
+    Sanitizer.sanitize_url(href, opts)
+  end
+
+  defp sanitize_bare_href(href, _ctx), do: href
+
+  defp scan_domain_run(_str, size, pos, saw_dot?) when pos >= size, do: {pos, saw_dot?}
+
+  defp scan_domain_run(str, size, pos, saw_dot?) do
+    b = :binary.at(str, pos)
+
+    cond do
+      domain_ascii_byte?(b) ->
+        scan_domain_run(str, size, pos + 1, saw_dot?)
+
+      b == ?. ->
+        scan_domain_dot(str, size, pos, saw_dot?)
+
+      b >= 0x80 ->
+        scan_domain_utf8(str, size, pos, saw_dot?)
+
+      true ->
+        {pos, saw_dot?}
+    end
+  end
+
+  defp domain_ascii_byte?(b) do
+    b in ?a..?z or b in ?A..?Z or b in ?0..?9 or b in [?-, ?_]
+  end
+
+  defp scan_domain_dot(str, size, pos, saw_dot?) do
+    if pos + 1 < size and :binary.at(str, pos + 1) == ?. do
+      {pos, saw_dot?}
+    else
+      scan_domain_run(str, size, pos + 1, true)
+    end
+  end
+
+  defp scan_domain_utf8(str, size, pos, saw_dot?) do
+    <<cp::utf8, _::binary>> = binary_part(str, pos, size - pos)
+
+    if whitespace_cp?(cp) or punctuation_cp?(cp) do
+      {pos, saw_dot?}
+    else
+      scan_domain_run(str, size, pos + byte_size(<<cp::utf8>>), saw_dot?)
+    end
+  end
+
+  defp scan_url_tail(_str, size, pos) when pos >= size, do: pos
+
+  defp scan_url_tail(str, size, pos) do
+    b = :binary.at(str, pos)
+
+    cond do
+      b <= 0x20 or b == 0x7F or b == ?< ->
+        pos
+
+      b < 128 ->
+        scan_url_tail(str, size, pos + 1)
+
+      true ->
+        <<cp::utf8, _::binary>> = binary_part(str, pos, size - pos)
+
+        if whitespace_cp?(cp) do
+          pos
+        else
+          scan_url_tail(str, size, pos + byte_size(<<cp::utf8>>))
+        end
+    end
+  end
+
+  defp trim_bare_url_end(str, start_pos, raw_end) do
+    counts = count_url_brackets(str, start_pos, raw_end, {0, 0, 0, 0, 0, 0})
+    do_trim_bare_url_end(str, start_pos, raw_end - 1, counts)
+  end
+
+  defp count_url_brackets(_str, pos, end_pos, counts) when pos >= end_pos, do: counts
+
+  defp count_url_brackets(str, pos, end_pos, {op, cp, ob, cb, oc, cc} = counts) do
+    next =
+      case :binary.at(str, pos) do
+        ?( -> {op + 1, cp, ob, cb, oc, cc}
+        ?) -> {op, cp + 1, ob, cb, oc, cc}
+        ?[ -> {op, cp, ob + 1, cb, oc, cc}
+        ?] -> {op, cp, ob, cb + 1, oc, cc}
+        ?{ -> {op, cp, ob, cb, oc + 1, cc}
+        ?} -> {op, cp, ob, cb, oc, cc + 1}
+        _ -> counts
+      end
+
+    count_url_brackets(str, pos + 1, end_pos, next)
+  end
+
+  defp do_trim_bare_url_end(_str, start_pos, idx, _counts) when idx < start_pos, do: start_pos
+
+  defp do_trim_bare_url_end(str, start_pos, idx, {op, cp, ob, cb, oc, cc} = counts) do
+    case :binary.at(str, idx) do
+      b when b in [??, ?!, ?., ?,, ?:, ?*, ?_, ?~, ?', ?"] ->
+        do_trim_bare_url_end(str, start_pos, idx - 1, counts)
+
+      ?) when cp > op ->
+        do_trim_bare_url_end(str, start_pos, idx - 1, {op, cp - 1, ob, cb, oc, cc})
+
+      ?] when cb > ob ->
+        do_trim_bare_url_end(str, start_pos, idx - 1, {op, cp, ob, cb - 1, oc, cc})
+
+      ?} when cc > oc ->
+        do_trim_bare_url_end(str, start_pos, idx - 1, {op, cp, ob, cb, oc, cc - 1})
+
+      _ ->
+        idx + 1
+    end
+  end
+
+  defp valid_gfm_domain?(domain) do
+    segments = String.split(domain, ".")
+
+    case Enum.reverse(segments) do
+      [last, second_last | _] ->
+        Enum.all?(segments, &(&1 != "")) and
+          not String.contains?(last, "_") and
+          not String.contains?(second_last, "_")
+
+      _ ->
+        false
+    end
+  end
 
   # ── Helpers ──────────────────────────────────────────────────────────
 

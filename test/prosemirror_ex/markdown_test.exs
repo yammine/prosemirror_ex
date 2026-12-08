@@ -7,6 +7,7 @@ defmodule ProsemirrorEx.MarkdownTest do
   alias ProsemirrorEx.Model.{Fragment, Node, Schema}
   alias ProsemirrorEx.Schema.{Basic, OrderedMap, Tiptap}
   alias ProsemirrorEx.Schema.List, as: SchemaList
+  alias ProsemirrorEx.Tables
 
   defp list_schema do
     Schema.new(%{
@@ -1754,6 +1755,576 @@ defmodule ProsemirrorEx.MarkdownTest do
 
       {t_img, _img_nodes} = :timer.tc(fn -> Markdown.InlineParser.parse(deep_imgs) end)
       assert t_img < 500_000
+    end
+  end
+
+  describe "GFM pipe tables" do
+    defp snake_table_schema do
+      nodes =
+        Basic.nodes()
+        |> SchemaList.add_list_nodes("paragraph block*", "block")
+        |> Tables.add_table_nodes(table_group: "block", cell_content: "block+")
+
+      Schema.new(%{"nodes" => nodes, "marks" => Basic.marks()})
+    end
+
+    defp camel_table_schema(opts) do
+      with_roles? = Keyword.get(opts, :with_table_roles, true)
+
+      cell_attrs = %{
+        "colspan" => %{"default" => 1, "validate" => "number"},
+        "rowspan" => %{"default" => 1, "validate" => "number"},
+        "colwidth" => %{"default" => nil}
+      }
+
+      maybe_role = fn spec, role ->
+        if with_roles?, do: Map.put(spec, "tableRole", role), else: spec
+      end
+
+      table_nodes = [
+        {"table",
+         maybe_role.(
+           %{"content" => "tableRow+", "group" => "block", "isolating" => true},
+           "table"
+         )},
+        {"tableRow", maybe_role.(%{"content" => "(tableCell | tableHeader)*"}, "row")},
+        {"tableCell",
+         maybe_role.(
+           %{"content" => "block+", "attrs" => cell_attrs, "isolating" => true},
+           "cell"
+         )},
+        {"tableHeader",
+         maybe_role.(
+           %{"content" => "block+", "attrs" => cell_attrs, "isolating" => true},
+           "header_cell"
+         )}
+      ]
+
+      marks = Tiptap.marks() ++ [{"link", Basic.marks() |> Map.new() |> Map.fetch!("link")}]
+      Schema.new(%{"nodes" => Tiptap.nodes() ++ table_nodes, "marks" => marks})
+    end
+
+    test "round-trips pipe tables with snake_case Tables schema and inline marks" do
+      schema = snake_table_schema()
+
+      md = """
+      | Feature | Status | Link | Pipe |
+      | :--- | :---: | ---: | --- |
+      | **Bold** | `code` | [Hex](https://hex.pm) | a \\| b |
+      | *Italic* | `x \\| y` | plain | end |
+      """
+
+      assert {:ok, doc} = Markdown.parse(schema, md)
+      assert :ok == Node.check(doc)
+
+      [table] = collect_nodes(doc, "table")
+      rows = collect_nodes(table, "table_row")
+      assert length(rows) == 3
+
+      headers = collect_nodes(hd(rows), "table_header")
+      assert Enum.map(headers, &Node.text_content/1) == ["Feature", "Status", "Link", "Pipe"]
+
+      [row1, row2] = tl(rows)
+      r1_cells = collect_nodes(row1, "table_cell")
+      assert Enum.map(r1_cells, &Node.text_content/1) == ["Bold", "code", "Hex", "a | b"]
+
+      # Verify inline marks inside cells
+      [bold_p] = hd(r1_cells).content.content
+      assert Enum.map(hd(bold_p.content.content).marks, & &1.type.name) == ["strong"]
+
+      [code_p] = Enum.at(r1_cells, 1).content.content
+      assert Enum.map(hd(code_p.content.content).marks, & &1.type.name) == ["code"]
+
+      [link_p] = Enum.at(r1_cells, 2).content.content
+      [link_mark] = hd(link_p.content.content).marks
+      assert link_mark.type.name == "link"
+      assert link_mark.attrs["href"] == "https://hex.pm"
+
+      r2_cells = collect_nodes(row2, "table_cell")
+      assert Enum.map(r2_cells, &Node.text_content/1) == ["Italic", "x | y", "plain", "end"]
+
+      serialized = Markdown.to_markdown(doc)
+      assert serialized =~ "| Feature | Status | Link | Pipe |"
+      assert serialized =~ "| --- | --- | --- | --- |"
+      assert serialized =~ "| **Bold** | `code` | [Hex](https://hex.pm) | a \\| b |"
+      assert serialized =~ "| *Italic* | `x \\| y` | plain | end |"
+
+      reparsed = Markdown.parse!(schema, serialized)
+      assert :ok == Node.check(reparsed)
+      assert Node.eq(doc, reparsed)
+    end
+
+    test "round-trips pipe tables with camelCase schema (with and without tableRole metadata)" do
+      for with_roles? <- [true, false] do
+        schema = camel_table_schema(with_table_roles: with_roles?)
+
+        md = """
+        | Col A | Col B |
+        | :--- | ---: |
+        | **1** | `2` |
+        """
+
+        doc = Markdown.parse!(schema, md)
+        assert :ok == Node.check(doc)
+
+        assert length(collect_nodes(doc, "table")) == 1
+        assert length(collect_nodes(doc, "tableRow")) == 2
+        assert length(collect_nodes(doc, "tableHeader")) == 2
+        assert length(collect_nodes(doc, "tableCell")) == 2
+
+        serialized = Markdown.to_markdown(doc)
+        assert serialized == "| Col A | Col B |\n| --- | --- |\n| **1** | `2` |"
+
+        reparsed = Markdown.parse!(schema, serialized)
+        assert Node.eq(doc, reparsed)
+      end
+    end
+
+    test "supports custom node names identified solely by tableRole metadata" do
+      custom_table_schema =
+        Schema.new(%{
+          "nodes" =>
+            Basic.nodes() ++
+              [
+                {"grid", %{"content" => "grid_row+", "group" => "block", "tableRole" => "table"}},
+                {"grid_row", %{"content" => "(grid_cell | grid_head)*", "tableRole" => "row"}},
+                {"grid_cell", %{"content" => "block+", "tableRole" => "cell"}},
+                {"grid_head", %{"content" => "block+", "tableRole" => "header_cell"}}
+              ],
+          "marks" => Basic.marks()
+        })
+
+      doc = Markdown.parse!(custom_table_schema, "| H1 | H2 |\n| --- | --- |\n| A | B |")
+      assert :ok == Node.check(doc)
+      assert length(collect_nodes(doc, "grid")) == 1
+      assert length(collect_nodes(doc, "grid_head")) == 2
+      assert length(collect_nodes(doc, "grid_cell")) == 2
+
+      md = Markdown.to_markdown(doc)
+      assert md == "| H1 | H2 |\n| --- | --- |\n| A | B |"
+      assert Node.eq(doc, Markdown.parse!(custom_table_schema, md))
+    end
+
+    test "handles tables without outer pipes, uneven rows, escaped pipes, header-only, and block termination" do
+      schema = snake_table_schema()
+
+      md = """
+      Col A | Col B | Col C
+      :--- | :---: | ---:
+      only one
+      1 | 2 | 3 | extra4 | extra5
+      a \\| b | c \\\\| d
+      # Next Heading
+      """
+
+      doc = Markdown.parse!(schema, md)
+      assert :ok == Node.check(doc)
+
+      [table] = collect_nodes(doc, "table")
+      [h_row, r1, r2, r3] = collect_nodes(table, "table_row")
+
+      assert Enum.map(collect_nodes(h_row, "table_header"), &Node.text_content/1) == [
+               "Col A",
+               "Col B",
+               "Col C"
+             ]
+
+      # Padded with empty cells
+      assert Enum.map(collect_nodes(r1, "table_cell"), &Node.text_content/1) == [
+               "only one",
+               "",
+               ""
+             ]
+
+      # Truncated excess cells
+      assert Enum.map(collect_nodes(r2, "table_cell"), &Node.text_content/1) == ["1", "2", "3"]
+
+      # Escaped pipe inside cell and escaped backslash before unescaped delimiter
+      assert Enum.map(collect_nodes(r3, "table_cell"), &Node.text_content/1) == [
+               "a | b",
+               "c \\",
+               "d"
+             ]
+
+      # Heading terminated the table cleanly
+      [heading] = collect_nodes(doc, "heading")
+      assert Node.text_content(heading) == "Next Heading"
+
+      # Header-only table
+      header_only = Markdown.parse!(schema, "| Solo A | Solo B |\n| --- | --- |")
+      assert :ok == Node.check(header_only)
+      assert length(collect_nodes(header_only, "table_row")) == 1
+      assert Markdown.to_markdown(header_only) == "| Solo A | Solo B |\n| --- | --- |"
+
+      # Setext heading must NOT be misparsed as a table
+      setext = Markdown.parse!(schema, "My Title\n---")
+      assert collect_nodes(setext, "table") == []
+      assert [%{attrs: %{"level" => 2}}] = collect_nodes(setext, "heading")
+    end
+
+    test "serializes headerless tables, empty tables, and multi-line cells gracefully" do
+      schema = snake_table_schema()
+
+      # Headerless table built via Tables.create_table/3
+      headerless = Tables.create_table(schema, 2, 2)
+      headerless_doc = Schema.node(schema, "doc", nil, [headerless])
+      md = Markdown.to_markdown(headerless_doc)
+      assert md == "|  |  |\n| --- | --- |\n|  |  |"
+      assert :ok == Node.check(Markdown.parse!(schema, md))
+
+      # Multi-line cell (two paragraphs + hard_break) flattened without raw newlines inside row
+      multi_cell =
+        Schema.node(schema, "table_cell", nil, [
+          Schema.node(schema, "paragraph", nil, [
+            Schema.text(schema, "Line 1"),
+            Schema.node(schema, "hard_break"),
+            Schema.text(schema, "Line 2")
+          ]),
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Line 3")])
+        ])
+
+      tbl =
+        Schema.node(schema, "table", nil, [
+          Schema.node(schema, "table_row", nil, [
+            Schema.node(schema, "table_header", nil, [
+              Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Notes")])
+            ])
+          ]),
+          Schema.node(schema, "table_row", nil, [multi_cell])
+        ])
+
+      multi_doc = Schema.node(schema, "doc", nil, [tbl])
+      multi_md = Markdown.to_markdown(multi_doc)
+      lines = String.split(multi_md, "\n")
+      assert length(lines) == 3
+      assert Enum.at(lines, 2) == "| Line 1 Line 2 Line 3 |"
+      assert :ok == Node.check(Markdown.parse!(schema, multi_md))
+
+      # Table with empty row (0 cells)
+      empty_row_tbl =
+        Schema.node(schema, "table", nil, [Schema.node(schema, "table_row", nil, [])])
+
+      assert Markdown.to_markdown(empty_row_tbl) == ""
+    end
+
+    test "falls back cleanly on schemas without tables and honors gfm_tables: false" do
+      md = """
+      | Col A | Col B |
+      | --- | --- |
+      | 1 | 2 |
+      """
+
+      # Default :auto on schema without tables
+      for no_table_schema <- [Basic.schema(), Tiptap.schema()] do
+        doc_auto = Markdown.parse!(no_table_schema, md)
+        assert :ok == Node.check(doc_auto)
+        assert collect_nodes(doc_auto, "table") == []
+        assert Node.text_content(doc_auto) =~ "Col A"
+        assert Node.text_content(doc_auto) =~ "1"
+
+        # Explicit gfm_tables: true still falls back cleanly without crashing
+        doc_true = Markdown.parse!(no_table_schema, md, gfm_tables: true)
+        assert :ok == Node.check(doc_true)
+        assert collect_nodes(doc_true, "table") == []
+        assert Node.text_content(doc_true) =~ "Col A"
+      end
+
+      # Explicit gfm_tables: false on a table-capable schema keeps paragraph
+      table_schema = snake_table_schema()
+      doc_disabled = Markdown.parse!(table_schema, md, gfm_tables: false)
+      assert :ok == Node.check(doc_disabled)
+      assert collect_nodes(doc_disabled, "table") == []
+      assert length(collect_nodes(doc_disabled, "paragraph")) == 1
+      assert Node.text_content(doc_disabled) =~ "| Col A | Col B |"
+    end
+  end
+
+  describe "GFM task lists" do
+    defp camel_task_schema do
+      task_nodes = [
+        {"taskList", %{"content" => "taskItem+", "group" => "block list"}},
+        {"taskItem",
+         %{
+           "content" => "paragraph block*",
+           "attrs" => %{"checked" => %{"default" => false, "validate" => "boolean"}},
+           "defining" => true
+         }}
+      ]
+
+      Schema.new(%{"nodes" => Tiptap.nodes() ++ task_nodes, "marks" => Tiptap.marks()})
+    end
+
+    defp snake_task_schema do
+      task_nodes = [
+        {"task_list", %{"content" => "task_item+", "group" => "block"}},
+        {"task_item",
+         %{
+           "content" => "paragraph block*",
+           "attrs" => %{"checked" => %{"default" => false, "validate" => "boolean"}},
+           "defining" => true
+         }}
+      ]
+
+      nodes =
+        Basic.nodes()
+        |> SchemaList.add_list_nodes("paragraph block*", "block")
+        |> Kernel.++(task_nodes)
+
+      Schema.new(%{"nodes" => nodes, "marks" => Basic.marks()})
+    end
+
+    test "parses and round-trips - [ ], - [x], - [X] in camelCase and snake_case schemas" do
+      for {schema, list_name, item_name} <- [
+            {camel_task_schema(), "taskList", "taskItem"},
+            {snake_task_schema(), "task_list", "task_item"}
+          ] do
+        md = """
+        - [ ] Todo **one**
+        - [x] Done `two`
+        - [X] Uppercase done
+        """
+
+        doc = Markdown.parse!(schema, md)
+        assert :ok == Node.check(doc)
+
+        [task_list] = collect_nodes(doc, list_name)
+        items = collect_nodes(task_list, item_name)
+        assert length(items) == 3
+
+        assert Enum.map(items, & &1.attrs["checked"]) == [false, true, true]
+        assert Enum.map(items, &Node.text_content/1) == ["Todo one", "Done two", "Uppercase done"]
+
+        serialized = Markdown.to_markdown(doc)
+        assert serialized == "- [ ] Todo **one**\n- [x] Done `two`\n- [x] Uppercase done"
+
+        reparsed = Markdown.parse!(schema, serialized)
+        assert :ok == Node.check(reparsed)
+        assert Node.eq(doc, reparsed)
+      end
+    end
+
+    test "round-trips nested task lists and mixed task/bullet items cleanly" do
+      schema = camel_task_schema()
+
+      nested_md = """
+      - [ ] Parent task
+        - [x] Subtask A
+        - [ ] Subtask B
+          - [x] Deep subtask
+      - [x] Sibling task
+      """
+
+      doc = Markdown.parse!(schema, nested_md)
+      assert :ok == Node.check(doc)
+      assert collect_nodes(doc, "codeBlock") == []
+      assert length(collect_nodes(doc, "taskList")) == 3
+      assert length(collect_nodes(doc, "taskItem")) == 5
+
+      serialized = Markdown.to_markdown(doc)
+      assert serialized == String.trim_trailing(nested_md)
+
+      reparsed = Markdown.parse!(schema, serialized)
+      assert :ok == Node.check(reparsed)
+      assert Node.eq(doc, reparsed)
+
+      # Mixed bullet and task list items split cleanly into valid taskList + bulletList
+      mixed_md = """
+      - [ ] Task one
+      - Regular bullet
+      - [x] Task two
+      """
+
+      mixed_doc = Markdown.parse!(schema, mixed_md)
+      assert :ok == Node.check(mixed_doc)
+      assert length(collect_nodes(mixed_doc, "taskList")) == 2
+      assert length(collect_nodes(mixed_doc, "bulletList")) == 1
+    end
+
+    test "falls back cleanly on schemas without task lists and honors task_lists: false" do
+      md = """
+      - [ ] Buy milk
+      - [x] Ship release
+      - [X] Celebrate
+      """
+
+      for schema <- [list_schema(), Tiptap.schema()] do
+        for opts <- [[], [task_lists: true]] do
+          doc = Markdown.parse!(schema, md, opts)
+          assert :ok == Node.check(doc)
+
+          items =
+            if Map.has_key?(schema.nodes, "list_item"),
+              do: collect_nodes(doc, "list_item"),
+              else: collect_nodes(doc, "listItem")
+
+          assert Enum.map(items, &Node.text_content/1) == [
+                   "[ ] Buy milk",
+                   "[x] Ship release",
+                   "[X] Celebrate"
+                 ]
+        end
+      end
+
+      # Explicit task_lists: false on a task-capable schema emits regular bulletList
+      task_schema = camel_task_schema()
+      disabled = Markdown.parse!(task_schema, md, task_lists: false)
+      assert :ok == Node.check(disabled)
+      assert collect_nodes(disabled, "taskList") == []
+      assert length(collect_nodes(disabled, "bulletList")) == 1
+
+      assert Enum.map(collect_nodes(disabled, "listItem"), &Node.text_content/1) == [
+               "[ ] Buy milk",
+               "[x] Ship release",
+               "[X] Celebrate"
+             ]
+    end
+  end
+
+  describe "GFM bare URL autolinks" do
+    defp extract_links(doc) do
+      Node.fold_descendants(doc, [], fn node, _pos, _parent, _idx, acc ->
+        case Enum.find(node.marks || [], &(&1.type.name == "link")) do
+          nil -> acc
+          mark -> [{node.text, mark.attrs["href"]} | acc]
+        end
+      end)
+      |> Enum.reverse()
+    end
+
+    test "autolinks https, http, and www URLs with GFM trailing punctuation and balanced paren rules" do
+      schema = list_schema()
+
+      md =
+        "Package: https://hex.pm/packages/prosemirror_ex " <>
+          "Visit https://example.com. " <>
+          "Wiki: https://en.wikipedia.org/wiki/Elixir_(programming_language) " <>
+          "Wrapped (https://en.wikipedia.org/wiki/Elixir_(programming_language)) " <>
+          "Site: www.example.com/docs! " <>
+          "Trailing https://example.org/q\"?"
+
+      doc = Markdown.parse!(schema, md)
+      assert :ok == Node.check(doc)
+
+      links = extract_links(doc)
+
+      assert links == [
+               {"https://hex.pm/packages/prosemirror_ex",
+                "https://hex.pm/packages/prosemirror_ex"},
+               {"https://example.com", "https://example.com"},
+               {"https://en.wikipedia.org/wiki/Elixir_(programming_language)",
+                "https://en.wikipedia.org/wiki/Elixir_(programming_language)"},
+               {"https://en.wikipedia.org/wiki/Elixir_(programming_language)",
+                "https://en.wikipedia.org/wiki/Elixir_(programming_language)"},
+               {"www.example.com/docs", "http://www.example.com/docs"},
+               {"https://example.org/q", "https://example.org/q"}
+             ]
+
+      # Verify stripped punctuation remained as plain text
+      assert Node.text_content(doc) =~ "Visit https://example.com."
+      assert Node.text_content(doc) =~ "Site: www.example.com/docs!"
+    end
+
+    test "respects GFM trigger boundaries, skips code spans/links/autolinks, and honors autolinks: false" do
+      schema = list_schema()
+
+      # Trigger boundaries: start, whitespace, (, [, {, <, *, _, ~
+      boundary_doc =
+        Markdown.parse!(
+          schema,
+          "https://a.com (https://b.com) [https://c.com] {https://d.com} *https://e.com* " <>
+            "_https://f.com_ ~https://g.com~ <https://h.com " <>
+            "notfoohttps://skip.com barwww.skip.com"
+        )
+
+      assert extract_links(boundary_doc) == [
+               {"https://a.com", "https://a.com"},
+               {"https://b.com", "https://b.com"},
+               {"https://c.com", "https://c.com"},
+               {"https://d.com", "https://d.com"},
+               {"https://e.com", "https://e.com"},
+               {"https://f.com", "https://f.com"},
+               {"https://g.com", "https://g.com"},
+               {"https://h.com", "https://h.com"}
+             ]
+
+      # Skipped inside code spans, inline links, and existing angle autolinks
+      skip_md =
+        "`https://code.example.com` and [https://label.example.com](https://target.example.com) " <>
+          "and <https://angle.example.com>"
+
+      skip_doc = Markdown.parse!(schema, skip_md)
+      assert :ok == Node.check(skip_doc)
+
+      assert extract_links(skip_doc) == [
+               {"https://label.example.com", "https://target.example.com"},
+               {"https://angle.example.com", "https://angle.example.com"}
+             ]
+
+      # Disabled with autolinks: false (explicit links still work)
+      off_doc =
+        Markdown.parse!(
+          schema,
+          "Bare https://example.com and www.example.com and [ok](https://ok.example.com)",
+          autolinks: false
+        )
+
+      assert extract_links(off_doc) == [{"ok", "https://ok.example.com"}]
+
+      # Sanitizes schemes identically to explicit links
+      https_only =
+        Markdown.parse!(
+          schema,
+          "http://insecure.example.com www.insecure.example.com https://secure.example.com",
+          allowed_schemes: ["https"]
+        )
+
+      assert extract_links(https_only) == [
+               {"https://secure.example.com", "https://secure.example.com"}
+             ]
+
+      # Invalid GFM domains rejected
+      invalid_domains =
+        Markdown.parse!(
+          schema,
+          "http://localhost www.nodot https://a_b.c_d https://a..b.com"
+        )
+
+      assert extract_links(invalid_domains) == []
+    end
+
+    test "handles 20k http:// prefixes and adversarial inputs in linear O(N) time without refc leaks" do
+      schema = list_schema()
+
+      payloads = [
+        String.duplicate("http://", 20_000),
+        String.duplicate("http:// ", 20_000),
+        String.duplicate("http://(", 20_000),
+        String.duplicate("_www.a_b.", 10_000),
+        "https://example.com" <> String.duplicate(")", 20_000)
+      ]
+
+      for payload <- payloads do
+        {elapsed_us, nodes} =
+          :timer.tc(fn ->
+            Markdown.InlineParser.parse(payload, autolinks: true)
+          end)
+
+        assert elapsed_us < 500_000,
+               "Expected linear O(N) time (< 500ms), took #{elapsed_us}us"
+
+        assert is_list(nodes)
+      end
+
+      # Refc binary leak prevention on 100 KB line with short bare URL
+      large_line = String.duplicate("x", 100_000) <> " https://hex.pm"
+      assert :binary.referenced_byte_size(large_line) >= 100_000
+      {:ok, doc} = Markdown.parse(schema, large_line)
+      para = Node.child(doc, 0)
+      url_node = Node.child(para, 1)
+      assert url_node.text == "https://hex.pm"
+      assert :binary.referenced_byte_size(url_node.text) < 1_000
+      [link_mark] = url_node.marks
+      assert :binary.referenced_byte_size(link_mark.attrs["href"]) < 1_000
     end
   end
 

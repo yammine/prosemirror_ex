@@ -572,6 +572,49 @@ defmodule ProsemirrorEx.Model.Schema do
 
   def validate(_other), do: {:error, "Invalid schema or schema spec"}
 
+  @doc """
+  Computes a deterministic, lowercase 64-character SHA-256 hex digest of the
+  canonical structural schema definition.
+
+  The digest hashes the top node name, ordered node types (`content`, `group`,
+  `inline`, `atom`, `marks`, `defining`, `isolating`, `code`, `whitespace`,
+  `linebreakReplacement`, and sorted attribute names/defaults), and ordered
+  mark types (`excludes`, `spanning`, `inclusive`, `group`, and sorted
+  attribute names/defaults).
+
+  Presentation metadata such as `"toDOM"`, `"parseDOM"`, and `"leafText"`
+  functions are excluded, so `Basic.schema()` and `Basic.schema(dom: true)`
+  produce the exact same fingerprint.
+  """
+  @spec fingerprint(t()) :: String.t()
+  def fingerprint(%__MODULE__{} = schema) do
+    top_node_name =
+      case schema.top_node_type do
+        %NodeType{name: name} when is_binary(name) -> name
+        _ -> Map.get(schema.spec || %{}, "topNode") || "doc"
+      end
+
+    canonical_nodes =
+      schema
+      |> ordered_node_names()
+      |> Enum.map(fn name ->
+        canonical_node_entry(name, Map.fetch!(schema.nodes, name))
+      end)
+
+    canonical_marks =
+      schema
+      |> ordered_mark_names()
+      |> Enum.map(fn name ->
+        canonical_mark_entry(name, Map.fetch!(schema.marks, name))
+      end)
+
+    canonical_payload =
+      canonical_encode({:prosemirror_schema_v1, top_node_name, canonical_nodes, canonical_marks})
+
+    :crypto.hash(:sha256, canonical_payload)
+    |> Base.encode16(case: :lower)
+  end
+
   # ── Private / Shared Internal Helpers ────────────────────────────
 
   @doc false
@@ -799,6 +842,138 @@ defmodule ProsemirrorEx.Model.Schema do
     |> Enum.uniq_by(&elem(&1, 0))
     |> Enum.reverse()
   end
+
+  defp ordered_node_names(%__MODULE__{spec: spec, nodes: nodes}) do
+    spec_names =
+      if is_map(spec) do
+        case Map.get(spec, "nodes") do
+          nil ->
+            []
+
+          raw_nodes ->
+            raw_nodes
+            |> dedup_specs()
+            |> Enum.map(&elem(&1, 0))
+            |> Enum.filter(&Map.has_key?(nodes, &1))
+        end
+      else
+        []
+      end
+
+    seen = MapSet.new(spec_names)
+
+    extra_names =
+      nodes
+      |> Map.keys()
+      |> Enum.reject(&MapSet.member?(seen, &1))
+      |> Enum.sort()
+
+    spec_names ++ extra_names
+  end
+
+  defp ordered_mark_names(%__MODULE__{marks: marks}) do
+    marks
+    |> Enum.sort_by(fn {name, %MarkType{rank: rank}} -> {rank || 0, name} end)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  defp canonical_node_entry(name, %NodeType{} = nt) do
+    spec = nt.spec || %{}
+
+    {
+      name,
+      Map.get(spec, "content") || "",
+      nt.groups || split_group_spec(Map.get(spec, "group")),
+      nt.is_inline == true,
+      nt.is_atom == true,
+      Map.get(spec, "marks"),
+      Map.get(spec, "defining", false) == true,
+      Map.get(spec, "isolating", false) == true,
+      Map.get(spec, "code", false) == true,
+      NodeType.whitespace(%{nt | spec: spec}),
+      Map.get(spec, "linebreakReplacement", false) == true,
+      canonical_attrs(nt.attrs)
+    }
+  end
+
+  defp canonical_mark_entry(name, %MarkType{} = mt) do
+    spec = mt.spec || %{}
+
+    {
+      name,
+      Map.get(spec, "excludes"),
+      Map.get(spec, "spanning", true) != false,
+      Map.get(spec, "inclusive", true) != false,
+      split_group_spec(Map.get(spec, "group")),
+      canonical_attrs(mt.attrs)
+    }
+  end
+
+  defp split_group_spec(g) when is_binary(g) and g != "", do: String.split(g, " ", trim: true)
+  defp split_group_spec(_), do: []
+
+  defp canonical_attrs(nil), do: []
+
+  defp canonical_attrs(attrs) when is_map(attrs) do
+    attrs
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(fn {attr_name, attr} ->
+      validate =
+        case Map.get(attr, :validate) do
+          v when is_binary(v) -> v
+          v when is_function(v, 1) -> :fn
+          _ -> nil
+        end
+
+      {attr_name, Map.get(attr, :has_default, false) == true, Map.get(attr, :default), validate}
+    end)
+  end
+
+  defp canonical_encode(nil), do: <<"N">>
+  defp canonical_encode(true), do: <<"T">>
+  defp canonical_encode(false), do: <<"F">>
+
+  defp canonical_encode(v) when is_atom(v) do
+    bin = Atom.to_string(v)
+    [<<"A">>, <<byte_size(bin)::32>>, bin]
+  end
+
+  defp canonical_encode(v) when is_integer(v) do
+    bin = Integer.to_string(v)
+    [<<"I">>, <<byte_size(bin)::32>>, bin]
+  end
+
+  defp canonical_encode(v) when is_float(v) do
+    normalized = if v == 0.0, do: 0.0, else: v
+    <<"D", normalized::float-64-big>>
+  end
+
+  defp canonical_encode(v) when is_binary(v) do
+    [<<"S">>, <<byte_size(v)::32>>, v]
+  end
+
+  defp canonical_encode(v) when is_list(v) do
+    [<<"L">>, <<length(v)::32>>, Enum.map(v, &canonical_encode/1)]
+  end
+
+  defp canonical_encode(v) when is_tuple(v) do
+    list = Tuple.to_list(v)
+    [<<"U">>, <<length(list)::32>>, Enum.map(list, &canonical_encode/1)]
+  end
+
+  defp canonical_encode(v) when is_map(v) do
+    entries =
+      v
+      |> Enum.map(fn {k, val} ->
+        {IO.iodata_to_binary(canonical_encode(k)), canonical_encode(val)}
+      end)
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.map(fn {ek, ev} -> [ek, ev] end)
+
+    [<<"M">>, <<map_size(v)::32>>, entries]
+  end
+
+  defp canonical_encode(_other), do: <<"O">>
 
   defp compile_node_types(nodes_list) do
     Enum.reduce(nodes_list, %{}, fn {name, spec}, acc ->

@@ -154,6 +154,7 @@ defmodule ProsemirrorEx.MixProject do
         "Collaborative Authority": [
           ProsemirrorEx.Authority,
           ProsemirrorEx.Authority.Server,
+          ProsemirrorEx.Authority.StreamSession,
           ProsemirrorEx.Authority.Broadcaster,
           ProsemirrorEx.Authority.Broadcaster.Process,
           ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub,

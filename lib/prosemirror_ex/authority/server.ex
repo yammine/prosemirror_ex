@@ -27,7 +27,24 @@ defmodule ProsemirrorEx.Authority.Server do
   alias ProsemirrorEx.{Authority, Telemetry}
   alias ProsemirrorEx.Model.{Node, Schema}
   alias ProsemirrorEx.Transform
-  alias ProsemirrorEx.Transform.Step
+  alias ProsemirrorEx.Transform.{Mapping, Step}
+
+  @type transform_context :: %{
+          version: non_neg_integer(),
+          schema: Schema.t(),
+          mapping_since: (integer() ->
+                            {:ok, Mapping.t()} | {:error, :invalid_version | :history_unavailable})
+        }
+
+  @type transform_result ::
+          Transform.transform_like()
+          | {:ok, Transform.transform_like()}
+          | {:ok, Transform.transform_like(), term()}
+          | {:error, term()}
+
+  @type transform_fun ::
+          (Node.t() -> transform_result())
+          | (Node.t(), transform_context() -> transform_result())
 
   @default_max_id_bytes 256
 
@@ -238,29 +255,38 @@ defmodule ProsemirrorEx.Authority.Server do
   @doc """
   Atomically apply a server-side transform against the current canonical document.
 
-  `fun` receives the current `%Node{}` and may return a `%Transform{}` (or
-  transform-like map), `{:ok, tr}`, or `{:error, reason}`. Empty transforms
-  succeed without bumping the version or broadcasting.
+  `fun` may be:
+  - A 1-arity function `fun.(current_doc)` receiving the current `%Node{}`
+  - A 2-arity function `fun.(current_doc, ctx)` receiving the current `%Node{}` and
+    an atomic context map:
+
+        %{
+          version: non_neg_integer(),
+          schema: Schema.t(),
+          mapping_since: (integer() -> {:ok, Mapping.t()} | {:error, :invalid_version | :history_unavailable})
+        }
+
+  `fun` may return:
+  - A `%Transform{}` (or transform-like map) -> returns `{:ok, new_version}`
+  - `{:ok, tr}` -> returns `{:ok, new_version}`
+  - `{:ok, tr, result_meta}` -> returns `{:ok, new_version, result_meta}`
+  - `{:error, reason}` -> returns `{:error, reason}` without modifying state
+
+  Empty transforms succeed without bumping the version or broadcasting.
 
   ## Options
 
   - `:idempotency_key` — optional deduplication key for safe retries. Retrying
     an already-accepted transform with the same `client_id` and key returns
-    `{:ok, original_accepted_version}` without re-invoking `fun`, persisting,
-    or broadcasting. Reusing a recorded key with a different `client_id` (or a
-    key recorded by `receive_steps/5`) returns `{:error, :idempotency_conflict}`.
+    `{:ok, original_accepted_version}` (or `{:ok, original_accepted_version, result_meta}`
+    when metadata was returned) without re-invoking `fun`, persisting, or
+    broadcasting. Reusing a recorded key with a different `client_id` (or a key
+    recorded by `receive_steps/5`) returns `{:error, :idempotency_conflict}`.
   - `:timeout` — optional `GenServer.call/3` timeout in milliseconds or `:infinity`
     (default `5_000`).
   """
-  @spec transform(
-          GenServer.server(),
-          term(),
-          (Node.t() ->
-             Transform.transform_like()
-             | {:ok, Transform.transform_like()}
-             | {:error, term()}),
-          keyword()
-        ) :: {:ok, non_neg_integer()} | {:error, term()}
+  @spec transform(GenServer.server(), term(), transform_fun(), keyword()) ::
+          {:ok, non_neg_integer()} | {:ok, non_neg_integer(), term()} | {:error, term()}
   def transform(server, client_id, fun, opts \\ []) when is_list(opts) do
     case validate_keyword_opts(opts, [:idempotency_key, :timeout]) do
       {:ok, validated} ->
@@ -290,6 +316,31 @@ defmodule ProsemirrorEx.Authority.Server do
       {:ok, validated} ->
         timeout = Keyword.get(validated, :timeout, 5_000)
         GenServer.call(server, :get_doc, timeout)
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  @doc """
+  Get the current canonical document as a `%ProsemirrorEx.Model.Node{}` and the
+  current version directly without JSON serialization overhead.
+
+  Returns `{doc, version}`.
+
+  ## Options
+
+  - `:timeout` — optional `GenServer.call/3` timeout in milliseconds or `:infinity`
+    (default `5_000`).
+  """
+  @spec get_doc_node(GenServer.server(), keyword()) ::
+          {Node.t(), non_neg_integer()}
+          | {:error, {:unknown_options, [atom()]} | {:invalid_option, atom()}}
+  def get_doc_node(server, opts \\ []) when is_list(opts) do
+    case validate_keyword_opts(opts, [:timeout]) do
+      {:ok, validated} ->
+        timeout = Keyword.get(validated, :timeout, 5_000)
+        GenServer.call(server, :get_doc_node, timeout)
 
       {:error, _} = err ->
         err
@@ -363,6 +414,88 @@ defmodule ProsemirrorEx.Authority.Server do
       {:ok, validated} ->
         timeout = Keyword.get(validated, :timeout, 5_000)
         GenServer.call(server, {:steps_since, version}, timeout)
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  @doc """
+  Build a `ProsemirrorEx.Transform.Mapping` composing all step maps from `since`
+  to the current version.
+
+  Returns `{:ok, mapping}` or `{:error, reason}` (`:invalid_version`,
+  `:history_unavailable`, or `{:unknown_options, unknown}`).
+
+  ## Options
+
+  - `:timeout` — optional `GenServer.call/3` timeout in milliseconds or `:infinity`
+    (default `5_000`).
+  """
+  @spec mapping_since(GenServer.server(), integer(), keyword()) ::
+          {:ok, Mapping.t()}
+          | {:error,
+             :invalid_version
+             | :history_unavailable
+             | {:unknown_options, [atom()]}
+             | {:invalid_option, atom()}}
+  def mapping_since(server, since, opts \\ []) when is_list(opts) do
+    case validate_keyword_opts(opts, [:timeout]) do
+      {:ok, validated} ->
+        timeout = Keyword.get(validated, :timeout, 5_000)
+        GenServer.call(server, {:mapping_since, since}, timeout)
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  @doc """
+  Rebase unconfirmed client steps created at `since` onto the authority's current
+  version using operational transformation mirror mapping.
+
+  `steps_or_json` may contain `Step` structs, JSON step maps (decoded with the
+  authority's schema and `:max_depth`), or a mix of both.
+
+  Returns `{:ok, rebased_steps}` or `{:error, reason}` (`:invalid_version`,
+  `:history_unavailable`, `{:invalid_step, msg}`, or `{:unknown_options, unknown}`).
+
+  ## Options
+
+  - `:timeout` — optional `GenServer.call/3` timeout in milliseconds or `:infinity`
+    (default `5_000`).
+  """
+  @spec rebase_steps(GenServer.server(), integer(), [Step.step() | map()], keyword()) ::
+          {:ok, [Step.step()]} | {:error, term()}
+  def rebase_steps(server, since, steps_or_json, opts \\ []) when is_list(opts) do
+    case validate_keyword_opts(opts, [:timeout]) do
+      {:ok, validated} ->
+        timeout = Keyword.get(validated, :timeout, 5_000)
+        GenServer.call(server, {:rebase_steps, since, steps_or_json}, timeout)
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  @doc """
+  Return a deterministic fingerprint string identifying the authority's schema.
+
+  Delegates to `ProsemirrorEx.Model.Schema.fingerprint/1`.
+
+  ## Options
+
+  - `:timeout` — optional `GenServer.call/3` timeout in milliseconds or `:infinity`
+    (default `5_000`).
+  """
+  @spec schema_fingerprint(GenServer.server(), keyword()) ::
+          String.t()
+          | {:error, {:unknown_options, [atom()]} | {:invalid_option, atom()}}
+  def schema_fingerprint(server, opts \\ []) when is_list(opts) do
+    case validate_keyword_opts(opts, [:timeout]) do
+      {:ok, validated} ->
+        timeout = Keyword.get(validated, :timeout, 5_000)
+        GenServer.call(server, :schema_fingerprint, timeout)
 
       {:error, _} = err ->
         err
@@ -469,6 +602,11 @@ defmodule ProsemirrorEx.Authority.Server do
     )
   end
 
+  def handle_call(:get_doc_node, _from, state) do
+    state = schedule_idle_timeout(state)
+    {:reply, {Authority.doc(state.auth), Authority.version(state.auth)}, state}
+  end
+
   def handle_call(:get_version, _from, state) do
     state = schedule_idle_timeout(state)
     {:reply, Authority.version(state.auth), state}
@@ -487,6 +625,21 @@ defmodule ProsemirrorEx.Authority.Server do
       %{since: version},
       fn -> handle_steps_since(state, version) end
     )
+  end
+
+  def handle_call({:mapping_since, since}, _from, state) do
+    state = schedule_idle_timeout(state)
+    {:reply, Authority.mapping_since(state.auth, since), state}
+  end
+
+  def handle_call({:rebase_steps, since, steps_or_json}, _from, state) do
+    state = schedule_idle_timeout(state)
+    {:reply, handle_rebase_steps(state, since, steps_or_json), state}
+  end
+
+  def handle_call(:schema_fingerprint, _from, state) do
+    state = schedule_idle_timeout(state)
+    {:reply, Schema.fingerprint(Authority.schema(state.auth)), state}
   end
 
   def handle_call({:subscribe, pid}, _from, state) when is_pid(pid) do
@@ -631,6 +784,7 @@ defmodule ProsemirrorEx.Authority.Server do
         auth: nil,
         pending_hydration: nil,
         doc_json_cache: nil,
+        transform_meta_cache: %{},
         subscribers: %{},
         broadcaster: broadcaster,
         store: store,
@@ -646,7 +800,8 @@ defmodule ProsemirrorEx.Authority.Server do
         max_steps_per_batch: cfg.max_steps_per_batch,
         max_step_bytes: cfg.max_step_bytes,
         max_id_bytes: cfg.max_id_bytes,
-        max_depth: cfg.max_depth
+        max_depth: cfg.max_depth,
+        max_idempotency_keys: cfg.max_idempotency_keys
       }
 
       case cfg.hydrate do
@@ -1073,13 +1228,20 @@ defmodule ProsemirrorEx.Authority.Server do
     end
   end
 
-  defp handle_transform(state, client_id, fun, opts) when is_function(fun, 1) do
+  defp handle_transform(state, client_id, fun, opts)
+       when is_function(fun, 1) or is_function(fun, 2) do
     idempotency_key = Keyword.get(opts, :idempotency_key)
 
     with :ok <- validate_id_bytes(client_id, state.max_id_bytes, :invalid_client_id),
          :ok <- validate_id_bytes(idempotency_key, state.max_id_bytes, :invalid_idempotency_key) do
       case check_transform_idempotency(state.auth, idempotency_key, client_id) do
         {:replay, accepted_version} ->
+          reply =
+            case Map.fetch(state.transform_meta_cache, idempotency_key) do
+              {:ok, result_meta} -> {:ok, accepted_version, result_meta}
+              :error -> {:ok, accepted_version}
+            end
+
           stop_meta = %{
             status: :ok,
             version: accepted_version,
@@ -1087,7 +1249,7 @@ defmodule ProsemirrorEx.Authority.Server do
             idempotent_replay: true
           }
 
-          {{:reply, {:ok, accepted_version}, state}, stop_meta}
+          {{:reply, reply, state}, stop_meta}
 
         :conflict ->
           reply_receive_error(state, {:error, :idempotency_conflict})
@@ -1121,12 +1283,20 @@ defmodule ProsemirrorEx.Authority.Server do
   end
 
   defp apply_fresh_transform(state, client_id, fun, idempotency_key) do
-    with {:ok, steps} <- invoke_transform(fun, Authority.doc(state.auth)),
+    with {:ok, steps, meta_tag} <- invoke_transform(fun, state.auth),
          {:ok, new_auth, new_state} <-
            apply_transform_steps(state, client_id, steps, idempotency_key) do
       new_version = Authority.version(new_auth)
+      next_state = update_transform_meta_cache(new_state, new_auth, idempotency_key, meta_tag)
+
+      reply =
+        case meta_tag do
+          :no_meta -> {:ok, new_version}
+          {:meta, result_meta} -> {:ok, new_version, result_meta}
+        end
+
       stop_meta = %{status: :ok, version: new_version, step_count: length(steps)}
-      {{:reply, {:ok, new_version}, new_state}, stop_meta}
+      {{:reply, reply, next_state}, stop_meta}
     else
       {:stop, stop_reason, reply_err} ->
         stop_receive_error(state, stop_reason, reply_err)
@@ -1134,6 +1304,32 @@ defmodule ProsemirrorEx.Authority.Server do
       err ->
         reply_receive_error(state, err)
     end
+  end
+
+  defp update_transform_meta_cache(state, _new_auth, nil, _meta_tag), do: state
+
+  defp update_transform_meta_cache(state, _new_auth, key, :no_meta) do
+    if Map.has_key?(state.transform_meta_cache, key) do
+      %{state | transform_meta_cache: Map.delete(state.transform_meta_cache, key)}
+    else
+      state
+    end
+  end
+
+  defp update_transform_meta_cache(state, new_auth, key, {:meta, result_meta}) do
+    cache = Map.put(state.transform_meta_cache, key, result_meta)
+    max_keys = state.max_idempotency_keys
+
+    pruned_cache =
+      if is_integer(max_keys) and map_size(cache) > max_keys do
+        Map.filter(cache, fn {k, _v} ->
+          match?({:ok, _}, Authority.fetch_idempotency_entry(new_auth, k))
+        end)
+      else
+        cache
+      end
+
+    %{state | transform_meta_cache: pruned_cache}
   end
 
   defp apply_transform_steps(state, client_id, [], idempotency_key) do
@@ -1172,6 +1368,31 @@ defmodule ProsemirrorEx.Authority.Server do
 
       {:error, reason} = err ->
         {{:reply, err, state}, %{status: :error, reason: reason}}
+    end
+  end
+
+  defp handle_rebase_steps(state, since, steps_or_json) do
+    auth = state.auth
+
+    with :ok <- validate_history_since(auth, since),
+         {:ok, steps} <-
+           decode_rebase_steps(Authority.schema(auth), steps_or_json, state.max_depth) do
+      Authority.rebase_steps(auth, since, steps)
+    end
+  end
+
+  defp validate_history_since(auth, since) do
+    version = Authority.version(auth)
+
+    cond do
+      not is_integer(since) or since < 0 or since > version ->
+        {:error, :invalid_version}
+
+      since < Authority.first_version(auth) ->
+        {:error, :history_unavailable}
+
+      true ->
+        :ok
     end
   end
 
@@ -1545,18 +1766,53 @@ defmodule ProsemirrorEx.Authority.Server do
 
   # ── Transform Invocation & Step Decoding ──────────────────────────────
 
-  defp invoke_transform(fun, doc) do
-    case fun.(doc) do
-      {:ok, tr} -> extract_transform_steps(tr)
-      {:error, _reason} = err -> err
-      tr when is_map(tr) -> extract_transform_steps(tr)
-      _other -> {:error, :invalid_transform}
-    end
+  defp invoke_transform(fun, auth) do
+    doc = Authority.doc(auth)
+
+    result =
+      if is_function(fun, 2) do
+        ctx = %{
+          version: Authority.version(auth),
+          schema: Authority.schema(auth),
+          mapping_since: fn since -> Authority.mapping_since(auth, since) end
+        }
+
+        fun.(doc, ctx)
+      else
+        fun.(doc)
+      end
+
+    normalize_transform_result(result)
   rescue
     e -> {:error, {:transform_failed, Exception.message(e)}}
   catch
     kind, reason -> {:error, {:transform_failed, {kind, reason}}}
   end
+
+  defp normalize_transform_result({:ok, tr, result_meta}) do
+    case extract_transform_steps(tr) do
+      {:ok, steps} -> {:ok, steps, {:meta, result_meta}}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp normalize_transform_result({:ok, tr}) do
+    case extract_transform_steps(tr) do
+      {:ok, steps} -> {:ok, steps, :no_meta}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp normalize_transform_result({:error, _reason} = err), do: err
+
+  defp normalize_transform_result(tr) when is_map(tr) do
+    case extract_transform_steps(tr) do
+      {:ok, steps} -> {:ok, steps, :no_meta}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp normalize_transform_result(_other), do: {:error, :invalid_transform}
 
   defp extract_transform_steps(tr) do
     raw_steps = if is_map(tr), do: Map.get(tr, :steps), else: nil
@@ -1594,6 +1850,44 @@ defmodule ProsemirrorEx.Authority.Server do
       {:error, _} = err -> err
       rev_steps -> {:ok, Enum.reverse(rev_steps)}
     end
+  end
+
+  defp decode_rebase_steps(schema, steps_or_json, max_depth) do
+    if proper_list?(steps_or_json) do
+      steps_or_json
+      |> Enum.reduce_while([], fn item, acc ->
+        case decode_rebase_step(schema, item, max_depth) do
+          {:ok, step} -> {:cont, [step | acc]}
+          {:error, _} = err -> {:halt, err}
+        end
+      end)
+      |> case do
+        {:error, _} = err -> err
+        rev_steps -> {:ok, Enum.reverse(rev_steps)}
+      end
+    else
+      {:error, {:invalid_step, "steps must be a list"}}
+    end
+  end
+
+  defp decode_rebase_step(schema, item, max_depth)
+       when is_map(item) and not is_struct(item) do
+    case Step.decode(schema, item, max_depth: max_depth) do
+      {:ok, step} -> {:ok, step}
+      {:error, msg} -> {:error, {:invalid_step, msg}}
+    end
+  end
+
+  defp decode_rebase_step(_schema, %mod{} = step, _max_depth) do
+    if valid_step_struct?(step) and function_exported?(mod, :map, 2) do
+      {:ok, step}
+    else
+      {:error, {:invalid_step, "Invalid step struct #{inspect(mod)}"}}
+    end
+  end
+
+  defp decode_rebase_step(_schema, other, _max_depth) do
+    {:error, {:invalid_step, "Invalid step #{inspect(other)}"}}
   end
 
   # ── Idle Timeout ──────────────────────────────────────────────────────

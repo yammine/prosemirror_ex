@@ -12,11 +12,10 @@ defmodule ProsemirrorEx.HTML.Parser do
   alias ProsemirrorEx.Schema.Basic
   alias ProsemirrorEx.Schema.List, as: SchemaList
   alias ProsemirrorEx.Schema.Tiptap
+  alias ProsemirrorEx.Tables.Schema, as: TablesSchema
 
   @opt_preserve_ws 1
   @opt_preserve_ws_full 2
-  @max_colspan 1000
-  @max_rowspan 1000
   @default_max_depth 128
   @max_not_selector_depth 8
   @checkbox_li_barriers ["ul", "ol", "table", "blockquote", "td", "th"]
@@ -26,6 +25,7 @@ defmodule ProsemirrorEx.HTML.Parser do
   @list_node_parse_dom SchemaList.parse_dom().nodes
   @tiptap_node_parse_dom Tiptap.parse_dom().nodes
   @tiptap_mark_parse_dom Tiptap.parse_dom().marks
+  @table_node_parse_dom TablesSchema.parse_dom(naming: :all).nodes
 
   @fallback_marks %{
     "strike" => [
@@ -318,7 +318,7 @@ defmodule ProsemirrorEx.HTML.Parser do
       |> Enum.flat_map(fn {name, mark_type} ->
         raw_rules =
           fetch_spec_key(mark_type.spec, ["parseDOM", "parse_dom", :parseDOM, :parse_dom]) ||
-            builtin_mark_parse_dom(name) || []
+            builtin_mark_parse_dom(name, mark_type) || []
 
         Enum.map(raw_rules, &normalize_rule(&1, nil, name))
       end)
@@ -443,88 +443,22 @@ defmodule ProsemirrorEx.HTML.Parser do
 
   defp builtin_node_parse_dom("codeBlock", _nt), do: @tiptap_node_parse_dom["codeBlock"]
 
-  defp builtin_node_parse_dom(name, %NodeType{} = node_type) do
+  defp builtin_node_parse_dom(name, _node_type) do
     Map.get(@basic_node_parse_dom, name) ||
       Map.get(@list_node_parse_dom, name) ||
       Map.get(@tiptap_node_parse_dom, name) ||
-      table_fallback_parse_dom(name, node_type)
+      Map.get(@table_node_parse_dom, name)
   end
 
-  defp table_fallback_parse_dom("table", _nt), do: [%{"tag" => "table"}]
-
-  defp table_fallback_parse_dom(n, _nt) when n in ["table_row", "tableRow"],
-    do: [%{"tag" => "tr"}]
-
-  defp table_fallback_parse_dom(n, nt) when n in ["table_header", "tableHeader"] do
-    [%{"tag" => "th", "getAttrs" => fn dom -> extract_table_cell_attrs(dom, nt.attrs) end}]
-  end
-
-  defp table_fallback_parse_dom(n, nt) when n in ["table_cell", "tableCell"] do
-    [%{"tag" => "td", "getAttrs" => fn dom -> extract_table_cell_attrs(dom, nt.attrs) end}]
-  end
-
-  defp table_fallback_parse_dom(_, _), do: nil
-
-  defp extract_table_cell_attrs(dom, allowed_attrs) do
-    allowed = allowed_attrs || %{}
-
-    %{}
-    |> maybe_put_int_attr(dom.attrs, allowed, "colspan", @max_colspan)
-    |> maybe_put_int_attr(dom.attrs, allowed, "rowspan", @max_rowspan)
-    |> maybe_put_colwidth_attr(dom.attrs, allowed)
-  end
-
-  defp maybe_put_int_attr(res, attrs, allowed, key, max_val) do
-    if Map.has_key?(allowed, key) do
-      case parse_positive_int(Map.get(attrs, key), max_val) do
-        nil -> res
-        n -> Map.put(res, key, n)
-      end
+  defp builtin_mark_parse_dom("link", %MarkType{attrs: attrs}) when is_map(attrs) do
+    if Map.has_key?(attrs, "target") or Map.has_key?(attrs, "rel") or Map.has_key?(attrs, "class") do
+      @tiptap_mark_parse_dom["link"]
     else
-      res
+      @basic_mark_parse_dom["link"]
     end
   end
 
-  defp maybe_put_colwidth_attr(res, attrs, allowed) do
-    with true <- Map.has_key?(allowed, "colwidth"),
-         cw when is_binary(cw) and cw != "" <- Map.get(attrs, "data-colwidth") do
-      widths =
-        cw
-        |> String.split(",")
-        |> Enum.flat_map(&parse_non_neg_int_list/1)
-
-      if widths != [], do: Map.put(res, "colwidth", widths), else: res
-    else
-      _ -> res
-    end
-  end
-
-  defp parse_non_neg_int_list(part) do
-    case parse_non_neg_int(part) do
-      nil -> []
-      n -> [n]
-    end
-  end
-
-  defp parse_non_neg_int(val) when is_binary(val) do
-    case Integer.parse(String.trim(val)) do
-      {n, ""} when n >= 0 -> n
-      _ -> nil
-    end
-  end
-
-  defp parse_non_neg_int(_), do: nil
-
-  defp parse_positive_int(val, max_val) when is_binary(val) do
-    case Integer.parse(String.trim(val)) do
-      {n, ""} when n > 0 -> min(n, max_val)
-      _ -> nil
-    end
-  end
-
-  defp parse_positive_int(_, _max_val), do: nil
-
-  defp builtin_mark_parse_dom(name) do
+  defp builtin_mark_parse_dom(name, _mark_type) do
     Map.get(@basic_mark_parse_dom, name) ||
       Map.get(@tiptap_mark_parse_dom, name) ||
       Map.get(@fallback_marks, name)
@@ -2101,6 +2035,8 @@ defmodule ProsemirrorEx.HTML.Parser do
     cond do
       fun == (&Basic.image_attrs/1) -> basic_image_attrs_with_opts(arg, url_opts)
       fun == (&Basic.link_attrs/1) -> basic_link_attrs_with_opts(arg, url_opts)
+      fun == (&Tiptap.image_attrs/1) -> Tiptap.image_attrs(arg, url_opts)
+      fun == (&Tiptap.link_attrs/1) -> Tiptap.link_attrs(arg, url_opts)
       true -> fun.(arg)
     end
   end

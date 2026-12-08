@@ -24,6 +24,9 @@ defmodule ProsemirrorEx.Markdown do
     :max_nesting,
     :max_inline_nesting,
     :strikethrough,
+    :gfm_tables,
+    :task_lists,
+    :autolinks,
     :softbreak,
     :sanitize_urls,
     :allowed_schemes,
@@ -54,6 +57,12 @@ defmodule ProsemirrorEx.Markdown do
   - `:max_inline_nesting` — maximum inline emphasis/formatting nesting depth
     (default: `100`)
   - `:strikethrough` — `:auto` (default, enabled when schema has a strike mark),
+    `true`, or `false`
+  - `:gfm_tables` — `:auto` (default, enabled when schema has table node roles),
+    `true`, or `false`
+  - `:task_lists` — `:auto` (default, enabled when schema has `:task_list` and
+    `:task_item` roles), `true`, or `false`
+  - `:autolinks` — `:auto` (default, enabled when schema has a `:link` mark),
     `true`, or `false`
   - `:softbreak` — `:newline` (default) or `:space` or binary string
   - `:sanitize_urls` — enforce URL allowlist on links/images (default: `true`)

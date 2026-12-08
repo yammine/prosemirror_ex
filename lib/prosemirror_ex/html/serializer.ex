@@ -12,12 +12,14 @@ defmodule ProsemirrorEx.HTML.Serializer do
   alias ProsemirrorEx.HTML.Sanitizer
   alias ProsemirrorEx.Model.{Fragment, Mark, MarkType, Node, NodeType}
   alias ProsemirrorEx.Schema.{Basic, List, Tiptap}
+  alias ProsemirrorEx.Tables.Schema, as: TablesSchema
 
   @basic_node_to_dom Basic.to_dom().nodes
   @basic_mark_to_dom Basic.to_dom().marks
   @list_node_to_dom List.to_dom().nodes
   @tiptap_node_to_dom Tiptap.to_dom().nodes
   @tiptap_mark_to_dom Tiptap.to_dom().marks
+  @table_node_to_dom TablesSchema.to_dom(naming: :all).nodes
 
   @fallback_marks %{
     "strike" => ["s", 0],
@@ -192,7 +194,7 @@ defmodule ProsemirrorEx.HTML.Serializer do
     end
   end
 
-  defp resolve_mark_rule(%MarkType{name: name, spec: spec}, opts) do
+  defp resolve_mark_rule(%MarkType{name: name, spec: spec, attrs: attrs}, opts) do
     marks_opt = Keyword.get(opts, :marks)
 
     case fetch_override(marks_opt, name) do
@@ -204,7 +206,7 @@ defmodule ProsemirrorEx.HTML.Serializer do
 
       :not_found ->
         fetch_spec_key(spec, ["toDOM", "to_dom", :toDOM, :to_dom]) ||
-          builtin_mark_to_dom(name)
+          builtin_mark_to_dom(name, attrs)
     end
   end
 
@@ -253,57 +255,18 @@ defmodule ProsemirrorEx.HTML.Serializer do
     Map.get(@basic_node_to_dom, name) ||
       Map.get(@list_node_to_dom, name) ||
       Map.get(@tiptap_node_to_dom, name) ||
-      table_fallback_to_dom(name)
+      Map.get(@table_node_to_dom, name)
   end
 
-  defp table_fallback_to_dom("table"), do: ["table", ["tbody", 0]]
-  defp table_fallback_to_dom(name) when name in ["table_row", "tableRow"], do: ["tr", 0]
-
-  defp table_fallback_to_dom(name) when name in ["table_header", "tableHeader"] do
-    fn node -> table_cell_to_dom("th", node) end
+  defp builtin_mark_to_dom("link", attrs) when is_map(attrs) do
+    if Map.has_key?(attrs, "target") or Map.has_key?(attrs, "rel") or Map.has_key?(attrs, "class") do
+      @tiptap_mark_to_dom["link"]
+    else
+      @basic_mark_to_dom["link"]
+    end
   end
 
-  defp table_fallback_to_dom(name) when name in ["table_cell", "tableCell"] do
-    fn node -> table_cell_to_dom("td", node) end
-  end
-
-  defp table_fallback_to_dom(_), do: nil
-
-  defp table_cell_to_dom(tag, node) do
-    attrs = node.attrs || %{}
-    dom_attrs = %{}
-
-    dom_attrs =
-      case Map.get(attrs, "colspan") do
-        cs when is_integer(cs) and cs > 1 -> Map.put(dom_attrs, "colspan", cs)
-        _ -> dom_attrs
-      end
-
-    dom_attrs =
-      case Map.get(attrs, "rowspan") do
-        rs when is_integer(rs) and rs > 1 -> Map.put(dom_attrs, "rowspan", rs)
-        _ -> dom_attrs
-      end
-
-    dom_attrs =
-      case Map.get(attrs, "colwidth") do
-        widths when is_list(widths) ->
-          valid_widths = Enum.filter(widths, &(is_number(&1) and &1 >= 0))
-
-          if valid_widths != [] do
-            Map.put(dom_attrs, "data-colwidth", Enum.map_join(valid_widths, ",", &to_string/1))
-          else
-            dom_attrs
-          end
-
-        _ ->
-          dom_attrs
-      end
-
-    if map_size(dom_attrs) == 0, do: [tag, 0], else: [tag, dom_attrs, 0]
-  end
-
-  defp builtin_mark_to_dom(name) do
+  defp builtin_mark_to_dom(name, _attrs) do
     Map.get(@basic_mark_to_dom, name) ||
       Map.get(@tiptap_mark_to_dom, name) ||
       Map.get(@fallback_marks, name)

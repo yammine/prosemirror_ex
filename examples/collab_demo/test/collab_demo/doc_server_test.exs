@@ -28,7 +28,14 @@ defmodule CollabDemo.DocServerTest do
     test "builds Tiptap StarterKit schema with camelCase wire names and expected attrs" do
       schema = DocServer.build_schema()
 
-      assert Map.keys(schema.marks) |> Enum.sort() == ["bold", "code", "italic", "strike"]
+      assert Map.keys(schema.marks) |> Enum.sort() == [
+               "bold",
+               "code",
+               "italic",
+               "link",
+               "strike",
+               "underline"
+             ]
 
       ordered_list = schema.nodes["orderedList"]
       assert ordered_list != nil

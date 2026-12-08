@@ -40,7 +40,27 @@ defmodule ProsemirrorEx.Markdown.SchemaMap do
     bullet_list: ["bullet_list", "bulletList"],
     ordered_list: ["ordered_list", "orderedList"],
     list_item: ["list_item", "listItem"],
+    task_list: ["task_list", "taskList"],
+    task_item: ["task_item", "taskItem"],
+    table: ["table"],
+    table_row: ["table_row", "tableRow"],
+    table_cell: ["table_cell", "tableCell"],
+    table_header: ["table_header", "tableHeader"],
     image: ["image"]
+  }
+
+  @table_role_to_spec %{
+    table: "table",
+    table_row: "row",
+    table_cell: "cell",
+    table_header: "header_cell"
+  }
+
+  @spec_to_table_role %{
+    "table" => :table,
+    "row" => :table_row,
+    "cell" => :table_cell,
+    "header_cell" => :table_header
   }
 
   @mark_candidates %{
@@ -196,10 +216,49 @@ defmodule ProsemirrorEx.Markdown.SchemaMap do
     Map.get(hydrated_types, "paragraph")
   end
 
+  defp auto_find_node_type(role, _schema, hydrated_types)
+       when role in [:table, :table_row, :table_cell, :table_header] do
+    target_role = Map.fetch!(@table_role_to_spec, role)
+
+    find_node_by_table_role(hydrated_types, target_role) ||
+      @node_candidates
+      |> Map.fetch!(role)
+      |> Enum.find_value(&Map.get(hydrated_types, &1))
+  end
+
   defp auto_find_node_type(role, _schema, hydrated_types) do
     @node_candidates
     |> Map.fetch!(role)
     |> Enum.find_value(&Map.get(hydrated_types, &1))
+  end
+
+  defp find_node_by_table_role(hydrated_types, target_role) do
+    Enum.find_value(hydrated_types, fn {_name, nt} ->
+      if extract_spec_table_role(nt.spec) == target_role, do: nt
+    end)
+  end
+
+  defp extract_spec_table_role(spec) when is_map(spec) do
+    val =
+      Map.get(spec, "tableRole") ||
+        Map.get(spec, :tableRole) ||
+        Map.get(spec, "table_role") ||
+        Map.get(spec, :table_role)
+
+    cond do
+      is_binary(val) -> val
+      is_atom(val) and not is_nil(val) -> Atom.to_string(val)
+      true -> nil
+    end
+  end
+
+  defp extract_spec_table_role(_), do: nil
+
+  defp table_role_from_spec(spec) do
+    case extract_spec_table_role(spec) do
+      nil -> nil
+      role_str -> Map.get(@spec_to_table_role, role_str)
+    end
   end
 
   defp build_node_entry(_role, nil), do: nil
@@ -246,6 +305,26 @@ defmodule ProsemirrorEx.Markdown.SchemaMap do
       name: nt.name,
       order_attr: order_attr,
       tight_attr: if(Map.has_key?(attrs, "tight"), do: "tight", else: nil)
+    }
+  end
+
+  defp build_node_entry(:task_list, nt) do
+    attrs = nt.attrs || %{}
+
+    %{
+      type: nt,
+      name: nt.name,
+      tight_attr: if(Map.has_key?(attrs, "tight"), do: "tight", else: nil)
+    }
+  end
+
+  defp build_node_entry(:task_item, nt) do
+    attrs = nt.attrs || %{}
+
+    %{
+      type: nt,
+      name: nt.name,
+      checked_attr: if(Map.has_key?(attrs, "checked"), do: "checked", else: nil)
     }
   end
 
@@ -328,7 +407,7 @@ defmodule ProsemirrorEx.Markdown.SchemaMap do
     cond do
       is_map(spec) and spec["code"] == true -> :code_block
       is_map(spec) and spec["linebreakReplacement"] == true -> :hard_break
-      true -> infer_node_name(name)
+      true -> table_role_from_spec(spec) || infer_node_name(name)
     end
   end
 
