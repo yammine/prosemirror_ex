@@ -18,14 +18,8 @@ defmodule ProsemirrorEx.E2E.Tier1CoreTransformTest do
 
   alias ProsemirrorEx.Schema.{Basic, List}
 
-  alias ProsemirrorEx.Transform.{
-    Mapping,
-    Step,
-    StepMap,
-    StepResult,
-    Structure,
-    Transform
-  }
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, Step, StepMap, StepResult, Structure}
 
   @moduletag :e2e
   @moduletag :tier1

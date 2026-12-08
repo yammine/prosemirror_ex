@@ -368,7 +368,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
     compute_wrapping(match, target)
   end
 
-  @doc "Compute wrapping using BFS."
+  @doc false
   @spec compute_wrapping(t(), NodeType.t()) :: [NodeType.t()] | nil
   def compute_wrapping(%__MODULE__{} = match, %NodeType{} = target) do
     match = ensure_resolved(match)
@@ -414,10 +414,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
     end
   end
 
-  @doc """
-  Precompute wrapping lookup tables (`wrap_cache`) for every state in this
-  ContentMatch DFA using a single BFS per state.
-  """
+  @doc false
   @spec precompute_wrappings(t()) :: t()
   def precompute_wrappings(%__MODULE__{states: nil} = cm), do: cm
 
@@ -562,11 +559,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
     }
   end
 
-  @doc """
-  Update the node types stored in this content match's DFA edges.
-  Takes a map of `name => updated_node_type` and returns the updated
-  ContentMatch struct.
-  """
+  @doc false
   @spec update_node_types(t(), %{String.t() => NodeType.t()}) :: t()
   def update_node_types(%__MODULE__{states: nil} = cm, _node_types), do: cm
 
@@ -1179,8 +1172,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
       nodes: %{"text" => bare_text},
       marks: %{},
       top_node_type: nil,
-      linebreak_replacement: lbr_node,
-      cached: %{}
+      linebreak_replacement: lbr_node
     }
 
     hydrated_schema = %Schema{
@@ -1188,8 +1180,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
       nodes: raw_nodes,
       marks: bare_marks,
       top_node_type: top_node_name && Map.fetch!(raw_nodes, top_node_name),
-      linebreak_replacement: lbr_node,
-      cached: %{}
+      linebreak_replacement: lbr_node
     }
 
     hydrated_nodes =
@@ -1255,8 +1246,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
       nodes: %{"text" => bare_text},
       marks: %{},
       top_node_type: nil,
-      linebreak_replacement: nil,
-      cached: %{}
+      linebreak_replacement: nil
     }
 
     %{lbr | schema: min_lbr_schema, content_match: empty()}
@@ -1775,8 +1765,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
               nodes: %{"text" => bare_text},
               marks: %{},
               top_node_type: nil,
-              linebreak_replacement: nil,
-              cached: %{}
+              linebreak_replacement: nil
             }
 
             %{lbr | schema: min_lbr_schema, content_match: empty()}
@@ -1789,8 +1778,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
             nodes: node_types,
             marks: meta.marks,
             top_node_type: Map.get(node_types, meta.top_node_name),
-            linebreak_replacement: lbr_node,
-            cached: %{}
+            linebreak_replacement: lbr_node
           }
         else
           %Schema{
@@ -1798,8 +1786,7 @@ defmodule ProsemirrorEx.Model.ContentMatch do
             nodes: if(bare_text, do: %{"text" => bare_text}, else: %{}),
             marks: %{},
             top_node_type: nil,
-            linebreak_replacement: lbr_node,
-            cached: %{}
+            linebreak_replacement: lbr_node
           }
         end
 

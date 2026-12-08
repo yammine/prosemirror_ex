@@ -6,7 +6,8 @@ defmodule ProsemirrorEx.E2E.Tier1ChangesetMigrationTest do
   alias ProsemirrorEx.Authority
   alias ProsemirrorEx.E2EHelper
   alias ProsemirrorEx.Model.{Node, Schema}
-  alias ProsemirrorEx.Transform.{Mapping, Step, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, Step}
 
   @moduletag :e2e
   @moduletag :tier1
@@ -15,25 +16,9 @@ defmodule ProsemirrorEx.E2E.Tier1ChangesetMigrationTest do
   # ── Dynamic Adapters for R5.4 & R5.6 ──────────────────────────────────
 
   defp call_transform_diff!(doc_a, doc_b) do
-    res =
-      cond do
-        Code.ensure_loaded?(ProsemirrorEx.Transform) and
-            function_exported?(ProsemirrorEx.Transform, :diff, 2) ->
-          apply(ProsemirrorEx.Transform, :diff, [doc_a, doc_b])
-
-        function_exported?(Transform, :diff, 2) ->
-          apply(Transform, :diff, [doc_a, doc_b])
-
-        true ->
-          flunk(
-            "Expected Transform.diff/2 to be exported on ProsemirrorEx.Transform or Transform.Transform"
-          )
-      end
-
-    case res do
+    case E2EHelper.call_or_fail!(Transform, :diff, [doc_a, doc_b]) do
       {:ok, %Transform{} = tr} -> tr
-      %Transform{} = tr -> tr
-      other -> flunk("Expected Transform from diff/2, got: #{inspect(other)}")
+      other -> flunk("Expected {:ok, %Transform{}} from Transform.diff/2, got: #{inspect(other)}")
     end
   end
 
@@ -49,14 +34,8 @@ defmodule ProsemirrorEx.E2E.Tier1ChangesetMigrationTest do
       function_exported?(mod, :create, 1) and is_nil(data) ->
         apply(mod, :create, [doc])
 
-      function_exported?(mod, :new, 2) ->
-        apply(mod, :new, [doc, data])
-
-      function_exported?(mod, :new, 1) and is_nil(data) ->
-        apply(mod, :new, [doc])
-
       true ->
-        flunk("Expected #{inspect(mod)}.create/1-2 or new/1-2 to be exported")
+        flunk("Expected #{inspect(mod)}.create/1-2 to be exported")
     end
   end
 
@@ -79,20 +58,7 @@ defmodule ProsemirrorEx.E2E.Tier1ChangesetMigrationTest do
 
   defp simplify_changeset!(cs) do
     mod = changeset_mod!()
-
-    cond do
-      function_exported?(mod, :simplify_changes, 2) ->
-        apply(mod, :simplify_changes, [cs.changes, cs.doc])
-
-      function_exported?(mod, :simplify_changes, 1) ->
-        apply(mod, :simplify_changes, [cs])
-
-      function_exported?(mod, :simplify, 1) ->
-        apply(mod, :simplify, [cs])
-
-      true ->
-        flunk("Expected #{inspect(mod)}.simplify_changes/1-2 or simplify/1 to be exported")
-    end
+    E2EHelper.call_or_fail!(mod, :simplify, [cs])
   end
 
   defp change_bounds(change) do
@@ -104,27 +70,12 @@ defmodule ProsemirrorEx.E2E.Tier1ChangesetMigrationTest do
   end
 
   defp stream_cursor_mod! do
-    candidates = [
-      ProsemirrorEx.Changeset.StreamCursor,
-      ProsemirrorEx.Transform.StreamCursor,
-      ProsemirrorEx.StreamCursor,
-      ProsemirrorEx.Changeset.AICursor
-    ]
-
-    Enum.find(candidates, &Code.ensure_loaded?/1) ||
-      flunk(
-        "Expected streaming AI cursor module (one of #{inspect(candidates)}) to be implemented and loaded"
-      )
+    E2EHelper.require_module!(ProsemirrorEx.Changeset.StreamCursor)
   end
 
   defp cursor_new!(doc, pos) do
     mod = stream_cursor_mod!()
-
-    cond do
-      function_exported?(mod, :new, 2) -> apply(mod, :new, [doc, pos])
-      function_exported?(mod, :create, 2) -> apply(mod, :create, [doc, pos])
-      true -> flunk("Expected #{inspect(mod)}.new/2 or create/2 to be exported")
-    end
+    E2EHelper.call_or_fail!(mod, :new, [doc, pos])
   end
 
   defp cursor_insert!(cursor, doc, chunk) do
@@ -259,7 +210,7 @@ defmodule ProsemirrorEx.E2E.Tier1ChangesetMigrationTest do
              end)
     end
 
-    test "Changeset.simplify_changes merges adjacent same-author edits and preserves distinct-author spans" do
+    test "Changeset.simplify merges adjacent same-author edits and preserves distinct-author spans" do
       schema = E2EHelper.basic_schema()
 
       doc0 =

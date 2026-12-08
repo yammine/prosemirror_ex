@@ -14,20 +14,14 @@ defmodule ProsemirrorEx.Transform.Replace do
     Slice
   }
 
+  alias ProsemirrorEx.Transform
+
   alias ProsemirrorEx.Transform.{
-    Mapping,
     ReplaceAroundStep,
-    ReplaceStep,
-    Transform
+    ReplaceStep
   }
 
-  @type transform_map :: %{
-          required(:doc) => Node.t(),
-          required(:steps) => [term()],
-          required(:docs) => [Node.t()],
-          required(:mapping) => Mapping.t(),
-          optional(atom()) => term()
-        }
+  @type transform_map :: Transform.transform_like()
 
   # ── Public API ──────────────────────────────────────────────────────
 
@@ -103,10 +97,7 @@ defmodule ProsemirrorEx.Transform.Replace do
     do_delete_range(tr, from, to, from_pos, to_pos, covered, 0)
   end
 
-  @doc """
-  Find a position at or around the given position where a node of the
-  given type can be inserted. Returns nil when no position was found.
-  """
+  @doc false
   @spec insert_point(Node.t(), integer(), NodeType.t()) :: non_neg_integer() | nil
   def insert_point(doc, pos, %NodeType{} = node_type) do
     rpos = Node.resolve(doc, pos)

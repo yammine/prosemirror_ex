@@ -20,6 +20,19 @@ defmodule ProsemirrorEx.Authority do
 
   This is a pure data structure with no process — use `ProsemirrorEx.Authority.Server`
   for a GenServer wrapper.
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.{Authority, Builder, Transform}
+      iex> alias ProsemirrorEx.Model.Schema
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> schema = Tiptap.schema()
+      iex> {doc, _} = Builder.node(schema, "doc", [Builder.node(schema, "paragraph", ["Hello"])])
+      iex> auth = Authority.new(schema, doc)
+      iex> tr = Transform.new(doc) |> Transform.insert(6, Schema.text(schema, "!"))
+      iex> {:ok, auth} = Authority.receive_steps(auth, "alice", 0, Transform.steps(tr))
+      iex> Authority.version(auth)
+      1
   """
 
   alias ProsemirrorEx.Model.{Node, NodeType, Schema}
@@ -30,6 +43,7 @@ defmodule ProsemirrorEx.Authority do
   @default_max_idempotency_keys 1_000
   @fingerprint_inline_bytes 512
 
+  @enforce_keys [:schema, :doc]
   defstruct [
     :schema,
     :doc,
@@ -52,25 +66,25 @@ defmodule ProsemirrorEx.Authority do
            {non_neg_integer(), term(), non_neg_integer() | :transform,
             payload_fingerprint() | :transform}
 
-  @type t :: %__MODULE__{
-          schema: Schema.t(),
-          doc: Node.t(),
-          version: non_neg_integer(),
-          steps_queue: queue(struct()),
-          client_ids_queue: queue(term()),
-          steps_count: non_neg_integer(),
-          max_history: pos_integer() | nil,
-          idempotency_keys: %{optional(term()) => idempotency_entry()},
-          idempotency_order: queue(term()),
-          max_idempotency_keys: pos_integer() | nil
-        }
+  @opaque t :: %__MODULE__{
+            schema: Schema.t(),
+            doc: Node.t(),
+            version: non_neg_integer(),
+            steps_queue: queue(struct()),
+            client_ids_queue: queue(term()),
+            steps_count: non_neg_integer(),
+            max_history: pos_integer() | nil,
+            idempotency_keys: %{optional(term()) => idempotency_entry()},
+            idempotency_order: queue(term()),
+            max_idempotency_keys: pos_integer() | nil
+          }
 
   @type receive_error ::
           {:error, :invalid_version}
           | {:error, :version_mismatch}
           | {:error, :batch_too_large}
           | {:error, :idempotency_conflict}
-          | {:error, :step_failed, String.t()}
+          | {:error, {:step_failed, String.t()}}
 
   @doc """
   Create a new Authority with the given schema and optional initial document.
@@ -237,7 +251,7 @@ defmodule ProsemirrorEx.Authority do
     still works after accept — needed for broadcast/catch-up)
   - `{:error, :idempotency_conflict}` if `:idempotency_key` was already recorded
     for a different `client_id`, `client_version`, or step payload
-  - `{:error, :step_failed, message}` if `steps` is not a list or a step fails to apply
+  - `{:error, {:step_failed, message}}` if `steps` is not a list or a step fails to apply
   """
   @spec receive_steps(t(), term(), integer(), [struct()], keyword()) ::
           {:ok, t()} | receive_error()
@@ -292,7 +306,7 @@ defmodule ProsemirrorEx.Authority do
     if proper_list?(steps) do
       apply_validated_steps(auth, client_id, client_version, steps, idempotency_key)
     else
-      {:error, :step_failed, "steps must be a list"}
+      {:error, {:step_failed, "steps must be a list"}}
     end
   end
 
@@ -333,10 +347,10 @@ defmodule ProsemirrorEx.Authority do
         {:ok, new_auth} ->
           %{client_id: client_id, version: new_auth.version, status: :ok}
 
-        {:error, reason} ->
+        {:error, {reason, _msg}} ->
           %{client_id: client_id, version: auth.version, status: :error, reason: reason}
 
-        {:error, reason, _msg} ->
+        {:error, reason} ->
           %{client_id: client_id, version: auth.version, status: :error, reason: reason}
       end
 
@@ -383,7 +397,7 @@ defmodule ProsemirrorEx.Authority do
          )}
 
       {:error, message} ->
-        {:error, :step_failed, message}
+        {:error, {:step_failed, message}}
     end
   end
 
@@ -490,29 +504,47 @@ defmodule ProsemirrorEx.Authority do
   @spec rebase_steps(t(), integer(), [Step.step()]) ::
           {:ok, [Step.step()]} | {:error, :invalid_version | :history_unavailable}
   def rebase_steps(%__MODULE__{} = auth, since, steps) when is_list(steps) do
-    case mapping_since(auth, since) do
-      {:ok, mapping} ->
-        {rebased_rev, _final_mapping} =
-          Enum.reduce(steps, {[], mapping}, fn step, {acc, cur_mapping} ->
-            mapped = Step.map(step, cur_mapping)
+    case steps_since(auth, since) do
+      {:ok, _server_steps, _client_ids} when steps == [] ->
+        {:ok, []}
 
-            next_mapping =
-              [StepMap.invert(Step.step_map(step))]
-              |> Mapping.new()
-              |> Mapping.append_mapping(cur_mapping)
-
-            if mapped != nil do
-              {[mapped | acc], Mapping.append_map(next_mapping, Step.step_map(mapped), 0)}
-            else
-              {acc, next_mapping}
-            end
-          end)
-
-        {:ok, Enum.reverse(rebased_rev)}
+      {:ok, server_steps, _client_ids} ->
+        {:ok, do_rebase_steps(steps, server_steps)}
 
       {:error, _reason} = err ->
         err
     end
+  end
+
+  defp do_rebase_steps(steps, server_steps) do
+    s_count = length(steps)
+
+    # Pre-populate [inv(c_{S-1}), ..., inv(c_0), a_0, ..., a_{M-1}] once so each
+    # step i maps through O(1)-sliced mapping[S - i ..] and appends its rebased
+    # step map with mirror index (S - 1 - i) in O(1) without copying the mapping.
+    inv_client_maps =
+      Enum.reduce(steps, [], fn step, acc ->
+        [StepMap.invert(Step.step_map(step)) | acc]
+      end)
+
+    server_maps = Enum.map(server_steps, &Step.step_map/1)
+    init_mapping = Mapping.new(inv_client_maps ++ server_maps)
+
+    {rebased_rev, _final_mapping, _idx} =
+      Enum.reduce(steps, {[], init_mapping, 0}, fn step, {acc, cur_mapping, i} ->
+        mapped = Step.map(step, Mapping.slice(cur_mapping, s_count - i))
+
+        if mapped != nil do
+          next_mapping =
+            Mapping.append_map(cur_mapping, Step.step_map(mapped), s_count - 1 - i)
+
+          {[mapped | acc], next_mapping, i + 1}
+        else
+          {acc, cur_mapping, i + 1}
+        end
+      end)
+
+    Enum.reverse(rebased_rev)
   end
 
   @doc "Return all retained steps in chronological order."
@@ -528,6 +560,10 @@ defmodule ProsemirrorEx.Authority do
     {:ok, _steps, retained_ids} = steps_since(auth, first_version(auth))
     retained_ids
   end
+
+  @doc "Return the schema for this authority."
+  @spec schema(t()) :: Schema.t()
+  def schema(%__MODULE__{schema: schema}), do: schema
 
   @doc "Return the current document."
   @spec doc(t()) :: Node.t()
@@ -548,6 +584,19 @@ defmodule ProsemirrorEx.Authority do
   def first_version(%__MODULE__{version: version, steps_count: steps_count}) do
     version - steps_count
   end
+
+  @doc false
+  @spec authority?(term()) :: boolean()
+  def authority?(%__MODULE__{}), do: true
+  def authority?(_), do: false
+
+  @doc false
+  @spec steps_count(t()) :: non_neg_integer()
+  def steps_count(%__MODULE__{steps_count: count}), do: count
+
+  @doc false
+  @spec max_history(t()) :: pos_integer() | nil
+  def max_history(%__MODULE__{max_history: max_history}), do: max_history
 
   @doc false
   @spec default_max_idempotency_keys() :: pos_integer()
@@ -785,14 +834,16 @@ end
 defimpl Inspect, for: ProsemirrorEx.Authority do
   import Inspect.Algebra
 
+  alias ProsemirrorEx.Authority
+
   def inspect(auth, opts) do
     concat([
       "#ProsemirrorEx.Authority<version: ",
-      to_doc(auth.version, opts),
+      to_doc(Authority.version(auth), opts),
       ", steps: ",
-      to_doc(auth.steps_count, opts),
+      to_doc(Authority.steps_count(auth), opts),
       ", max_history: ",
-      to_doc(auth.max_history, opts),
+      to_doc(Authority.max_history(auth), opts),
       ">"
     ])
   end

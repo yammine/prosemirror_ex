@@ -9,8 +9,7 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
     ## Usage in `Ecto.Schema`
 
     `Ecto.Schema.field/3` reserves the `:schema` option for the calling Ecto
-    schema module, so pass your ProseMirror schema under `:pm_schema` (or
-    `:document_schema` / `:prosemirror_schema`).
+    schema module, so pass your ProseMirror schema under `:pm_schema`.
 
     For production apps, register your compiled schema once at application boot
     with `ProsemirrorEx.Model.Schema.register/2` and resolve it via an MFA
@@ -43,17 +42,18 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
 
     ## Options
 
-    - `:pm_schema` / `:document_schema` / `:prosemirror_schema` / `:schema` —
-      `%ProsemirrorEx.Model.Schema{}`, `{mod, fun, args}`, or `0-arity` function
-      (required).
+    - `:pm_schema` / `:schema` — `%ProsemirrorEx.Model.Schema{}`,
+      `{mod, fun, args}`, or `0-arity` function (required; use `:pm_schema`
+      inside `Ecto.Schema.field/3`).
     - `:allow_nil` — whether `cast(nil, params)` returns `{:ok, nil}`
       (default: `true`). `load/3` and `dump/3` always return `{:ok, nil}` for
       `nil` per `Ecto.ParameterizedType` contract.
-    - `:allow_empty` — whether empty documents pass `cast/2` (default: `true`).
-    - `:non_empty` — shorthand for `allow_empty: false` (default: `false`).
+    - `:non_empty` — whether empty documents are rejected on `cast/2`
+      (default: `false`).
     - `:require_top_node` — whether root node must match
       `schema.top_node_type.name` (default: `true`).
-    - `:max_bytes` — optional positive integer max JSON byte size on `cast/2`.
+    - `:max_bytes` — optional positive integer max JSON byte size on `cast/2`
+      (enforced on both raw JSON strings and normalized document JSON).
     - `:max_depth` — optional positive integer max tree depth on `cast/2`.
     - `:allowed_nodes` — optional list/`MapSet` of allowed node names on `cast/2`.
     - `:allowed_marks` — optional list/`MapSet` of allowed mark names on `cast/2`.
@@ -64,7 +64,9 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
       or `{mod, fun, args}` returning upcasters (prefer MFAs or declarative
       tuples inside `Ecto.Schema.field/3` to avoid compile-time closures).
 
-    Unknown option keys raise `ArgumentError` at `init/1` time.
+    Invalid option values raise `ArgumentError` at `init/1` time; unrecognized
+    Ecto field options are ignored for forward compatibility with future Ecto
+    versions.
 
     ## Detailed Cast Errors
 
@@ -80,39 +82,6 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
     alias ProsemirrorEx.Ecto.Validation
     alias ProsemirrorEx.Migration
     alias ProsemirrorEx.Model.{Node, Schema}
-
-    @ecto_field_opts [
-      :field,
-      :schema,
-      :default,
-      :primary_key,
-      :source,
-      :autogenerate,
-      :read_after_writes,
-      :virtual,
-      :load_in_query,
-      :redact,
-      :writable,
-      :on_writable_violation,
-      :skip_default_validation
-    ]
-
-    @type_opts [
-      :pm_schema,
-      :document_schema,
-      :prosemirror_schema,
-      :allow_nil,
-      :allow_empty,
-      :non_empty,
-      :require_top_node,
-      :max_bytes,
-      :max_depth,
-      :allowed_nodes,
-      :allowed_marks,
-      :upcasters
-    ]
-
-    @valid_init_opts @ecto_field_opts ++ @type_opts
 
     @type schema_ref :: Schema.t() | {module(), atom(), [term()]} | (-> Schema.t())
     @type upcasters_ref ::
@@ -132,23 +101,21 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
 
     @doc """
     Initializes parameterized type options for `ProsemirrorEx.Ecto.Type`.
+
+    Note: Ecto forwards all `Ecto.Schema.field/3` options to `init/1`, so
+    unrecognized Ecto field options are intentionally ignored for forward
+    compatibility with future Ecto versions.
     """
     @impl true
     @spec init(keyword()) :: params()
     def init(opts) when is_list(opts) do
-      Keyword.validate!(opts, @valid_init_opts)
-
       schema_ref =
         opts
         |> extract_schema_ref!()
         |> Validation.validate_schema_ref!()
 
       allow_nil = parse_boolean_opt!(opts, :allow_nil, true)
-
-      allow_empty =
-        parse_boolean_opt!(opts, :allow_empty, true) and
-          not parse_boolean_opt!(opts, :non_empty, false)
-
+      allow_empty = not parse_boolean_opt!(opts, :non_empty, false)
       require_top_node = parse_boolean_opt!(opts, :require_top_node, true)
       max_bytes = parse_pos_int_opt!(opts, :max_bytes)
       max_depth = parse_pos_int_opt!(opts, :max_depth)
@@ -236,7 +203,7 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
       else
         case ProsemirrorEx.JSON.decode(data) do
           {:ok, decoded} when is_map(decoded) ->
-            cast(decoded, %{params | max_bytes: nil})
+            cast(decoded, params)
 
           {:ok, _other} ->
             {:error, [message: "expected a ProseMirror JSON object", reason: :invalid_json]}
@@ -298,31 +265,23 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
         Keyword.has_key?(opts, :pm_schema) and opts[:pm_schema] != nil ->
           opts[:pm_schema]
 
-        Keyword.has_key?(opts, :document_schema) and opts[:document_schema] != nil ->
-          opts[:document_schema]
-
-        Keyword.has_key?(opts, :prosemirror_schema) and opts[:prosemirror_schema] != nil ->
-          opts[:prosemirror_schema]
-
         Keyword.has_key?(opts, :schema) ->
           validate_direct_schema_opt!(opts[:schema])
 
         true ->
-          raise ArgumentError,
-                "ProsemirrorEx.Ecto.Type requires :pm_schema (or :document_schema / :prosemirror_schema / :schema)"
+          raise ArgumentError, "ProsemirrorEx.Ecto.Type requires :pm_schema"
       end
     end
 
     defp validate_direct_schema_opt!(val) when is_atom(val) and not is_nil(val) do
       raise ArgumentError,
             "ProsemirrorEx.Ecto.Type received :schema => #{inspect(val)} (set by Ecto.Schema). " <>
-              "Use :pm_schema, :document_schema, or :prosemirror_schema in Ecto.Schema.field/3, " <>
-              "e.g. field :content, ProsemirrorEx.Ecto.Type, pm_schema: @schema"
+              "Use :pm_schema in Ecto.Schema.field/3, " <>
+              "e.g. field :content, ProsemirrorEx.Ecto.Type, pm_schema: {MyApp.Schemas, :article, []}"
     end
 
     defp validate_direct_schema_opt!(nil) do
-      raise ArgumentError,
-            "ProsemirrorEx.Ecto.Type requires a non-nil :pm_schema (or :schema)"
+      raise ArgumentError, "ProsemirrorEx.Ecto.Type requires a non-nil :pm_schema"
     end
 
     defp validate_direct_schema_opt!(val), do: val

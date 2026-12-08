@@ -427,7 +427,7 @@ defmodule ProsemirrorEx.HTMLTest do
     end
   end
 
-  describe "HTML parsing (parse, parse!, from_html, from_html!)" do
+  describe "HTML parsing (parse, parse!)" do
     test "parses Tiptap StarterKit including codeBlock language, orderedList start, strike, and style marks" do
       schema = Tiptap.schema()
 
@@ -440,7 +440,7 @@ defmodule ProsemirrorEx.HTMLTest do
           ~s{<ol start="7"><li><p>Item</p></li></ol>} <>
           ~s{<pre><code class="language-elixir">IO.puts(1)\n  IO.puts(2)</code></pre>}
 
-      assert {:ok, doc} = HTML.from_html(schema, html)
+      assert {:ok, doc} = HTML.parse(schema, html)
       assert :ok == Node.check(doc)
 
       code_block = Node.child(doc, 3)
@@ -458,7 +458,7 @@ defmodule ProsemirrorEx.HTMLTest do
                "<pre><code class=\"language-elixir\">IO.puts(1)\n  IO.puts(2)</code></pre>"
 
       assert roundtrip =~ "<ol start=\"7\">"
-      assert Node.eq(doc, HTML.from_html!(schema, roundtrip))
+      assert Node.eq(doc, HTML.parse!(schema, roundtrip))
     end
 
     test "coerces malformed ordered_list start and heading levels safely" do
@@ -569,7 +569,7 @@ defmodule ProsemirrorEx.HTMLTest do
       assert {:error, _} = HTML.parse(schema, "<p>x</p>", :bad_opts)
 
       assert_raise ArgumentError, fn -> HTML.parse!(schema, bad_html) end
-      assert_raise ArgumentError, fn -> HTML.from_html!(bad_schema, "<p>x</p>") end
+      assert_raise ArgumentError, fn -> HTML.parse!(bad_schema, "<p>x</p>") end
     end
 
     test "isolates dangerous subtrees against implicit and mismatched tag closures" do
@@ -1030,5 +1030,580 @@ defmodule ProsemirrorEx.HTMLTest do
       assert th.attrs["colspan"] == 3
       assert th.attrs["rowspan"] == 2
     end
+  end
+
+  describe "v1.0.0 security, DoS, selector, style, and option regressions" do
+    test "C4: decode_entities rejects huge numeric codepoints without bignum DoS" do
+      huge_dec = "&#" <> String.duplicate("9", 100_000) <> ";"
+      huge_hex = "&#x" <> String.duplicate("f", 100_000) <> ";"
+      huge_zero_valid = "&#" <> String.duplicate("0", 100_000) <> "65;"
+      huge_zero_null = "&#" <> String.duplicate("0", 100_000) <> ";"
+
+      {t_dec, res_dec} = :timer.tc(fn -> Sanitizer.decode_entities(huge_dec) end)
+      {t_hex, res_hex} = :timer.tc(fn -> Sanitizer.decode_entities(huge_hex) end)
+      {t_zv, res_zv} = :timer.tc(fn -> Sanitizer.decode_entities(huge_zero_valid) end)
+      {t_zn, res_zn} = :timer.tc(fn -> Sanitizer.decode_entities(huge_zero_null) end)
+
+      assert res_dec == ""
+      assert res_hex == ""
+      assert res_zv == "A"
+      assert res_zn == ""
+      assert t_dec < 250_000
+      assert t_hex < 250_000
+      assert t_zv < 250_000
+      assert t_zn < 250_000
+    end
+
+    test "C2: HTML.Parser avoids O(N^2) blowups and enforces :max_depth safely" do
+      schema = list_schema()
+
+      # 50k bare '<' (tokenizer text accumulation)
+      bare_lt = String.duplicate("<", 50_000)
+      {t_lt, {:ok, doc_lt}} = :timer.tc(fn -> HTML.parse(schema, bare_lt) end)
+      assert t_lt < 1_000_000
+      assert :ok == Node.check(doc_lt)
+      assert byte_size(Node.text_content(doc_lt)) == 50_000
+
+      # 20k <div> + 20k </span> (unmatched closing tag O(1) lookup, default and high max_depth)
+      unmatched_close = String.duplicate("<div>", 20_000) <> String.duplicate("</span>", 20_000)
+      {t_uc1, {:ok, doc_uc1}} = :timer.tc(fn -> HTML.parse(schema, unmatched_close) end)
+      assert t_uc1 < 1_000_000
+      assert :ok == Node.check(doc_uc1)
+
+      {t_uc2, {:ok, doc_uc2}} =
+        :timer.tc(fn -> HTML.parse(schema, unmatched_close, max_depth: 25_000) end)
+
+      assert t_uc2 < 1_000_000
+      assert :ok == Node.check(doc_uc2)
+
+      # 20k <div> + 20k <hr> (implicit <p> closer O(1) scope check)
+      implicit_hr = String.duplicate("<div>", 20_000) <> String.duplicate("<hr>", 20_000)
+      {t_hr1, {:ok, doc_hr1}} = :timer.tc(fn -> HTML.parse(schema, implicit_hr) end)
+      assert t_hr1 < 1_000_000
+      assert :ok == Node.check(doc_hr1)
+
+      {t_hr2, {:ok, doc_hr2}} =
+        :timer.tc(fn -> HTML.parse(schema, implicit_hr, max_depth: 25_000) end)
+
+      assert t_hr2 < 1_000_000
+      assert :ok == Node.check(doc_hr2)
+
+      # 5k nested <blockquote> (bounded by :max_depth)
+      deep_bq =
+        String.duplicate("<blockquote>", 5_000) <> "x" <> String.duplicate("</blockquote>", 5_000)
+
+      {t_bq, {:ok, doc_bq}} = :timer.tc(fn -> HTML.parse(schema, deep_bq) end)
+      assert t_bq < 1_000_000
+      assert :ok == Node.check(doc_bq)
+      assert Node.text_content(doc_bq) == "x"
+      assert max_node_depth(doc_bq) <= 132
+
+      assert {:ok, doc_bq_10} = HTML.parse(schema, deep_bq, max_depth: 10)
+      assert :ok == Node.check(doc_bq_10)
+      assert Node.text_content(doc_bq_10) == "x"
+      assert count_nodes_named(doc_bq_10, "blockquote") <= 10
+
+      # 20k <span>a</span> (document builder text buffer accumulation)
+      many_spans = String.duplicate("<span>a</span>", 20_000)
+      {t_sp, {:ok, doc_sp}} = :timer.tc(fn -> HTML.parse(schema, many_spans) end)
+      assert t_sp < 1_000_000
+      assert :ok == Node.check(doc_sp)
+      assert Node.text_content(doc_sp) == String.duplicate("a", 20_000)
+
+      # Many sibling nested lists folded into preceding <li> in O(N)
+      many_nested_uls =
+        "<ul><li>top</li>" <> String.duplicate("<ul><li>sub</li></ul>", 1_500) <> "</ul>"
+
+      {t_ul, {:ok, doc_ul}} = :timer.tc(fn -> HTML.parse(schema, many_nested_uls) end)
+      assert t_ul < 1_000_000
+      assert :ok == Node.check(doc_ul)
+
+      # Dangerous subtrees remain isolated even beyond max_depth
+      deep_xss =
+        String.duplicate("<div>", 200) <>
+          "<svg><p>evil</p></svg><p>safe</p>" <> String.duplicate("</div>", 200)
+
+      assert {:ok, doc_xss} = HTML.parse(schema, deep_xss)
+      assert :ok == Node.check(doc_xss)
+      refute Node.text_content(doc_xss) =~ "evil"
+      assert Node.text_content(doc_xss) =~ "safe"
+
+      # Invalid :max_depth returns {:error, _}
+      assert {:error, _} = HTML.parse(schema, "<p>x</p>", max_depth: 0)
+      assert {:error, _} = HTML.parse(schema, "<p>x</p>", max_depth: -5)
+    end
+
+    test "H3: HTML.Serializer safely handles non-String.Chars attr values and malformed colwidth" do
+      table_schema =
+        Schema.new(%{
+          "nodes" => Basic.nodes() |> ProsemirrorEx.Tables.add_table_nodes(table_group: "block"),
+          "marks" => Basic.marks()
+        })
+
+      bad_colwidth_doc =
+        Schema.node(table_schema, "doc", nil, [
+          Schema.node(table_schema, "table", nil, [
+            Schema.node(table_schema, "table_row", nil, [
+              Schema.node(table_schema, "table_cell", %{"colwidth" => [%{"a" => 1}]}, [
+                Schema.node(table_schema, "paragraph", nil, [Schema.text(table_schema, "bad")])
+              ]),
+              Schema.node(
+                table_schema,
+                "table_cell",
+                %{"colwidth" => [100, %{"a" => 1}, -5, "nope", 250]},
+                [
+                  Schema.node(table_schema, "paragraph", nil, [
+                    Schema.text(table_schema, "mixed")
+                  ])
+                ]
+              )
+            ])
+          ])
+        ])
+
+      table_html = HTML.to_html(bad_colwidth_doc)
+
+      assert table_html ==
+               "<table><tbody><tr><td><p>bad</p></td>" <>
+                 "<td data-colwidth=\"100,250\"><p>mixed</p></td></tr></tbody></table>"
+
+      custom_schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"widget",
+             %{
+               "group" => "block",
+               "content" => "text*",
+               "toDOM" => fn _node ->
+                 [
+                   "div",
+                   %{
+                     "data-map" => %{"a" => 1},
+                     "data-list" => [1, 2, 3],
+                     "data-tuple" => {:ok, 1},
+                     "data-ok" => "yes",
+                     "data-num" => 42,
+                     "data-flag" => true,
+                     "data-uri" => URI.parse("https://example.com")
+                   },
+                   0
+                 ]
+               end
+             }},
+            {"text", %{"group" => "inline"}}
+          ],
+          "marks" => []
+        })
+
+      widget_doc =
+        Schema.node(custom_schema, "doc", nil, [
+          Schema.node(custom_schema, "widget", nil, [Schema.text(custom_schema, "hi")])
+        ])
+
+      assert HTML.to_html(widget_doc) ==
+               ~s(<div data-flag="" data-num="42" data-ok="yes" data-uri="https://example.com">hi</div>)
+    end
+
+    test "H6.1: CSS selector combinators (descendant, direct child, :not) match accurately" do
+      schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"paragraph",
+             %{"content" => "inline*", "group" => "block", "parseDOM" => [%{"tag" => "p"}]}},
+            {"direct_code",
+             %{
+               "content" => "text*",
+               "group" => "block",
+               "parseDOM" => [%{"tag" => "pre > code", "priority" => 70}]
+             }},
+            {"nested_code",
+             %{
+               "content" => "text*",
+               "group" => "block",
+               "parseDOM" => [%{"tag" => "pre code", "priority" => 60}]
+             }},
+            {"text", %{"group" => "inline"}}
+          ],
+          "marks" => [
+            {"inline_code",
+             %{
+               "parseDOM" => [%{"tag" => "code:not(pre code)", "priority" => 80}]
+             }},
+            {"plain_code",
+             %{
+               "parseDOM" => [%{"tag" => "code:not(pre)", "priority" => 40}]
+             }},
+            {"not_skip",
+             %{
+               "parseDOM" => [%{"tag" => "span:not(.skip)"}]
+             }}
+          ]
+        })
+
+      html =
+        "<pre><code>direct</code></pre>" <>
+          "<pre><div><code>descendant</code></div></pre>" <>
+          ~s(<p><code>inline</code> <span class="keep">yes</span> <span class="skip">no</span></p>)
+
+      assert {:ok, doc} = HTML.parse(schema, html)
+      assert :ok == Node.check(doc)
+
+      assert Node.child(doc, 0).type.name == "direct_code"
+      assert Node.text_content(Node.child(doc, 0)) == "direct"
+
+      assert Node.child(doc, 1).type.name == "nested_code"
+      assert Node.text_content(Node.child(doc, 1)) == "descendant"
+
+      p = Node.child(doc, 2)
+      assert p.type.name == "paragraph"
+      [code_text, _sp1, kept_text, skipped_text] = p.content.content
+      assert code_text.text == "inline"
+      assert Enum.map(code_text.marks, & &1.type.name) == ["inline_code"]
+      assert kept_text.text == "yes"
+      assert Enum.map(kept_text.marks, & &1.type.name) == ["not_skip"]
+      assert skipped_text.text == " no"
+      assert skipped_text.marks == []
+
+      # Ensure "code:not(pre)" matches <code> and never <pre>
+      not_schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"paragraph",
+             %{"content" => "inline*", "group" => "block", "parseDOM" => [%{"tag" => "p"}]}},
+            {"text", %{"group" => "inline"}}
+          ],
+          "marks" => [
+            {"code", %{"parseDOM" => [%{"tag" => "code:not(pre)"}]}}
+          ]
+        })
+
+      assert {:ok, not_doc} = HTML.parse(not_schema, "<pre>plain</pre><p><code>marked</code></p>")
+      assert :ok == Node.check(not_doc)
+      [first_p, second_p] = not_doc.content.content
+      assert hd(first_p.content.content).marks == []
+      assert Enum.map(hd(second_p.content.content).marks, & &1.type.name) == ["code"]
+    end
+
+    test "H6.2: contentElement selector string and 1-arity function descend into matched element" do
+      schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"paragraph",
+             %{"content" => "inline*", "group" => "block", "parseDOM" => [%{"tag" => "p"}]}},
+            {"callout",
+             %{
+               "content" => "block+",
+               "group" => "block",
+               "parseDOM" => [
+                 %{"tag" => "div.callout", "contentElement" => "div.body"}
+               ]
+             }},
+            {"figure_caption",
+             %{
+               "content" => "inline*",
+               "group" => "block",
+               "parseDOM" => [
+                 %{"tag" => "figure", "contentElement" => "figcaption"}
+               ]
+             }},
+            {"fn_box",
+             %{
+               "content" => "block+",
+               "group" => "block",
+               "parseDOM" => [
+                 %{
+                   "tag" => "section.box",
+                   "contentElement" => fn dom ->
+                     Enum.find(dom.children, &match?(%{kind: :element, tag: "article"}, &1))
+                   end
+                 }
+               ]
+             }},
+            {"text", %{"group" => "inline"}}
+          ],
+          "marks" => []
+        })
+
+      html =
+        ~s(<div class="callout"><div class="header">Dropped</div>) <>
+          ~s(<div class="body"><p>Kept</p></div></div>) <>
+          ~s(<figure><img src="https://example.com/a.png"><figcaption>Caption text</figcaption></figure>) <>
+          ~s(<section class="box"><header>Skip</header><article><p>From fn</p></article></section>) <>
+          ~s(<div class="callout"><p>Fallback</p></div>)
+
+      assert {:ok, doc} = HTML.parse(schema, html)
+      assert :ok == Node.check(doc)
+
+      [callout, fig, box, fallback] = doc.content.content
+      assert callout.type.name == "callout"
+      assert Node.text_content(callout) == "Kept"
+
+      assert fig.type.name == "figure_caption"
+      assert Node.text_content(fig) == "Caption text"
+
+      assert box.type.name == "fn_box"
+      assert Node.text_content(box) == "From fn"
+
+      assert fallback.type.name == "callout"
+      assert Node.text_content(fallback) == "Fallback"
+    end
+
+    test "H6.3: compound CSS style declarations (Google Docs / Word paste) match token-aware" do
+      marks = Basic.marks() ++ [{"underline", %{}}, {"strike", %{}}]
+      schema = Schema.new(%{"nodes" => Basic.nodes(), "marks" => marks})
+
+      html =
+        ~s{<p>} <>
+          ~s{<span style="text-decoration: underline solid rgb(0, 0, 0)">u1</span> } <>
+          ~s{<span style="text-decoration: line-through underline">both</span> } <>
+          ~s{<span style="text-decoration: underline-custom">none</span> } <>
+          ~s{<span style="font-weight: 700 !important; font-style: italic !important">bi</span> } <>
+          ~s{<strong><span style="font-weight: normal">unbold</span></strong>} <>
+          ~s{</p>}
+
+      assert {:ok, doc} = HTML.parse(schema, html)
+      assert :ok == Node.check(doc)
+
+      p = Node.child(doc, 0)
+
+      marks_by_text =
+        for n <- p.content.content, String.trim(n.text) != "" do
+          {String.trim(n.text), Enum.sort(Enum.map(n.marks, & &1.type.name))}
+        end
+
+      assert marks_by_text == [
+               {"u1", ["underline"]},
+               {"both", ["strike", "underline"]},
+               {"none", []},
+               {"bi", ["em", "strong"]},
+               {"unbold", []}
+             ]
+    end
+
+    test "H6.4: task-item checkbox state is preserved on parent <li> while stripping <input>" do
+      task_schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"paragraph",
+             %{"content" => "inline*", "group" => "block", "parseDOM" => [%{"tag" => "p"}]}},
+            {"taskList",
+             %{
+               "content" => "taskItem+",
+               "group" => "block",
+               "parseDOM" => [%{"tag" => "ul"}]
+             }},
+            {"taskItem",
+             %{
+               "content" => "paragraph block*",
+               "attrs" => %{"checked" => %{"default" => false, "validate" => "boolean"}},
+               "parseDOM" => [
+                 %{
+                   "tag" => "li",
+                   "contentElement" => "div",
+                   "getAttrs" => fn dom ->
+                     %{"checked" => Map.get(dom.attrs, "data-checked") == "true"}
+                   end
+                 }
+               ]
+             }},
+            {"text", %{"group" => "inline"}}
+          ],
+          "marks" => []
+        })
+
+      tiptap_task_html =
+        ~s(<ul data-type="taskList">) <>
+          ~s(<li data-type="taskItem"><label><input type="checkbox" checked="checked">) <>
+          ~s(<span></span></label><div><p>Done</p></div></li>) <>
+          ~s(<li data-type="taskItem"><label><input type="checkbox">) <>
+          ~s(<span></span></label><div><p>Todo</p></div></li>) <>
+          ~s(<li data-type="taskItem" data-checked="false"><label><input type="checkbox" checked>) <>
+          ~s(</label><div><p>Explicit false</p></div></li>) <>
+          ~s(</ul>)
+
+      assert {:ok, doc1} = HTML.parse(task_schema, tiptap_task_html)
+      assert :ok == Node.check(doc1)
+      ul1 = Node.child(doc1, 0)
+      items1 = ul1.content.content
+      assert Enum.map(items1, & &1.attrs["checked"]) == [true, false, false]
+      assert Enum.map(items1, &Node.text_content/1) == ["Done", "Todo", "Explicit false"]
+
+      github_task_html =
+        ~s(<ul>) <>
+          ~s(<li><input type="checkbox" checked disabled> GH Done</li>) <>
+          ~s(<li><input type="checkbox" disabled> GH Open</li>) <>
+          ~s(</ul>) <>
+          ~s(<form><ul><li><input type="checkbox" checked> Form stripped</li></ul></form>)
+
+      assert {:ok, doc2} = HTML.parse(task_schema, github_task_html)
+      assert :ok == Node.check(doc2)
+      assert Node.child_count(doc2) == 1
+      items2 = Node.child(doc2, 0).content.content
+      assert Enum.map(items2, & &1.attrs["checked"]) == [true, false]
+      assert Enum.map(items2, &Node.text_content/1) == ["GH Done", "GH Open"]
+    end
+
+    test "M1: sanitizer blocks xmp/plaintext/noembed/noframes/iframe rawtext and srcset/imagesrcset/ping" do
+      for tag <- ["xmp", "plaintext", "noembed", "noframes"] do
+        assert Sanitizer.dangerous_tag?(tag) == true
+        assert Sanitizer.raw_text_tag?(tag) == true
+      end
+
+      assert Sanitizer.raw_text_tag?("iframe") == true
+
+      for attr <- ["srcset", "imagesrcset", "ping"] do
+        assert Sanitizer.dangerous_attr?(attr) == true
+        assert Sanitizer.dangerous_attr?(attr, allow_unsafe_attrs: true) == false
+      end
+
+      schema = Basic.schema()
+
+      raw_html =
+        "<xmp><p>xmp</p></xmp>" <>
+          "<noembed><p>noembed</p></noembed>" <>
+          "<noframes><p>noframes</p></noframes>" <>
+          "<plaintext><p>pt</p></plaintext>" <>
+          "<iframe><p>ifr</p></iframe>" <>
+          "<p>ok</p>"
+
+      assert {:ok, doc} = HTML.parse(schema, raw_html)
+      assert HTML.to_html(doc) == "<p>ok</p>"
+
+      attr_schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"img_test",
+             %{
+               "group" => "block",
+               "toDOM" => [
+                 "img",
+                 %{
+                   "src" => "https://example.com/a.png",
+                   "srcset" => "https://evil.com/x.png 2x",
+                   "imagesrcset" => "https://evil.com/y.png 2x",
+                   "ping" => "https://evil.com/ping"
+                 }
+               ]
+             }},
+            {"text", %{"group" => "inline"}}
+          ],
+          "marks" => []
+        })
+
+      img_doc = Schema.node(attr_schema, "doc", nil, [Schema.node(attr_schema, "img_test")])
+      assert HTML.to_html(img_doc) == ~s(<img src="https://example.com/a.png">)
+      assert HTML.to_html(img_doc, allow_unsafe_attrs: true) =~ "srcset="
+      assert HTML.to_html(img_doc, allow_unsafe_attrs: true) =~ "ping="
+    end
+
+    test "M1: invalid required attrs skip element cleanly and inline non-leaf nodes receive active marks" do
+      schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"paragraph",
+             %{
+               "content" => "inline*",
+               "group" => "block",
+               "parseDOM" => [%{"tag" => "p"}],
+               "toDOM" => ["p", 0]
+             }},
+            {"req_leaf",
+             %{
+               "inline" => true,
+               "group" => "inline",
+               "attrs" => %{"id" => %{"validate" => "string"}},
+               "parseDOM" => [
+                 %{
+                   "tag" => "span.req",
+                   "getAttrs" => fn dom -> %{"id" => Map.get(dom.attrs, "data-id")} end
+                 }
+               ],
+               "toDOM" => fn n -> ["span", %{"class" => "req", "data-id" => n.attrs["id"]}] end
+             }},
+            {"chip",
+             %{
+               "inline" => true,
+               "group" => "inline",
+               "content" => "text*",
+               "parseDOM" => [%{"tag" => "span.chip"}],
+               "toDOM" => ["span", %{"class" => "chip"}, 0]
+             }},
+            {"text", %{"group" => "inline"}}
+          ],
+          "marks" => Basic.marks()
+        })
+
+      # Missing required data-id on <span class="req"> must not crash HTML.parse/3
+      html =
+        ~s(<p>a <span class="req"></span> <span class="req" data-id="ok"></span> ) <>
+          ~s(<strong><span class="chip">tagged</span> after</strong></p>)
+
+      assert {:ok, doc} = HTML.parse(schema, html)
+      assert :ok == Node.check(doc)
+
+      rendered = HTML.to_html(doc)
+      assert rendered =~ ~s(<span class="req" data-id="ok"></span>)
+      assert rendered =~ ~s(<strong><span class="chip">tagged</span> after</strong>)
+    end
+
+    test "HTML.parse/3 exposes :allowed_schemes, :allow_data_images, :normalize_lists, and :max_depth" do
+      schema = Basic.schema()
+      png_data = "data:image/png;base64,iVBORw0KGgo="
+
+      assert {:ok, ipfs_doc} =
+               HTML.parse(schema, ~s(<p><a href="ipfs://QmHash">ipfs</a></p>),
+                 allowed_schemes: ["https", "ipfs"]
+               )
+
+      assert HTML.to_html(ipfs_doc, allowed_schemes: ["https", "ipfs"]) ==
+               ~s(<p><a href="ipfs://QmHash">ipfs</a></p>)
+
+      assert {:ok, https_only} =
+               HTML.parse(schema, ~s(<p><a href="http://example.com">no</a></p>),
+                 allowed_schemes: ["https"]
+               )
+
+      assert HTML.to_html(https_only) == "<p>no</p>"
+
+      assert {:ok, data_img_denied} =
+               HTML.parse(schema, ~s(<p><img src="#{png_data}"></p>))
+
+      assert HTML.to_html(data_img_denied) == "<p></p>"
+
+      assert {:ok, data_img_ok} =
+               HTML.parse(schema, ~s(<p><img src="#{png_data}"></p>), allow_data_images: true)
+
+      assert HTML.to_html(data_img_ok, allow_data_images: true) ==
+               ~s(<p><img src="#{png_data}"></p>)
+
+      l_schema = list_schema()
+      nested_html = "<ul><li>a</li><ul><li>b</li></ul></ul>"
+      assert {:ok, norm_true} = HTML.parse(l_schema, nested_html, normalize_lists: true)
+      assert {:ok, norm_false} = HTML.parse(l_schema, nested_html, normalize_lists: false)
+      assert :ok == Node.check(norm_true)
+      assert :ok == Node.check(norm_false)
+      assert Node.child_count(Node.child(norm_true, 0)) == 1
+    end
+  end
+
+  defp max_node_depth(%Node{content: nil}), do: 0
+
+  defp max_node_depth(%Node{content: %Fragment{content: []}}), do: 1
+
+  defp max_node_depth(%Node{content: %Fragment{content: children}}) do
+    1 + (children |> Enum.map(&max_node_depth/1) |> Enum.max(fn -> 0 end))
+  end
+
+  defp count_nodes_named(doc, name) do
+    Node.fold_descendants(doc, 0, fn node, _pos, _parent, _idx, acc ->
+      if node.type.name == name, do: acc + 1, else: acc
+    end)
   end
 end

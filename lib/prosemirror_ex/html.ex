@@ -25,6 +25,18 @@ defmodule ProsemirrorEx.HTML do
     `xlink:href`, etc.).
   - Returns `{:safe, iodata}` from `to_heex/2` with zero `phoenix_html`
     compile-time or runtime dependency.
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.HTML
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> schema = Tiptap.schema()
+      iex> {:ok, doc} = HTML.parse(schema, ~s|<p><strong>Safe</strong> <script>alert(1)</script><a href="javascript:evil()">bad</a></p>|)
+      iex> HTML.to_html(doc)
+      "<p><strong>Safe</strong> bad</p>"
+      iex> {:safe, iodata} = HTML.to_heex(doc)
+      iex> IO.iodata_to_binary(iodata)
+      "<p><strong>Safe</strong> bad</p>"
   """
 
   alias ProsemirrorEx.HTML.{Parser, Sanitizer, Serializer}
@@ -42,7 +54,15 @@ defmodule ProsemirrorEx.HTML do
     :strip_style_attr
   ]
 
-  @parse_opts [:top_node, :preserve_whitespace, :rules]
+  @parse_opts [
+    :top_node,
+    :preserve_whitespace,
+    :rules,
+    :allowed_schemes,
+    :allow_data_images,
+    :normalize_lists,
+    :max_depth
+  ]
 
   @doc """
   Serializes a `%Node{}` (or `%Fragment{}`) to HTML iodata.
@@ -123,6 +143,13 @@ defmodule ProsemirrorEx.HTML do
   - `:top_node` — parse into a specific `%Node{}` container.
   - `:preserve_whitespace` — `false` (default), `true`, or `:full`.
   - `:rules` — extra `parseDOM` rule maps prepended to schema rules.
+  - `:allowed_schemes` — allowed URL schemes
+    (default: `["http", "https", "mailto", "tel"]`).
+  - `:allow_data_images` — permit `data:image/(png|jpeg|gif|webp);base64,...`
+    (default: `false`).
+  - `:normalize_lists` — fold sibling `<ul>`/`<ol>` elements into preceding
+    `<li>` items (default: inferred from schema list content rules).
+  - `:max_depth` — maximum HTML element nesting depth (default: `128`).
   """
   @spec parse(Schema.t(), String.t(), keyword()) :: {:ok, Node.t()} | {:error, term()}
   def parse(schema, html, opts \\ [])
@@ -154,18 +181,6 @@ defmodule ProsemirrorEx.HTML do
       {:error, reason} -> raise ArgumentError, to_string(reason)
     end
   end
-
-  @doc """
-  Alias for `parse/3`.
-  """
-  @spec from_html(Schema.t(), String.t(), keyword()) :: {:ok, Node.t()} | {:error, term()}
-  def from_html(schema, html, opts \\ []), do: parse(schema, html, opts)
-
-  @doc """
-  Alias for `parse!/3`.
-  """
-  @spec from_html!(Schema.t(), String.t(), keyword()) :: Node.t()
-  def from_html!(schema, html, opts \\ []), do: parse!(schema, html, opts)
 
   @doc """
   Sanitizes a URL against the safe scheme allowlist, returning the cleaned URL

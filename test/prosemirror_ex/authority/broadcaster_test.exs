@@ -60,14 +60,19 @@ defmodule ProsemirrorEx.Authority.BroadcasterTest do
       assert {:error, :invalid_target} = Process.init(target: "bad")
       assert {:error, :invalid_event} = Process.init(target: self(), event: "bad")
       assert {:error, :invalid_broadcaster_opts} = Process.init(:not_a_list)
+      assert {:error, :invalid_broadcaster_opts} = Process.init(pid: self())
+      assert {:error, :invalid_broadcaster_opts} = Process.init(target: self(), tag: :custom)
+      assert {:error, :invalid_broadcaster_opts} = Process.init(target: self(), unknown: true)
 
       {:ok, state} = Process.init(target: self(), event: :custom_event)
       payload = %{version: 1, steps: [%{}], client_ids: ["c1"]}
       assert :ok = Process.broadcast(state, payload)
       assert_receive {:custom_event, ^payload}
 
-      assert :ok = Process.broadcast([pid: self()], payload)
+      assert :ok = Process.broadcast([target: self()], payload)
       assert_receive {:authority_update, ^payload}
+
+      assert {:error, :invalid_broadcaster_opts} = Process.broadcast([pid: self()], payload)
     end
   end
 
@@ -80,6 +85,12 @@ defmodule ProsemirrorEx.Authority.BroadcasterTest do
 
       assert {:error, :invalid_event} =
                PhoenixPubSub.init(pubsub: MyPubSub, topic: "doc:1", event: "bad")
+
+      assert {:error, :invalid_broadcaster_opts} =
+               PhoenixPubSub.init(pubsub: MyPubSub, topic: "doc:1", tag: :custom)
+
+      assert {:error, :invalid_broadcaster_opts} =
+               PhoenixPubSub.init(pubsub: MyPubSub, topic: "doc:1", unknown_opt: true)
 
       assert {:error, :invalid_broadcaster_opts} = PhoenixPubSub.init(:invalid)
     end

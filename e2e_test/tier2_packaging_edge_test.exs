@@ -6,7 +6,8 @@ defmodule ProsemirrorEx.E2E.Tier2PackagingEdgeTest do
   alias ProsemirrorEx.Authority.Server
   alias ProsemirrorEx.E2EHelper
   alias ProsemirrorEx.Model.{Fragment, Node, Schema, Slice}
-  alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step, StepMap, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step, StepMap}
 
   @moduletag :e2e
   @moduletag :tier2

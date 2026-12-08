@@ -4,7 +4,7 @@ defmodule ProsemirrorEx.Transform.ReplaceHelpersTest do
   import ProsemirrorEx.TestHelpers
 
   alias ProsemirrorEx.Model.{Fragment, Node, NodeType, Schema, Slice}
-  alias ProsemirrorEx.Transform.Transform
+  alias ProsemirrorEx.Transform
 
   # ── Test helper: testTransform equivalent ──────────────────────────
 

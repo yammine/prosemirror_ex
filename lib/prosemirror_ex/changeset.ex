@@ -9,7 +9,8 @@ defmodule ProsemirrorEx.Changeset do
 
   alias ProsemirrorEx.Changeset.{Change, Diff, Span}
   alias ProsemirrorEx.Model.{Fragment, Node, ResolvedPos}
-  alias ProsemirrorEx.Transform.{Mapping, StepMap, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, StepMap}
 
   defstruct [:doc, :combine, :default_data, changes: []]
 
@@ -26,7 +27,7 @@ defmodule ProsemirrorEx.Changeset do
   The optional second argument may be:
   - `nil` (default equality combining)
   - a 2-arity `combine` function `(data_a, data_b -> merged_data | nil | false)`
-  - a keyword list with `:combine` and/or `:changes` / `:data`
+  - a keyword list with `:combine`, `:data`, and/or `:changes`
   - any other term used as default metadata for steps without explicit data
   """
   @spec create(Node.t(), Span.combine_fun() | keyword() | term()) :: t()
@@ -41,17 +42,13 @@ defmodule ProsemirrorEx.Changeset do
     }
   end
 
-  @doc """
-  Alias for `create/2`.
-  """
-  @spec new(Node.t(), Span.combine_fun() | keyword() | term()) :: t()
-  def new(%Node{} = doc, combine_or_opts \\ nil), do: create(doc, combine_or_opts)
-
   defp parse_create_opt(nil), do: {nil, nil, []}
   defp parse_create_opt(fun) when is_function(fun, 2), do: {fun, nil, []}
 
   defp parse_create_opt(opts) when is_list(opts) do
     if Keyword.keyword?(opts) do
+      Keyword.validate!(opts, [:combine, :data, :changes])
+
       {
         Keyword.get(opts, :combine),
         Keyword.get(opts, :data),
@@ -65,15 +62,20 @@ defmodule ProsemirrorEx.Changeset do
   defp parse_create_opt(other), do: {nil, other, []}
 
   @doc """
-  Record all steps from a `Transform` into this `Changeset`, attributing each
-  step map's ranges with `data` (or `changeset.default_data` when `data` is `nil`).
+  Record all steps from a `ProsemirrorEx.Transform` (or transform-like map) into
+  this `Changeset`, attributing each step map's ranges with `data` (or
+  `changeset.default_data` when `data` is `nil`).
   """
-  @spec add_steps(t(), Transform.t(), term()) :: t()
-  def add_steps(%__MODULE__{} = cs, %Transform{} = tr, data \\ nil) do
-    maps = Mapping.maps(tr.mapping)
+  @spec add_steps(t(), Transform.transform_like(), term()) :: t()
+  def add_steps(
+        %__MODULE__{} = cs,
+        %{doc: %Node{} = new_doc, mapping: %Mapping{} = mapping},
+        data \\ nil
+      ) do
+    maps = Mapping.maps(mapping)
     effective_data = if is_nil(data), do: cs.default_data, else: data
     step_data = List.duplicate(effective_data, length(maps))
-    add_steps(cs, tr.doc, maps, step_data)
+    add_steps(cs, new_doc, maps, step_data)
   end
 
   @doc """
@@ -130,28 +132,22 @@ defmodule ProsemirrorEx.Changeset do
   end
 
   @doc """
-  Simplify a `Changeset` or list of `Change` structs relative to `doc`,
-  merging adjacent same-author edits separated by small inline gaps (< 4 UTF-16 units)
-  while preserving distinct-author boundaries and block boundaries.
+  Simplify a `Changeset`, merging adjacent same-author edits separated by small
+  inline gaps (< 4 UTF-16 units) while preserving distinct-author and block
+  boundaries.
   """
-  @spec simplify_changes(t()) :: t()
-  def simplify_changes(%__MODULE__{changes: changes, doc: doc, combine: combine} = cs) do
-    %{cs | changes: simplify_changes(changes, doc, combine)}
+  @spec simplify(t()) :: t()
+  def simplify(%__MODULE__{changes: changes, doc: doc, combine: combine} = cs) do
+    %{cs | changes: simplify(changes, doc, combine)}
   end
 
   @doc """
   Simplify a list of `Change` structs relative to `doc`.
   """
-  @spec simplify_changes([Change.t()], Node.t(), Span.combine_fun()) :: [Change.t()]
-  def simplify_changes(changes, %Node{} = doc, combine \\ nil) when is_list(changes) do
+  @spec simplify([Change.t()], Node.t(), Span.combine_fun()) :: [Change.t()]
+  def simplify(changes, %Node{} = doc, combine \\ nil) when is_list(changes) do
     do_simplify(changes, doc, combine, [])
   end
-
-  @doc """
-  Alias for `simplify_changes/1`.
-  """
-  @spec simplify(t()) :: t()
-  def simplify(%__MODULE__{} = cs), do: simplify_changes(cs)
 
   defp do_simplify([], _doc, _combine, acc), do: Enum.reverse(acc)
 

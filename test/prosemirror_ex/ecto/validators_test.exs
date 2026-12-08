@@ -111,6 +111,13 @@ if Code.ensure_loaded?(Ecto.Changeset) do
 
         assert cs_ok.valid?
 
+        cs_pm_schema_ok =
+          %RawMapArticle{}
+          |> Changeset.cast(%{"content" => Node.to_json(doc)}, [:content])
+          |> Validators.validate_document(:content, pm_schema: schema)
+
+        assert cs_pm_schema_ok.valid?
+
         cs_bad =
           %RawMapArticle{}
           |> Changeset.cast(%{"content" => %{"type" => "unknown_node"}}, [:content])
@@ -281,7 +288,7 @@ if Code.ensure_loaded?(Ecto.Changeset) do
                  )
 
         assert meta[:max_depth] == 3
-        assert meta[:depth] == 6
+        assert meta[:depth] == 4
 
         cs =
           %RawMapArticle{}
@@ -578,6 +585,18 @@ if Code.ensure_loaded?(Ecto.Changeset) do
         end
 
         assert_raise ArgumentError, ~r/unknown keys/, fn ->
+          Validators.validate_document(cs, :content, document_schema: schema)
+        end
+
+        assert_raise ArgumentError, ~r/unknown keys/, fn ->
+          Validators.validate_document(cs, :content, prosemirror_schema: schema)
+        end
+
+        assert_raise ArgumentError, ~r/unknown keys/, fn ->
+          Validators.validate_document(cs, :content, allow_empty: false)
+        end
+
+        assert_raise ArgumentError, ~r/unknown keys/, fn ->
           Validators.validate_not_empty(cs, :content, msg: "custom")
         end
 
@@ -596,6 +615,75 @@ if Code.ensure_loaded?(Ecto.Changeset) do
         assert_raise ArgumentError, ~r/unknown keys/, fn ->
           Validators.validate_allowed_marks(cs, :content, ~w(em), extra: true)
         end
+      end
+    end
+
+    describe "H2 & M4: short-circuit max_depth and schema-aware empty checks" do
+      test "validate_max_depth short-circuits immediately in a single pass on deeply nested JSON" do
+        very_deep_json =
+          Enum.reduce(1..10_000, %{"type" => "paragraph"}, fn _i, acc ->
+            %{"type" => "blockquote", "content" => [acc]}
+          end)
+
+        {elapsed_us, result} =
+          :timer.tc(fn ->
+            ProsemirrorEx.Ecto.Validation.validate_max_depth(very_deep_json, 5)
+          end)
+
+        assert {:error, :max_depth_exceeded, _msg, [max_depth: 5, depth: 6]} = result
+        assert elapsed_us < 50_000
+      end
+
+      test "validate_not_empty treats empty table_row and custom schema containers with omitted content as empty" do
+        empty_table_json = %{
+          "type" => "doc",
+          "content" => [
+            %{"type" => "table", "content" => [%{"type" => "table_row"}]}
+          ]
+        }
+
+        cs_table =
+          %RawMapArticle{}
+          |> Changeset.cast(%{"content" => empty_table_json}, [:content])
+          |> Validators.validate_not_empty(:content)
+
+        refute cs_table.valid?
+
+        custom_schema =
+          Schema.new(%{
+            "nodes" => [
+              {"doc", %{"content" => "block+"}},
+              {"paragraph", %{"content" => "inline*", "group" => "block"}},
+              {"callout", %{"content" => "paragraph*", "group" => "block"}},
+              {"widget", %{"group" => "block", "atom" => true}},
+              {"text", %{"group" => "inline"}}
+            ],
+            "marks" => []
+          })
+
+        empty_callout_json = %{
+          "type" => "doc",
+          "content" => [%{"type" => "callout"}]
+        }
+
+        cs_callout =
+          %RawMapArticle{}
+          |> Changeset.cast(%{"content" => empty_callout_json}, [:content])
+          |> Validators.validate_not_empty(:content, schema: custom_schema)
+
+        refute cs_callout.valid?
+
+        widget_json = %{
+          "type" => "doc",
+          "content" => [%{"type" => "widget"}]
+        }
+
+        cs_widget =
+          %RawMapArticle{}
+          |> Changeset.cast(%{"content" => widget_json}, [:content])
+          |> Validators.validate_not_empty(:content, schema: custom_schema)
+
+        assert cs_widget.valid?
       end
     end
   end

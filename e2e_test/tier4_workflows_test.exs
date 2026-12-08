@@ -8,7 +8,8 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
   alias ProsemirrorEx.Model.{Fragment, Node, Schema, Slice, Utf16}
   alias ProsemirrorEx.Schema.Basic
   alias ProsemirrorEx.Schema.List, as: SchemaList
-  alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step}
 
   @moduletag :e2e
   @moduletag :tier4
@@ -360,18 +361,12 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
       attrs in [nil, %{}] and function_exported?(@builder, :node, 3) ->
         apply(@builder, :node, [schema, type_name, children])
 
-      function_exported?(@builder, :for_schema, 1) ->
-        dsl = apply(@builder, :for_schema, [schema])
-        invoke_dsl_node!(dsl, type_name, attrs, children)
-
       function_exported?(@builder, :builders, 1) ->
         dsl = apply(@builder, :builders, [schema])
         invoke_dsl_node!(dsl, type_name, attrs, children)
 
       true ->
-        flunk(
-          "Expected #{inspect(@builder)} to export node/4, node/3, for_schema/1, or builders/1"
-        )
+        flunk("Expected #{inspect(@builder)} to export node/4, node/3, or builders/1")
     end
   end
 
@@ -388,18 +383,13 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
       function_exported?(@builder, :node, 4) ->
         apply(@builder, :node, [schema, type_name, attrs, []])
 
-      function_exported?(@builder, :for_schema, 1) ->
-        dsl = apply(@builder, :for_schema, [schema])
-        fun = Map.get(dsl, type_name) || Map.get(dsl, String.to_atom(type_name))
-        if is_function(fun, 1), do: fun.(attrs || %{}), else: fun.()
-
       function_exported?(@builder, :builders, 1) ->
         dsl = apply(@builder, :builders, [schema])
         fun = Map.get(dsl, type_name) || Map.get(dsl, String.to_atom(type_name))
         if is_function(fun, 1), do: fun.(attrs || %{}), else: fun.()
 
       true ->
-        flunk("Expected #{inspect(@builder)} to export leaf/3, node/4, or for_schema/1")
+        flunk("Expected #{inspect(@builder)} to export leaf/3, node/4, or builders/1")
     end
   end
 
@@ -413,18 +403,12 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
       attrs in [nil, %{}] and function_exported?(@builder, :mark, 3) ->
         apply(@builder, :mark, [schema, mark_name, children])
 
-      function_exported?(@builder, :for_schema, 1) ->
-        dsl = apply(@builder, :for_schema, [schema])
-        invoke_dsl_mark!(dsl, mark_name, attrs, children)
-
       function_exported?(@builder, :builders, 1) ->
         dsl = apply(@builder, :builders, [schema])
         invoke_dsl_mark!(dsl, mark_name, attrs, children)
 
       true ->
-        flunk(
-          "Expected #{inspect(@builder)} to export mark/4, mark/3, for_schema/1, or builders/1"
-        )
+        flunk("Expected #{inspect(@builder)} to export mark/4, mark/3, or builders/1")
     end
   end
 
@@ -450,19 +434,14 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
     end
   end
 
-  defp t_node!(built), do: E2EHelper.call_or_fail!(@testing, :node, [built])
+  defp t_node!(built), do: E2EHelper.call_or_fail!(@testing, :unwrap, [built])
   defp t_tag!(built, name), do: E2EHelper.call_or_fail!(@testing, :tag, [built, name])
   defp t_eq!(a, b), do: E2EHelper.call_or_fail!(@testing, :eq, [a, b])
 
   # ── Content Pipelines (Text, Extract, HTML, Markdown) ────────────────
 
   defp text_plain!(doc) do
-    call_first!(@text_mod, [
-      {:to_text, [doc]},
-      {:plain_text, [doc]},
-      {:text, [doc]},
-      {:extract, [doc]}
-    ])
+    E2EHelper.call_or_fail!(@text_mod, :to_text, [doc])
   end
 
   defp text_word_count!(doc) do
@@ -504,30 +483,21 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
 
   defp md_serialize!(doc, schema),
     do:
-      call_first!(@markdown_mod, [{:serialize, [doc]}, {:serialize, [doc, schema]}])
+      call_first!(@markdown_mod, [
+        {:to_markdown, [doc, [schema: schema]]},
+        {:to_markdown, [doc]}
+      ])
       |> unwrap_binary!()
 
   # ── Changeset, Diff, StreamCursor, Migration ─────────────────────────
 
   defp call_transform_diff!(doc_a, doc_b) do
-    res =
-      cond do
-        Code.ensure_loaded?(ProsemirrorEx.Transform) and
-            function_exported?(ProsemirrorEx.Transform, :diff, 2) ->
-          apply(ProsemirrorEx.Transform, :diff, [doc_a, doc_b])
-
-        function_exported?(Transform, :diff, 2) ->
-          apply(Transform, :diff, [doc_a, doc_b])
-
-        true ->
-          flunk("Expected Transform.diff/2 to be exported")
-      end
-
-    normalize_tr!(res)
+    E2EHelper.call_or_fail!(Transform, :diff, [doc_a, doc_b])
+    |> normalize_tr!()
   end
 
   defp create_changeset!(doc) do
-    call_first!(@changeset_mod, [{:create, [doc]}, {:create, [doc, nil]}, {:new, [doc]}])
+    call_first!(@changeset_mod, [{:create, [doc]}, {:create, [doc, nil]}])
   end
 
   defp add_changeset_steps!(cs, %Transform{} = tr, data) do
@@ -541,27 +511,15 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
   end
 
   defp simplify_changeset!(cs) do
-    call_first!(@changeset_mod, [
-      {:simplify_changes, [cs.changes, cs.doc]},
-      {:simplify_changes, [cs]},
-      {:simplify, [cs]}
-    ])
+    E2EHelper.call_or_fail!(@changeset_mod, :simplify, [cs])
   end
 
   defp stream_cursor_mod! do
-    candidates = [
-      ProsemirrorEx.Changeset.StreamCursor,
-      ProsemirrorEx.Transform.StreamCursor,
-      ProsemirrorEx.StreamCursor,
-      ProsemirrorEx.Changeset.AICursor
-    ]
-
-    Enum.find(candidates, &Code.ensure_loaded?/1) ||
-      flunk("Expected streaming AI cursor module (#{inspect(candidates)}) to be loaded")
+    E2EHelper.require_module!(ProsemirrorEx.Changeset.StreamCursor)
   end
 
   defp cursor_new!(doc, pos),
-    do: call_first!(stream_cursor_mod!(), [{:new, [doc, pos]}, {:create, [doc, pos]}])
+    do: E2EHelper.call_or_fail!(stream_cursor_mod!(), :new, [doc, pos])
 
   defp cursor_insert!(cursor, doc, chunk) do
     call_first!(stream_cursor_mod!(), [
@@ -628,7 +586,7 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
   end
 
   defp get_table_map!(table_node),
-    do: call_first!(@table_map_mod, [{:get, [table_node]}, {:compute, [table_node]}])
+    do: E2EHelper.call_or_fail!(@table_map_mod, :get, [table_node])
 
   defp call_fix_tables!(doc) do
     E2EHelper.require_module!(@tables_mod)
@@ -670,8 +628,12 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
     |> normalize_tr!()
   end
 
-  defp run_search!(doc, query, opts),
-    do: call_first!(@search_mod, [{:find, [doc, query, opts]}, {:search, [doc, query, opts]}])
+  defp run_search!(doc, query, opts) do
+    case E2EHelper.call_or_fail!(@search_mod, :find, [doc, query, opts]) do
+      {:ok, matches} when is_list(matches) -> matches
+      other -> flunk("Expected {:ok, matches} from Search.find/3, got: #{inspect(other)}")
+    end
+  end
 
   defp run_replace_all!(tr, query, replacement, opts),
     do:
@@ -1002,7 +964,7 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
 
     [link_entry] = extract_links!(final_doc)
     assert get_field(link_entry, [:href, "href"]) == "https://elixir-lang.org"
-    l_from = get_field(link_entry, [:from, :pos, "from", "pos"])
+    l_from = get_field(link_entry, [:from, "from"])
     l_to = get_field(link_entry, [:to, "to"])
     assert Node.text_between(final_doc, l_from, l_to) == "docs"
 
@@ -1272,7 +1234,7 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
     ]
 
     for bad_step <- malicious_steps do
-      assert {:error, reason, _} = Server.receive_steps(server, "trusted", 0, [bad_step])
+      assert {:error, {reason, _}} = Server.receive_steps(server, "trusted", 0, [bad_step])
       assert reason in [:invalid_step, :step_failed]
     end
 
@@ -1336,7 +1298,7 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
 
     # Track link bounds across replace_all
     [link_before] = extract_links!(doc0)
-    l_from0 = get_field(link_before, [:from, :pos, "from", "pos"])
+    l_from0 = get_field(link_before, [:from, "from"])
     l_to0 = get_field(link_before, [:to, "to"])
     assert Node.text_between(doc0, l_from0, l_to0) == "Elixir"
 
@@ -1349,7 +1311,7 @@ defmodule ProsemirrorEx.E2E.Tier4WorkflowsTest do
     assert get_field(toc_item, [:text, "text"]) == "😀 Guide 中文"
 
     [link_after] = extract_links!(tr.doc)
-    l_from1 = get_field(link_after, [:from, :pos, "from", "pos"])
+    l_from1 = get_field(link_after, [:from, "from"])
     l_to1 = get_field(link_after, [:to, "to"])
     assert l_from1 == Mapping.map(tr.mapping, l_from0)
     assert l_to1 == Mapping.map(tr.mapping, l_to0)

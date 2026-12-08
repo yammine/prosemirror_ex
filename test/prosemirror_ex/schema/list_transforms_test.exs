@@ -5,7 +5,8 @@ defmodule ProsemirrorEx.Schema.ListTransformsTest do
   alias ProsemirrorEx.Builder
   alias ProsemirrorEx.Model.{Node, ResolvedPos, Schema, Utf16}
   alias ProsemirrorEx.Schema.{Basic, List, Tiptap}
-  alias ProsemirrorEx.Transform.{Mapping, Step, Transform, TransformError}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, Step, TransformError}
 
   defp list_schema do
     Schema.new(%{
@@ -65,7 +66,7 @@ defmodule ProsemirrorEx.Schema.ListTransformsTest do
     {:found, pos} -> pos
   end
 
-  describe "wrap_in_list/3-5, wrap_in_list!/3-5, and wrap_range_in_list/3-4" do
+  describe "wrap_in_list/3-5 and wrap_in_list!/3-5" do
     test "wraps single and multiple paragraphs into bullet_list and ordered_list" do
       schema = list_schema()
       bullet = Schema.node_type(schema, "bullet_list")
@@ -90,13 +91,13 @@ defmodule ProsemirrorEx.Schema.ListTransformsTest do
       assert Node.child(tr2.doc, 1).type.name == "paragraph"
     end
 
-    test "wrap_range_in_list/4 wraps an explicit NodeRange" do
+    test "wrap_in_list/4 wraps an explicit NodeRange" do
       schema = list_schema()
       bullet = Schema.node_type(schema, "bullet_list")
       doc0 = doc(schema, [p(schema, "range")])
       range = ResolvedPos.block_range(Node.resolve(doc0, 2), Node.resolve(doc0, 4))
 
-      assert {:ok, tr} = List.wrap_range_in_list(Transform.new(doc0), range, bullet)
+      assert {:ok, tr} = List.wrap_in_list(Transform.new(doc0), range, bullet)
       assert :ok == Node.check(tr.doc)
       assert Node.child(tr.doc, 0).type.name == "bullet_list"
     end
@@ -669,6 +670,77 @@ defmodule ProsemirrorEx.Schema.ListTransformsTest do
         end)
 
       assert Node.eq(reverted, doc0)
+    end
+
+    test "H9: sink_list_item succeeds when list_item has required attributes (both fresh and existing nested list)" do
+      nodes =
+        Basic.nodes()
+        |> List.add_list_nodes("paragraph block*", "block")
+        |> Enum.map(fn
+          {"list_item", spec} ->
+            {"list_item", Map.put(spec, "attrs", %{"item_id" => %{"validate" => "string"}})}
+
+          {"bullet_list", spec} ->
+            {"bullet_list", Map.put(spec, "content", "list_item*")}
+
+          {"ordered_list", spec} ->
+            {"ordered_list", Map.put(spec, "content", "list_item*")}
+
+          other ->
+            other
+        end)
+
+      schema = Schema.new(%{"nodes" => nodes, "marks" => Basic.marks()})
+      item_type = Schema.node_type(schema, "list_item")
+
+      li_req = fn id, children ->
+        Schema.node(schema, "list_item", %{"item_id" => id}, children)
+      end
+
+      # Case 1: preceding sibling has NO nested list yet
+      doc1 =
+        doc(schema, [
+          ul(schema, [
+            li_req.("item-1", [p(schema, "First")]),
+            li_req.("item-2", [p(schema, "Second")])
+          ])
+        ])
+
+      pos2 = find_text_pos!(doc1, "Second")
+      assert {:ok, tr1} = List.sink_list_item(Transform.new(doc1), pos2, item_type)
+      assert :ok == Node.check(tr1.doc)
+
+      outer_ul = Node.child(tr1.doc, 0)
+      assert Node.child_count(outer_ul) == 1
+      first_li = Node.child(outer_ul, 0)
+      assert first_li.attrs == %{"item_id" => "item-1"}
+      nested_ul = Node.child(first_li, 1)
+      assert nested_ul.type.name == "bullet_list"
+      sunk_li = Node.child(nested_ul, 0)
+      assert sunk_li.attrs == %{"item_id" => "item-2"}
+      assert Node.text_content(sunk_li) == "Second"
+
+      # Case 2: preceding sibling ALREADY has a nested list (nested_before? == true)
+      doc2 =
+        doc(schema, [
+          ul(schema, [
+            li_req.("item-1", [
+              p(schema, "First"),
+              ul(schema, [li_req.("item-1a", [p(schema, "Nested")])])
+            ]),
+            li_req.("item-2", [p(schema, "Second")])
+          ])
+        ])
+
+      pos2_nested = find_text_pos!(doc2, "Second")
+      assert {:ok, tr2} = List.sink_list_item(Transform.new(doc2), pos2_nested, item_type)
+      assert :ok == Node.check(tr2.doc)
+
+      nested_ul2 = tr2.doc |> Node.child(0) |> Node.child(0) |> Node.child(1)
+      assert Node.child_count(nested_ul2) == 2
+      assert Node.child(nested_ul2, 0).attrs == %{"item_id" => "item-1a"}
+      assert Node.child(nested_ul2, 1).attrs == %{"item_id" => "item-2"}
+      assert Node.text_content(Node.child(nested_ul2, 1)) == "Second"
     end
   end
 

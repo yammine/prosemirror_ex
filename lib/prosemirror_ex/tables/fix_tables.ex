@@ -1,20 +1,11 @@
 defmodule ProsemirrorEx.Tables.FixTables do
-  @moduledoc """
-  Table structure inspection and repair (`fix_tables/1-2`, `fix_table/3`),
-  ported from `prosemirror-tables`.
-
-  Repairs:
-  - `:bad_span` (non-integer or `<= 0` `colspan` / `rowspan` attributes)
-  - `:collision` (cells overlapping cells from earlier rows)
-  - `:overlong_rowspan` (`rowspan` extending past the last row of the table)
-  - `:colwidth_mismatch` (`colwidth` array length or element mismatch)
-  - `:missing` (ragged rows missing trailing cells)
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Model.{Node, NodeType}
   alias ProsemirrorEx.Tables.Schema, as: TablesSchema
   alias ProsemirrorEx.Tables.{TableMap, Util}
-  alias ProsemirrorEx.Transform.{Mapping, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.Mapping
 
   @type tr_input :: Transform.t() | Transform.transform_like()
   @type fix_result :: {:ok, tr_input()} | {:error, term()}
@@ -47,11 +38,24 @@ defmodule ProsemirrorEx.Tables.FixTables do
   `prosemirror-tables`' `fixTables(state, oldState)` convention) as well as
   `fix_tables(doc_or_tr, opts)`.
   """
-  @spec fix_tables(Node.t() | tr_input(), Node.t() | keyword() | map()) ::
+  @spec fix_tables(Node.t() | tr_input(), Node.t() | keyword()) ::
           fix_result()
-  def fix_tables(%Node{} = doc, _opts), do: fix_tables(doc)
+  def fix_tables(%Node{} = doc, opts) when is_list(opts) do
+    Keyword.validate!(opts, [])
+    fix_tables(doc)
+  end
+
+  def fix_tables(%Node{} = doc, %Node{} = _old_doc), do: fix_tables(doc)
   def fix_tables(tr, %Node{} = _old_doc), do: run_fix_tables(tr)
-  def fix_tables(tr, _opts), do: run_fix_tables(tr)
+
+  def fix_tables(tr, opts) when is_list(opts) do
+    Keyword.validate!(opts, [])
+    run_fix_tables(tr)
+  end
+
+  def fix_tables(_doc_or_tr, opts) do
+    raise ArgumentError, "Expected keyword options or %Node{}, got: #{inspect(opts)}"
+  end
 
   @doc """
   Raising variant of `fix_tables/1`. Raises `ProsemirrorEx.Transform.TransformError`
@@ -89,6 +93,15 @@ defmodule ProsemirrorEx.Tables.FixTables do
         end
       end)
     end
+  end
+
+  @doc """
+  Raising variant of `fix_table/3`. Raises `ProsemirrorEx.Transform.TransformError`
+  on failure.
+  """
+  @spec fix_table!(tr_input(), Node.t(), non_neg_integer()) :: tr_input()
+  def fix_table!(tr, %Node{} = table, table_pos) do
+    Util.unwrap_or_raise!(fix_table(tr, table, table_pos))
   end
 
   # ── Private Implementation ───────────────────────────────────────────
@@ -129,16 +142,18 @@ defmodule ProsemirrorEx.Tables.FixTables do
 
   defp fix_table_loop(tr, table_pos, passes_left) do
     cur_table = Node.node_at(tr.doc, table_pos)
-    map = TableMap.get(cur_table)
 
-    case map.problems do
-      nil ->
+    case TableMap.fetch(cur_table) do
+      {:error, _} = err ->
+        err
+
+      {:ok, %{problems: nil}} ->
         {:ok, tr}
 
-      [] ->
+      {:ok, %{problems: []}} ->
         {:ok, tr}
 
-      problems ->
+      {:ok, %TableMap{problems: problems} = map} ->
         case apply_fix_pass(tr, cur_table, table_pos, map, problems) do
           {:ok, next_tr, :continue} -> fix_table_loop(next_tr, table_pos, passes_left - 1)
           {:ok, next_tr, :done} -> {:ok, next_tr}
@@ -170,10 +185,27 @@ defmodule ProsemirrorEx.Tables.FixTables do
     map_from = length(tr.steps)
 
     bad_spans
-    |> Enum.uniq_by(&{&1.pos, &1.attr})
-    |> Enum.reduce(tr, fn prob, acc_tr ->
-      mapped_pos = Mapping.map(Mapping.slice(acc_tr.mapping, map_from), table_start + prob.pos, 1)
-      Transform.set_node_attribute(acc_tr, mapped_pos, prob.attr, 1)
+    |> Enum.group_by(& &1.pos, & &1.attr)
+    |> Enum.sort_by(fn {pos, _attrs} -> pos end)
+    |> Enum.reduce(tr, fn {cell_pos, attrs}, acc_tr ->
+      mapped_pos = Mapping.map(Mapping.slice(acc_tr.mapping, map_from), table_start + cell_pos, 1)
+      unique_attrs = Enum.uniq(attrs)
+
+      case {unique_attrs, Node.node_at(acc_tr.doc, mapped_pos)} do
+        {[single_attr], _node} ->
+          Transform.set_node_attribute(acc_tr, mapped_pos, single_attr, 1)
+
+        {multi_attrs, %Node{} = cell} ->
+          fixed_attrs =
+            Enum.reduce(multi_attrs, cell.attrs || %{}, fn attr, acc ->
+              Map.put(acc, attr, 1)
+            end)
+
+          Transform.set_node_markup(acc_tr, mapped_pos, nil, fixed_attrs)
+
+        _ ->
+          acc_tr
+      end
     end)
   end
 
@@ -238,7 +270,7 @@ defmodule ProsemirrorEx.Tables.FixTables do
     |> Enum.filter(&(&1.type == :overlong_rowspan))
     |> Enum.reduce(tr, fn prob, acc_tr ->
       cell = Node.node_at(cur_table, prob.pos)
-      cur_rs = Map.get(cell.attrs || %{}, "rowspan", 1)
+      cur_rs = Util.normalize_span(cell.attrs, "rowspan")
       new_rs = max(1, cur_rs - prob.n)
       mapped_pos = Mapping.map(Mapping.slice(acc_tr.mapping, map_from), table_start + prob.pos, 1)
       Transform.set_node_attribute(acc_tr, mapped_pos, "rowspan", new_rs)

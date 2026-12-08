@@ -219,10 +219,37 @@ defmodule ProsemirrorEx.Transform.StepTest do
   end
 
   describe "Step registry" do
-    test "built-in steps work without StepRegistry and ensure_registered returns :ok" do
-      assert ProsemirrorEx.Transform.StepRegistry.ensure_registered() == :ok
-      step = Step.from_json(test_schema(), %{"stepType" => "replace", "from" => 1, "to" => 2})
+    test "built-in steps dispatch directly via from_json/2, decode/2, and decode!/2" do
+      schema = test_schema()
+      json = %{"stepType" => "replace", "from" => 1, "to" => 2}
+
+      step = Step.from_json(schema, json)
       assert step.__struct__ == ProsemirrorEx.Transform.ReplaceStep
+      assert {:ok, ^step} = Step.decode(schema, json)
+      assert ^step = Step.decode!(schema, json)
+
+      assert_raise ArgumentError, ~r/Invalid input/, fn ->
+        Step.decode!(schema, %{})
+      end
+    end
+
+    test "unregister_json_id/1 removes registered IDs idempotently and allows re-registration" do
+      id = "unregister_step_#{System.unique_integer([:positive])}"
+
+      assert :ok == Step.unregister_json_id(id)
+      assert ConcurrentStep == Step.json_id(id, ConcurrentStep)
+      assert %ConcurrentStep{id: ^id} = Step.from_json(nil, %{"stepType" => id})
+
+      assert :ok == Step.unregister_json_id(id)
+      assert :ok == Step.unregister_json_id(id)
+
+      assert_raise ArgumentError, ~r/No step type/, fn ->
+        Step.from_json(nil, %{"stepType" => id})
+      end
+
+      assert FakeStep == Step.json_id(id, FakeStep)
+      assert Step.from_json(nil, %{"stepType" => id}) == %{}
+      assert :ok == Step.unregister_json_id(id)
     end
 
     test "json_id/2 rejects overriding built-in step IDs" do
@@ -312,11 +339,14 @@ defmodule ProsemirrorEx.Transform.StepTest do
       # Stateless decoding via :custom_steps option
       opts = [custom_steps: %{unregistered_id => MinimalUsingStep}]
       assert %MinimalUsingStep{label: "hi"} = Step.from_json(schema, json, opts)
+      assert %MinimalUsingStep{label: "hi"} = Step.decode!(schema, json, opts)
       assert {:ok, %MinimalUsingStep{label: "hi"}} = Step.decode(schema, json, opts)
 
-      # Also supports :step_types alias
-      assert {:ok, %MinimalUsingStep{label: "hi"}} =
+      # Dropped :step_types synonym is rejected as an unknown key
+      assert {:error, step_types_err} =
                Step.decode(schema, json, step_types: %{unregistered_id => MinimalUsingStep})
+
+      assert step_types_err =~ "unknown keys"
 
       # Built-in step types cannot be shadowed by :custom_steps
       builtin_json = %{"stepType" => "replace", "from" => 1, "to" => 2}

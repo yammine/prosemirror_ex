@@ -38,14 +38,20 @@ if Code.ensure_loaded?(Ecto.Type) do
     end
 
     describe "init/1 and metadata callbacks" do
-      test "accepts :pm_schema, :document_schema, :prosemirror_schema, and standalone :schema" do
+      test "accepts :pm_schema and standalone :schema, rejecting removed synonyms" do
         schema = list_schema()
 
-        for key <- [:pm_schema, :document_schema, :prosemirror_schema, :schema] do
+        for key <- [:pm_schema, :schema] do
           params = PmType.init([{key, schema}])
           assert params.schema == schema
           assert PmType.type(params) == :map
           assert PmType.embed_as(:json, params) == :dump
+        end
+
+        for removed_key <- [:document_schema, :prosemirror_schema] do
+          assert_raise ArgumentError, ~r/requires :pm_schema/, fn ->
+            PmType.init([{removed_key, schema}])
+          end
         end
       end
 
@@ -118,20 +124,23 @@ if Code.ensure_loaded?(Ecto.Type) do
         end
       end
 
-      test "rejects unknown option keys via Keyword.validate!/2 while accepting Ecto field opts" do
+      test "ignores unknown Ecto field options for forward compatibility while honoring known opts" do
         schema = list_schema()
 
-        assert_raise ArgumentError, ~r/unknown keys/, fn ->
-          PmType.init(pm_schema: schema, max_byte: 5000)
-        end
+        # Unknown / future Ecto field options are ignored rather than raising
+        params_future =
+          PmType.init(
+            pm_schema: schema,
+            future_ecto_field_opt: true,
+            allow_empty: false
+          )
 
-        assert_raise ArgumentError, ~r/unknown keys/, fn ->
-          PmType.init(pm_schema: schema, not_empty: true)
-        end
+        assert params_future.schema == schema
+        # Dropped :allow_empty synonym is ignored; :non_empty controls emptiness
+        assert params_future.allow_empty == true
 
-        assert_raise ArgumentError, ~r/unknown keys/, fn ->
-          PmType.init(pm_schema: schema, upcaster: [])
-        end
+        params_non_empty = PmType.init(pm_schema: schema, non_empty: true)
+        assert params_non_empty.allow_empty == false
 
         # All standard Ecto.Schema field options pass alongside :pm_schema
         params =
@@ -908,50 +917,51 @@ if Code.ensure_loaded?(Ecto.Type) do
     end
   end
 
-  defmodule ProsemirrorEx.Ecto.TypeNoDoubleEncodeTest do
-    use ExUnit.Case, async: false
+  defmodule ProsemirrorEx.Ecto.TypeMaxBytesExpansionTest do
+    use ExUnit.Case, async: true
 
     alias ProsemirrorEx.Ecto.Type, as: PmType
     alias ProsemirrorEx.Model.{Node, Schema}
-    alias ProsemirrorEx.Schema.Basic
 
-    defmodule DecodeOnlyJsonLib do
-      def decode(binary), do: Elixir.JSON.decode(binary)
-      def decode!(binary), do: Elixir.JSON.decode!(binary)
+    test "H2: casting a compact JSON string enforces max_bytes against normalized schema-expanded JSON" do
+      big_default = String.duplicate("x", 200)
 
-      def encode_to_iodata(_term) do
-        raise "unexpected re-encoding during Ecto.Type.cast/2 of binary input"
-      end
+      schema =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"paragraph",
+             %{
+               "content" => "inline*",
+               "group" => "block",
+               "attrs" => %{"meta" => %{"default" => big_default}}
+             }},
+            {"text", %{"group" => "inline"}}
+          ],
+          "marks" => []
+        })
 
-      def encode!(_term) do
-        raise "unexpected re-encoding during Ecto.Type.cast/2 of binary input"
-      end
-    end
+      # Raw string omits the default attr, so byte_size is tiny (~45 bytes)
+      compact_json = ~s({"type":"doc","content":[{"type":"paragraph"}]})
+      assert byte_size(compact_json) < 60
 
-    test "casting a JSON binary with max_bytes does not re-encode the decoded Node back to JSON" do
-      schema = Basic.schema()
+      # Normalized JSON expands "meta" => 200 bytes, exceeding max_bytes: 120
+      params = PmType.init(schema: schema, max_bytes: 120)
+      assert {:error, err} = PmType.cast(compact_json, params)
+      assert err[:reason] == :max_bytes_exceeded
+      assert err[:max_bytes] == 120
+      assert err[:size] > 120
 
-      doc =
-        Schema.node(schema, "doc", nil, [
-          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "no double encode")])
-        ])
+      # Raw string already exceeding max_bytes fails immediately before decoding
+      oversized_raw = String.duplicate(" ", 150) <> compact_json
+      assert {:error, raw_err} = PmType.cast(oversized_raw, params)
+      assert raw_err[:reason] == :max_bytes_exceeded
+      assert raw_err[:size] == byte_size(oversized_raw)
 
-      json_str = ProsemirrorEx.JSON.encode!(doc)
-      params = PmType.init(schema: schema, max_bytes: byte_size(json_str) + 16)
-
-      prev = Application.get_env(:prosemirror_ex, :json_library)
-      Application.put_env(:prosemirror_ex, :json_library, DecodeOnlyJsonLib)
-
-      try do
-        assert {:ok, %Node{} = cast_doc} = PmType.cast(json_str, params)
-        assert Node.eq(cast_doc, doc)
-      after
-        if is_nil(prev) do
-          Application.delete_env(:prosemirror_ex, :json_library)
-        else
-          Application.put_env(:prosemirror_ex, :json_library, prev)
-        end
-      end
+      # With a sufficient max_bytes cap, both raw and normalized JSON pass
+      generous = PmType.init(schema: schema, max_bytes: 500)
+      assert {:ok, %Node{} = cast_doc} = PmType.cast(compact_json, generous)
+      assert Node.child(cast_doc, 0).attrs["meta"] == big_default
     end
   end
 end

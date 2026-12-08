@@ -1,9 +1,11 @@
-defmodule ProsemirrorEx.Transform.TransformTest do
+defmodule ProsemirrorEx.TransformTest do
   use ExUnit.Case, async: true
 
   import ProsemirrorEx.TestHelpers
 
   alias ProsemirrorEx.Model.{Fragment, Mark, MarkType, Node, Schema, Slice}
+
+  alias ProsemirrorEx.Transform
 
   alias ProsemirrorEx.Transform.{
     AddMarkStep,
@@ -11,7 +13,6 @@ defmodule ProsemirrorEx.Transform.TransformTest do
     Mapping,
     ReplaceStep,
     Step,
-    Transform,
     TransformError
   }
 

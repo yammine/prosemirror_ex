@@ -166,6 +166,63 @@ defmodule ProsemirrorEx.Model.ProtocolsTest do
       malformed = %Schema{nodes: nil, marks: nil, top_node_type: :bad}
       assert inspect(malformed) == "#ProsemirrorEx.Model.Schema<top: nil, nodes: 0, marks: 0>"
     end
+
+    test "Node inspect includes non-empty sorted attrs and guards type: nil" do
+      schema = ProsemirrorEx.Schema.Basic.schema()
+      heading = Schema.node(schema, "heading", %{"level" => 2}, [Schema.text(schema, "Title")])
+      assert inspect(heading) == ~s|heading[level=2]("Title")|
+
+      image = Schema.node(schema, "image", %{"src" => "a.png", "title" => "Pic", "alt" => "A"})
+      assert inspect(image) == ~s|image[alt="A", src="a.png", title="Pic"]|
+
+      nil_type_node = %Node{type: nil}
+      assert inspect(nil_type_node) == "#ProsemirrorEx.Model.Node<type: nil>"
+    end
+
+    test "Mark inspect and String.Chars sort attribute keys deterministically" do
+      schema = ProsemirrorEx.Schema.Basic.schema()
+
+      link_mark =
+        MarkType.create(schema.marks["link"], %{
+          "title" => "Example",
+          "href" => "https://example.com"
+        })
+
+      assert inspect(link_mark) == ~s|link(href="https://example.com", title="Example")|
+      assert Kernel.to_string(link_mark) == ~s|link(href="https://example.com", title="Example")|
+    end
+
+    test "compact Inspect for NodeType, MarkType, ContentMatch, Transform, and Mapping" do
+      schema = ProsemirrorEx.Schema.Basic.schema()
+
+      nt_str = inspect(schema.nodes["paragraph"], limit: :infinity)
+      assert nt_str == ~s|#ProsemirrorEx.Model.NodeType<"paragraph", kind: textblock>|
+      assert byte_size(nt_str) < 100
+
+      mt_str = inspect(schema.marks["em"], limit: :infinity)
+      assert mt_str =~ "#ProsemirrorEx.Model.MarkType<\"em\", rank: "
+      assert byte_size(mt_str) < 100
+
+      cm_str = inspect(schema.nodes["paragraph"].content_match, limit: :infinity)
+      assert cm_str =~ "#ProsemirrorEx.Model.ContentMatch<valid_end: true, edges: "
+      assert cm_str =~ "\"text\""
+      assert byte_size(cm_str) < 150
+
+      doc_node =
+        Schema.node(schema, "doc", nil, [
+          Schema.node(schema, "paragraph", nil, [Schema.text(schema, "hi")])
+        ])
+
+      tr =
+        ProsemirrorEx.Transform.new(doc_node)
+        |> ProsemirrorEx.Transform.insert(3, Schema.text(schema, "!"))
+
+      tr_str = inspect(tr, limit: :infinity)
+      assert tr_str == ~s|#ProsemirrorEx.Transform<steps: 1, doc: doc(paragraph("hi!"))>|
+
+      map_str = inspect(tr.mapping, limit: :infinity)
+      assert map_str == "#ProsemirrorEx.Transform.Mapping<maps: 1, range: 0..1, mirrors: 0>"
+    end
   end
 
   describe "String.Chars protocol" do

@@ -1,15 +1,11 @@
 defmodule ProsemirrorEx.Tables.Cells do
-  @moduledoc """
-  Cell-level operations (`merge_cells`, `split_cell`, `split_cell_with_type`,
-  `set_cell_attr`, `toggle_header`, `toggle_header_row`, `toggle_header_column`,
-  `toggle_header_cell`, and `create_table`) for `ProsemirrorEx.Tables`, ported
-  from `prosemirror-tables`.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Model.{Fragment, Node, NodeType, ResolvedPos, Schema, Slice}
   alias ProsemirrorEx.Tables.Schema, as: TablesSchema
   alias ProsemirrorEx.Tables.{TableMap, Util}
-  alias ProsemirrorEx.Transform.{Mapping, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.Mapping
 
   @type pos_or_range :: integer() | {integer(), integer()}
   @type tr_input :: Transform.t() | Transform.transform_like()
@@ -379,10 +375,10 @@ defmodule ProsemirrorEx.Tables.Cells do
     else
       [cell_rel] = cells
       cell = Node.node_at(table, cell_rel)
-      cs = Map.get(cell.attrs || %{}, "colspan", 1)
-      rs = Map.get(cell.attrs || %{}, "rowspan", 1)
+      cs = Util.normalize_span(cell.attrs, "colspan")
+      rs = Util.normalize_span(cell.attrs, "rowspan")
 
-      if cs == 1 and rs == 1 do
+      if cs <= 1 and rs <= 1 do
         {:error, :cannot_split_unspanned_cell}
       else
         apply_split_cell(tr, ctx, cell_rel, cell, get_cell_type)

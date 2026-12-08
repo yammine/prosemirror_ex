@@ -6,13 +6,8 @@ defmodule ProsemirrorEx.Authority.ServerTest do
   alias ProsemirrorEx.Authority.Server
   alias ProsemirrorEx.Model.{Fragment, MarkType, Node, Schema, Slice}
 
-  alias ProsemirrorEx.Transform.{
-    AddMarkStep,
-    Mapping,
-    ReplaceStep,
-    Step,
-    Transform
-  }
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{AddMarkStep, Mapping, ReplaceStep, Step}
 
   defp make_schema, do: test_schema()
 
@@ -349,7 +344,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
       schema = make_schema()
       server = start_server(schema: schema)
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "client1", 0, [%{"invalid" => true}])
     end
 
@@ -370,13 +365,13 @@ defmodule ProsemirrorEx.Authority.ServerTest do
                Server.receive_steps(server, "c2", 1.0, [%{"invalid" => true}])
 
       # Non-list steps returns :invalid_step before deserialization
-      assert {:error, :invalid_step, _} =
+      assert {:error, {:invalid_step, _}} =
                Server.receive_steps(server, "c2", 1, "not_a_list")
 
       # Improper list steps returns :invalid_step cleanly without crashing GenServer
       improper = [%{"stepType" => "replace", "from" => 1, "to" => 1} | :bad_tail]
 
-      assert {:error, :invalid_step, "steps must be a list"} =
+      assert {:error, {:invalid_step, "steps must be a list"}} =
                Server.receive_steps(server, "c2", 1, improper)
 
       assert Process.alive?(server)
@@ -394,7 +389,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
 
       bad_step_json = ReplaceStep.to_json(ReplaceStep.new(100, 200, Slice.empty()))
 
-      assert {:error, :step_failed, _msg} =
+      assert {:error, {:step_failed, _msg}} =
                Server.receive_steps(server, "c1", 0, [bad_step_json])
     end
 
@@ -405,7 +400,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
 
       improper = [make_insert_step_json(schema, "!", 6) | :bad_tail]
 
-      assert {:error, :invalid_step, "steps must be a list"} =
+      assert {:error, {:invalid_step, "steps must be a list"}} =
                Server.receive_steps(server, "c1", 0, improper)
 
       assert Process.alive?(server)
@@ -658,7 +653,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         "slice" => %{"content" => [%{"type" => "blockquote"}]}
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [bad_replace])
 
       # ReplaceAroundStep with an invalid closed blockquote sibling alongside open wrapper
@@ -678,7 +673,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [bad_replace_around])
 
       assert Server.get_version(server) == 0
@@ -704,7 +699,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [bad_leaf_open])
 
       # openStart too deep for empty paragraph
@@ -719,7 +714,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [bad_empty_open])
 
       # ReplaceAroundStep with invalid openStart depth
@@ -737,7 +732,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [bad_around_open])
 
       # ReplaceAroundStep with out-of-bounds insert
@@ -751,7 +746,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         "slice" => %{"content" => [%{"type" => "blockquote"}]}
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [bad_around_insert])
 
       assert Server.get_version(server) == 0
@@ -774,7 +769,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [dup_replace])
 
       dup_replace_around = %{
@@ -795,7 +790,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [dup_replace_around])
 
       assert Server.get_version(server) == 0
@@ -818,7 +813,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [conflict_replace])
 
       conflict_replace_around = %{
@@ -839,7 +834,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [conflict_replace_around])
 
       assert Server.get_version(server) == 0
@@ -870,7 +865,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [valid_step, bad_step])
 
       assert Server.get_version(server) == 0
@@ -1008,12 +1003,12 @@ defmodule ProsemirrorEx.Authority.ServerTest do
               "ok" -> :ok
               "raise" -> raise "boom"
               "weird" -> :unexpected
-              _ -> {:error, :unauthorized, "blocked"}
+              _ -> {:error, {:unauthorized, "blocked"}}
             end
           end
         )
 
-      assert {:error, :unauthorized, "blocked"} =
+      assert {:error, {:unauthorized, "blocked"}} =
                Server.receive_steps(srv1, "bad", 0, [malformed])
 
       assert {:error, {:before_receive_failed, "boom"}} =
@@ -1096,7 +1091,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
 
       # Non-list steps, non-integer version, oversized batch, oversized step, and oversized IDs
       # must all be rejected by guardrails BEFORE before_receive ever runs.
-      assert {:error, :invalid_step, "steps must be a list"} =
+      assert {:error, {:invalid_step, "steps must be a list"}} =
                Server.receive_steps(server, "c1", 0, "not_a_list")
 
       assert {:error, :invalid_version} = Server.receive_steps(server, "c1", "0", [step_json])
@@ -1155,6 +1150,47 @@ defmodule ProsemirrorEx.Authority.ServerTest do
       assert {:ok, 2} =
                Server.receive_steps(default_srv, 42, 1, [make_insert_step_json(schema, "?", 7)],
                  idempotency_key: {:req, 42}
+               )
+
+      # H4: Oversized non-binary client_id / idempotency_key (maps, lists, tuples, atoms)
+      # cannot bypass :max_id_bytes
+      huge_map = %{"blob" => String.duplicate("x", 300)}
+      huge_list = List.duplicate("x", 100)
+      huge_tuple = {:payload, String.duplicate("y", 300)}
+      long_atom = :aaaaaaaaaaaaaaaaaaaa
+
+      for bad_id <- [huge_map, huge_list, huge_tuple] do
+        assert {:error, :invalid_client_id} =
+                 Server.receive_steps(default_srv, bad_id, 2, [step_json])
+
+        assert {:error, :invalid_idempotency_key} =
+                 Server.receive_steps(default_srv, "c1", 2, [step_json], idempotency_key: bad_id)
+
+        assert {:error, :invalid_client_id} =
+                 Server.transform(default_srv, bad_id, fn d -> Transform.new(d) end)
+
+        assert {:error, :invalid_idempotency_key} =
+                 Server.transform(default_srv, "c1", fn d -> Transform.new(d) end,
+                   idempotency_key: bad_id
+                 )
+      end
+
+      # Atom exceeding small max_id_bytes (16) is rejected, while short atom and integer pass
+      assert {:error, :invalid_client_id} =
+               Server.receive_steps(server, long_atom, 0, [step_json])
+
+      assert {:error, :invalid_idempotency_key} =
+               Server.receive_steps(server, "c1", 0, [step_json], idempotency_key: long_atom)
+
+      assert {:ok, 3} =
+               Server.receive_steps(
+                 default_srv,
+                 :short_atom,
+                 2,
+                 [
+                   make_insert_step_json(schema, "!", 8)
+                 ],
+                 idempotency_key: :ok_key
                )
     end
   end
@@ -1813,6 +1849,522 @@ defmodule ProsemirrorEx.Authority.ServerTest do
 
       refute log =~ secret
       refute log =~ "ProsemirrorEx.Model.Schema"
+    end
+
+    test "strict option validation rejects unknown options without raising on start_link/start/init and calls" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["opts"])])
+      step_json = make_insert_step_json(schema, "!", 5)
+
+      # start_link/1, start/1, and init/1 return {:error, {:unknown_options, ...}} / {:stop, ...}
+      assert {:error, {:unknown_options, [:bogus_opt]}} =
+               Server.start_link(schema: schema, doc: doc_node, bogus_opt: true)
+
+      assert {:error, {:unknown_options, [:typo_opt]}} =
+               Server.start(schema: schema, doc: doc_node, typo_opt: 123)
+
+      assert {:stop, {:unknown_options, [:direct_bad]}} =
+               Server.init(schema: schema, doc: doc_node, direct_bad: :nope)
+
+      # Non-keyword opts never raise either
+      assert {:error, {:invalid_option, :opts}} = Server.start(:not_a_keyword)
+
+      # All valid GenServer start options are allowed
+      uniq_name = :"authority_gen_opts_#{System.unique_integer([:positive])}"
+
+      assert {:ok, gen_srv} =
+               Server.start(
+                 schema: schema,
+                 doc: doc_node,
+                 name: uniq_name,
+                 timeout: 5_000,
+                 debug: [],
+                 spawn_opt: [],
+                 hibernate_after: 5_000
+               )
+
+      assert Process.whereis(uniq_name) == gen_srv
+      GenServer.stop(gen_srv)
+
+      # All 6 call APIs reject unknown options cleanly
+      srv = start_server(schema: schema, doc: doc_node)
+
+      assert {:error, {:unknown_options, [:extra]}} =
+               Server.receive_steps(srv, "c1", 0, [step_json], extra: true)
+
+      assert {:error, {:unknown_options, [:extra]}} =
+               Server.transform(srv, "srv", fn d -> Transform.new(d) end, extra: true)
+
+      assert {:error, {:unknown_options, [:extra]}} = Server.get_doc(srv, extra: true)
+      assert {:error, {:unknown_options, [:extra]}} = Server.get_version(srv, extra: true)
+      assert {:error, {:unknown_options, [:extra]}} = Server.first_version(srv, extra: true)
+      assert {:error, {:unknown_options, [:extra]}} = Server.steps_since(srv, 0, extra: true)
+    end
+
+    test "enforces configurable :max_depth on initial doc_json and received steps (H2)" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["ok"])])
+
+      leaf = %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "deep"}]}
+
+      build_nested = fn levels ->
+        Enum.reduce(1..levels, leaf, fn _, inner ->
+          %{"type" => "blockquote", "content" => [inner]}
+        end)
+      end
+
+      # Invalid :max_depth option is rejected
+      for bad <- [0, -5, "10"] do
+        assert {:error, {:invalid_option, :max_depth}} =
+                 Server.start(schema: schema, doc: doc_node, max_depth: bad)
+      end
+
+      # Deep doc_json (> default 128) rejected cleanly at start
+      deep_doc_json = %{"type" => "doc", "content" => [build_nested.(200)]}
+
+      assert {:error, msg} = Server.start(schema: schema, doc_json: deep_doc_json)
+      assert msg =~ "Maximum nesting depth (128) exceeded"
+
+      # Server with custom max_depth: 3 rejects deeper step slices and accepts shallow ones
+      srv = start_server(schema: schema, doc: doc_node, max_depth: 3)
+
+      too_deep_step = %{
+        "stepType" => "replace",
+        "from" => 0,
+        "to" => 0,
+        "slice" => %{"content" => [build_nested.(3)]}
+      }
+
+      assert {:error, {:invalid_step, step_msg}} =
+               Server.receive_steps(srv, "c1", 0, [too_deep_step])
+
+      assert step_msg =~ "Maximum nesting depth (3) exceeded"
+      assert Server.get_version(srv) == 0
+
+      ok_step = %{
+        "stepType" => "replace",
+        "from" => 0,
+        "to" => 0,
+        "slice" => %{"content" => [build_nested.(1)]}
+      }
+
+      assert {:ok, 1} = Server.receive_steps(srv, "c1", 0, [ok_step])
+    end
+  end
+
+  describe "context transforms (2-arity) and 3-tuple result metadata" do
+    test "2-arity transform receives atomic version, schema, and mapping_since context" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      server = start_server(schema: schema, doc: doc_node, max_history: 2)
+      assert :ok = Server.subscribe(server)
+
+      # Advance server by 2 steps so version is 2 and pos 6 shifts by +2
+      assert {:ok, 1} =
+               Server.receive_steps(server, "human", 0, [make_insert_step_json(schema, ">>", 1)])
+
+      assert {:ok, 2} =
+               Server.receive_steps(server, "human", 1, [make_insert_step_json(schema, "!", 8)])
+
+      # 2-arity transform inspects ctx atomically and returns {:ok, tr, result_meta}
+      assert {:ok, 3, %{mapped_pos: 8, prev_version: 2}} =
+               Server.transform(server, "ai", fn cur_doc, ctx ->
+                 assert ctx.version == 2
+                 assert ctx.schema == schema
+                 assert {:ok, %Mapping{} = mapping} = ctx.mapping_since.(0)
+                 assert {:error, :invalid_version} = ctx.mapping_since.(-1)
+                 assert {:error, :invalid_version} = ctx.mapping_since.(99)
+
+                 mapped_pos = Mapping.map(mapping, 6, -1)
+                 assert Mapping.map(mapping, 6, 1) == 9
+
+                 tr =
+                   Transform.new(cur_doc)
+                   |> Transform.insert(mapped_pos, Schema.text(ctx.schema, " world"))
+
+                 {:ok, tr, %{mapped_pos: mapped_pos, prev_version: ctx.version}}
+               end)
+
+      assert_receive {:authority_update, %{version: 3, steps: [_], client_ids: ["ai"]}}
+      {final_doc, 3} = Server.get_doc_node(server)
+      assert Node.text_content(final_doc) == ">>hello world!"
+
+      # Trimmed version inside ctx.mapping_since returns :history_unavailable
+      assert {:error, :history_unavailable} =
+               Server.transform(server, "ai", fn _cur_doc, ctx ->
+                 ctx.mapping_since.(0)
+               end)
+
+      assert Server.get_version(server) == 3
+    end
+
+    test "supports 3-tuple {:ok, tr, meta} for 1-arity, 2-arity, empty transforms, and nil meta" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      server = start_server(schema: schema, doc: doc_node)
+      assert :ok = Server.subscribe(server)
+
+      # 1-arity with 3-tuple metadata
+      assert {:ok, 1, :custom_meta} =
+               Server.transform(server, "srv", fn cur_doc ->
+                 tr = Transform.new(cur_doc) |> Transform.insert(6, Schema.text(schema, "!"))
+                 {:ok, tr, :custom_meta}
+               end)
+
+      assert_receive {:authority_update, %{version: 1}}
+
+      # Empty transform with nil metadata preserves 3-tuple shape without bumping version or broadcasting
+      assert {:ok, 1, nil} =
+               Server.transform(server, "srv", fn cur_doc, _ctx ->
+                 {:ok, Transform.new(cur_doc), nil}
+               end)
+
+      refute_receive {:authority_update, _}, 50
+
+      # Invalid transform inside 3-tuple and 3-arity fun rejected cleanly
+      assert {:error, :invalid_transform} =
+               Server.transform(server, "srv", fn _doc, _ctx -> {:ok, :not_a_tr, :meta} end)
+
+      assert {:error, :invalid_transform_fun} =
+               Server.transform(server, "srv", fn _doc, _ctx, _extra -> :bad end)
+
+      assert Server.get_version(server) == 1
+    end
+
+    test "preserves 3-tuple metadata on idempotent replay and handles eviction and telemetry" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      server = start_server(schema: schema, doc: doc_node, max_idempotency_keys: 2)
+      assert :ok = Server.subscribe(server)
+
+      unique_client = "ai-meta-#{System.unique_integer([:positive])}"
+      handler_id = "server-meta-telemetry-#{System.unique_integer([:positive])}"
+      parent = self()
+
+      :telemetry.attach_many(
+        handler_id,
+        [
+          [:prosemirror_ex, :authority_server, :transform, :start],
+          [:prosemirror_ex, :authority_server, :transform, :stop]
+        ],
+        &__MODULE__.handle_test_telemetry/4,
+        {parent, unique_client}
+      )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      calls = :counters.new(1, [])
+
+      assert {:ok, 1, %{cursor_pos: 7}} =
+               Server.transform(
+                 server,
+                 unique_client,
+                 fn cur_doc, _ctx ->
+                   :counters.add(calls, 1, 1)
+                   tr = Transform.new(cur_doc) |> Transform.insert(6, Schema.text(schema, "!"))
+                   {:ok, tr, %{cursor_pos: 7}}
+                 end,
+                 idempotency_key: "k-meta-1"
+               )
+
+      assert :counters.get(calls, 1) == 1
+      assert_receive {:authority_update, %{version: 1}}
+
+      assert_receive {:tr_telemetry, [:prosemirror_ex, :authority_server, :transform, :stop], _,
+                      %{client_id: ^unique_client, status: :ok, version: 1, step_count: 1}}
+
+      # Replay returns identical 3-tuple without re-running fun or broadcasting
+      assert {:ok, 1, %{cursor_pos: 7}} =
+               Server.transform(
+                 server,
+                 unique_client,
+                 fn _cur_doc, _ctx ->
+                   :counters.add(calls, 1, 1)
+                   raise "must not re-run"
+                 end,
+                 idempotency_key: "k-meta-1"
+               )
+
+      assert :counters.get(calls, 1) == 1
+      refute_receive {:authority_update, _}, 50
+
+      assert_receive {:tr_telemetry, [:prosemirror_ex, :authority_server, :transform, :stop], _,
+                      %{
+                        client_id: ^unique_client,
+                        status: :ok,
+                        version: 1,
+                        step_count: 0,
+                        idempotent_replay: true
+                      }}
+
+      # Different client reusing the key gets conflict
+      assert {:error, :idempotency_conflict} =
+               Server.transform(
+                 server,
+                 "other-client",
+                 fn d, _ctx -> Transform.new(d) end,
+                 idempotency_key: "k-meta-1"
+               )
+
+      # Evict k-meta-1 (max_idempotency_keys: 2) with two new keyed transforms
+      assert {:ok, 1, :m2} =
+               Server.transform(
+                 server,
+                 unique_client,
+                 fn d, _ctx -> {:ok, Transform.new(d), :m2} end,
+                 idempotency_key: "k-meta-2"
+               )
+
+      assert {:ok, 1, :m3} =
+               Server.transform(
+                 server,
+                 unique_client,
+                 fn d, _ctx -> {:ok, Transform.new(d), :m3} end,
+                 idempotency_key: "k-meta-3"
+               )
+
+      # Now k-meta-1 is evicted; reusing it without meta returns a 2-tuple and replays as 2-tuple
+      assert {:ok, 1} =
+               Server.transform(
+                 server,
+                 unique_client,
+                 fn d -> Transform.new(d) end,
+                 idempotency_key: "k-meta-1"
+               )
+
+      assert {:ok, 1} =
+               Server.transform(
+                 server,
+                 unique_client,
+                 fn _d -> raise "must not re-run" end,
+                 idempotency_key: "k-meta-1"
+               )
+    end
+  end
+
+  describe "direct inspection helpers: get_doc_node, mapping_since, rebase_steps, schema_fingerprint" do
+    defmodule DelayedHydrationStore do
+      @behaviour ProsemirrorEx.Authority.Store
+
+      @impl true
+      def init(opts), do: {:ok, opts}
+
+      @impl true
+      def load(opts) do
+        parent = Keyword.fetch!(opts, :parent)
+        send(parent, {:hydrate_started, self()})
+
+        receive do
+          {:release_hydrate, result} -> result
+        after
+          2_000 -> {:error, :timeout}
+        end
+      end
+
+      @impl true
+      def append_steps(_opts, _v, _steps, _cids), do: :ok
+    end
+
+    test "get_doc_node/1-2 returns canonical %Node{} and version without populating doc_json_cache" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      server = start_server(schema: schema, doc: doc_node)
+
+      assert :sys.get_state(server).doc_json_cache == nil
+      assert {%Node{} = returned_doc, 0} = Server.get_doc_node(server)
+      assert Node.eq(returned_doc, doc_node)
+      assert :sys.get_state(server).doc_json_cache == nil
+
+      assert {:ok, 1} =
+               Server.receive_steps(server, "c1", 0, [make_insert_step_json(schema, "!", 6)])
+
+      assert {%Node{} = updated_doc, 1} = Server.get_doc_node(server, timeout: 1_000)
+      assert Node.text_content(updated_doc) == "hello!"
+      assert :sys.get_state(server).doc_json_cache == nil
+
+      assert {:error, {:unknown_options, [:extra]}} = Server.get_doc_node(server, extra: true)
+    end
+
+    test "mapping_since/2-3 builds mappings and enforces version, history, and option bounds" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["hello"])])
+      server = start_server(schema: schema, doc: doc_node, max_history: 2)
+
+      assert {:ok, %Mapping{} = id_map} = Server.mapping_since(server, 0)
+      assert Mapping.map(id_map, 6) == 6
+
+      assert {:ok, 1} =
+               Server.receive_steps(server, "c1", 0, [make_insert_step_json(schema, "XX", 1)])
+
+      assert {:ok, %Mapping{} = map1} = Server.mapping_since(server, 0, timeout: 1_000)
+      assert Mapping.map(map1, 6) == 8
+
+      assert {:ok, 3} =
+               Server.receive_steps(server, "c2", 1, [
+                 make_insert_step_json(schema, "!", 8),
+                 make_insert_step_json(schema, "?", 9)
+               ])
+
+      assert {:error, :history_unavailable} = Server.mapping_since(server, 0)
+      assert {:error, :invalid_version} = Server.mapping_since(server, -1)
+      assert {:error, :invalid_version} = Server.mapping_since(server, 99)
+      assert {:error, :invalid_version} = Server.mapping_since(server, "1")
+
+      assert {:error, {:unknown_options, [:extra]}} =
+               Server.mapping_since(server, 1, extra: true)
+    end
+
+    test "rebase_steps/3-4 accepts Step structs, JSON maps, and mixed lists with max_depth enforcement" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["abcdef"])])
+      server = start_server(schema: schema, doc: doc_node, max_history: 4, max_depth: 3)
+
+      # Server deletes "bcd" (2..5)
+      s_del = ReplaceStep.new(2, 5, Slice.empty())
+      assert {:ok, 1} = Server.receive_steps(server, "srv", 0, [Step.to_json(s_del)])
+
+      # Client had 2 steps at version 0:
+      # 1. Replace "c" (3..4) with "XYZ" -> dropped because "bcd" was deleted
+      # 2. Insert "!" at original end (7 -> shifted to 9 after step 1's +2 net shift)
+      dropped_struct =
+        ReplaceStep.new(3, 4, Slice.new(Fragment.from(Schema.text(schema, "XYZ")), 0, 0))
+
+      surviving_struct =
+        ReplaceStep.new(9, 9, Slice.new(Fragment.from(Schema.text(schema, "!")), 0, 0))
+
+      # Struct input
+      assert {:ok, [rebased_from_struct]} =
+               Server.rebase_steps(server, 0, [dropped_struct, surviving_struct], timeout: 1_000)
+
+      # JSON map input produces identical rebased step
+      assert {:ok, [rebased_from_json]} =
+               Server.rebase_steps(server, 0, [
+                 Step.to_json(dropped_struct),
+                 Step.to_json(surviving_struct)
+               ])
+
+      assert Step.to_json(rebased_from_json) == Step.to_json(rebased_from_struct)
+
+      # Mixed [struct, json_map] input also works
+      assert {:ok, [rebased_from_mixed]} =
+               Server.rebase_steps(server, 0, [dropped_struct, Step.to_json(surviving_struct)])
+
+      assert Step.to_json(rebased_from_mixed) == Step.to_json(rebased_from_struct)
+
+      # Applying the rebased step converges cleanly
+      assert {:ok, 2} =
+               Server.receive_steps(server, "cli", 1, [Step.to_json(rebased_from_json)])
+
+      {final_doc, 2} = Server.get_doc_node(server)
+      assert Node.text_content(final_doc) == "aef!"
+
+      # Empty list succeeds while still validating version bounds
+      assert {:ok, []} = Server.rebase_steps(server, 2, [])
+      assert {:error, :invalid_version} = Server.rebase_steps(server, -1, [])
+      assert {:error, :invalid_version} = Server.rebase_steps(server, 99, [])
+
+      # Enforces server :max_depth (3) when decoding JSON step slices
+      leaf = %{"type" => "paragraph", "content" => [%{"type" => "text", "text" => "deep"}]}
+
+      deep_slice_node =
+        Enum.reduce(1..3, leaf, fn _, inner ->
+          %{"type" => "blockquote", "content" => [inner]}
+        end)
+
+      too_deep_step = %{
+        "stepType" => "replace",
+        "from" => 0,
+        "to" => 0,
+        "slice" => %{"content" => [deep_slice_node]}
+      }
+
+      assert {:error, {:invalid_step, msg}} = Server.rebase_steps(server, 2, [too_deep_step])
+      assert msg =~ "Maximum nesting depth (3) exceeded"
+
+      # Rejects malformed inputs without crashing GenServer
+      assert {:error, {:invalid_step, "steps must be a list"}} =
+               Server.rebase_steps(server, 2, :not_a_list)
+
+      assert {:error, {:invalid_step, "steps must be a list"}} =
+               Server.rebase_steps(server, 2, [surviving_struct | :bad_tail])
+
+      assert {:error, {:invalid_step, _}} = Server.rebase_steps(server, 2, [%{"bad" => true}])
+      assert {:error, {:invalid_step, _}} = Server.rebase_steps(server, 2, [doc_node])
+      assert {:error, {:invalid_step, _}} = Server.rebase_steps(server, 2, [123])
+      assert {:error, {:unknown_options, [:extra]}} = Server.rebase_steps(server, 2, [], extra: 1)
+      assert Process.alive?(server)
+
+      # Trimmed history returns :history_unavailable
+      for i <- 3..6 do
+        assert {:ok, ^i} =
+                 Server.receive_steps(server, "c", i - 1, [make_insert_step_json(schema, ".", 1)])
+      end
+
+      assert {:error, :history_unavailable} = Server.rebase_steps(server, 0, [])
+    end
+
+    test "schema_fingerprint/1-2 delegates to Schema.fingerprint/1 and rejects unknown opts" do
+      schema1 = make_schema()
+
+      schema2 =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "paragraph+"}},
+            {"paragraph", %{"content" => "text*"}},
+            {"text", %{}}
+          ],
+          "marks" => []
+        })
+
+      srv1a = start_server(schema: schema1, id: :fp_1a)
+      srv1b = start_server(schema: schema1, id: :fp_1b)
+      srv2 = start_server(schema: schema2, id: :fp_2)
+
+      fp1 = Server.schema_fingerprint(srv1a)
+      assert is_binary(fp1) and byte_size(fp1) > 0
+      assert fp1 == Schema.fingerprint(schema1)
+      assert Server.schema_fingerprint(srv1b, timeout: 1_000) == fp1
+      assert Server.schema_fingerprint(srv2) == Schema.fingerprint(schema2)
+      assert Server.schema_fingerprint(srv2) != fp1
+
+      assert {:error, {:unknown_options, [:extra]}} =
+               Server.schema_fingerprint(srv1a, extra: true)
+    end
+
+    test "inspection helpers queue cleanly during hydrate: :async and resolve once hydrated" do
+      schema = make_schema()
+      {doc_node, _} = doc([p(["async"])])
+      saved = %{doc_json: Node.to_json(doc_node), version: 4, steps: [], step_client_ids: []}
+
+      {:ok, srv} =
+        Server.start_link(
+          schema: schema,
+          hydrate: :async,
+          store: {DelayedHydrationStore, parent: self()}
+        )
+
+      assert_receive {:hydrate_started, ^srv}, 500
+
+      t_node = Task.async(fn -> Server.get_doc_node(srv) end)
+      t_map = Task.async(fn -> Server.mapping_since(srv, 4) end)
+      t_rebase = Task.async(fn -> Server.rebase_steps(srv, 4, []) end)
+      t_fp = Task.async(fn -> Server.schema_fingerprint(srv) end)
+
+      send(srv, {:release_hydrate, {:ok, saved}})
+
+      assert {hydrated_doc, 4} = Task.await(t_node, 1_000)
+      assert Node.eq(hydrated_doc, doc_node)
+      assert {:ok, %Mapping{}} = Task.await(t_map, 1_000)
+      assert {:ok, []} = Task.await(t_rebase, 1_000)
+      assert Task.await(t_fp, 1_000) == Schema.fingerprint(schema)
+
+      assert :ok = GenServer.stop(srv, :normal)
+    end
+  end
+
+  def handle_test_telemetry(event, measurements, meta, {target, client_id}) do
+    if meta[:client_id] == client_id do
+      send(target, {:tr_telemetry, event, measurements, meta})
     end
   end
 

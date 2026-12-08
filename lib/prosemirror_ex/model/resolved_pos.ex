@@ -13,6 +13,7 @@ defmodule ProsemirrorEx.Model.ResolvedPos do
   """
 
   alias ProsemirrorEx.Model.{Fragment, Mark, Node, NodeRange}
+  alias ProsemirrorEx.Model.RangeError, as: PmRangeError
 
   defstruct [:pos, :path, :parent_offset, :depth]
 
@@ -31,7 +32,7 @@ defmodule ProsemirrorEx.Model.ResolvedPos do
     doc_size = (doc.content || Fragment.empty()).size
 
     if pos < 0 or pos > doc_size do
-      raise ArgumentError, "Position #{pos} out of range"
+      raise PmRangeError, "Position #{pos} out of range"
     end
 
     resolve_loop(doc, [], 0, pos, pos)

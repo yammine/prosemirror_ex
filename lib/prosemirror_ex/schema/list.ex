@@ -4,7 +4,7 @@ defmodule ProsemirrorEx.Schema.List do
   providing list node specs (`ordered_list/0`, `bullet_list/0`, `list_item/0`),
   `add_list_nodes/2-4`, DOM rule metadata, and pure server-side list transforms:
 
-  - `wrap_in_list/3-5` & `wrap_range_in_list/3-4` (`wrapInList` / `wrapRangeInList`)
+  - `wrap_in_list/3-5` (`wrapInList`)
   - `split_list_item/3-4` (`splitListItem`)
   - `lift_list_item/3` (`liftListItem`)
   - `sink_list_item/3` (`sinkListItem`)
@@ -47,12 +47,13 @@ defmodule ProsemirrorEx.Schema.List do
     Utf16
   }
 
+  alias ProsemirrorEx.Transform
+
   alias ProsemirrorEx.Transform.{
     Mapping,
     Replace,
     ReplaceAroundStep,
     Structure,
-    Transform,
     TransformError
   }
 
@@ -304,26 +305,6 @@ defmodule ProsemirrorEx.Schema.List do
   end
 
   @doc """
-  Wrap the given `%ProsemirrorEx.Model.NodeRange{}` in a list of type `list_type`
-  with optional `attrs`.
-
-  Port of `wrapRangeInList` from `prosemirror-schema-list`.
-  """
-  @spec wrap_range_in_list(
-          Transform.transform_like(),
-          NodeRange.t(),
-          NodeType.t(),
-          map() | nil
-        ) :: transform_result()
-  def wrap_range_in_list(tr, range, list_type, attrs \\ nil)
-
-  def wrap_range_in_list(tr, %NodeRange{} = range, %NodeType{} = list_type, attrs) do
-    wrap_in_list(tr, range, list_type, attrs)
-  end
-
-  def wrap_range_in_list(_tr, _range, _list_type, _attrs), do: {:error, :invalid_range}
-
-  @doc """
   Split a non-empty textblock inside a list item by also splitting that list item.
 
   When called inside an empty trailing textblock of a nested list item, splits out
@@ -434,6 +415,10 @@ defmodule ProsemirrorEx.Schema.List do
   # ── Transform Implementation Helpers ─────────────────────────────────
 
   defp unwrap_or_raise!({:ok, tr}), do: tr
+
+  defp unwrap_or_raise!({:error, reason}) when is_binary(reason) do
+    raise TransformError, message: "List transform failed: #{reason}"
+  end
 
   defp unwrap_or_raise!({:error, reason}) do
     raise TransformError, message: "List transform failed: #{inspect(reason)}"
@@ -675,8 +660,8 @@ defmodule ProsemirrorEx.Schema.List do
     found =
       wrappers
       |> Enum.with_index(1)
-      |> Enum.find_value(0, fn {w, idx} ->
-        if w.type.name == list_type.name, do: idx
+      |> Enum.reduce(0, fn {w, idx}, acc ->
+        if w.type.name == list_type.name, do: idx, else: acc
       end)
 
     split_depth = length(wrappers) - found
@@ -1065,12 +1050,16 @@ defmodule ProsemirrorEx.Schema.List do
       end
 
     if can_sink? do
+      item_attrs = if NodeType.has_required_attrs?(item_type), do: node_before.attrs, else: nil
+
       inner =
-        if nested_before?, do: Fragment.from(NodeType.create(item_type)), else: Fragment.empty()
+        if nested_before?,
+          do: Fragment.from(NodeType.create(item_type, item_attrs)),
+          else: Fragment.empty()
 
       list_attrs = if NodeType.has_required_attrs?(parent.type), do: parent.attrs, else: nil
       list_node = NodeType.create(parent.type, list_attrs, inner)
-      outer = NodeType.create(item_type, nil, Fragment.from(list_node))
+      outer = NodeType.create(item_type, item_attrs, Fragment.from(list_node))
       open_start = if nested_before?, do: 3, else: 1
       slice = Slice.new(Fragment.from(outer), open_start, 0)
       before_pos = NodeRange.start(range)

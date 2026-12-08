@@ -4,7 +4,7 @@ defmodule ProsemirrorEx.Transform.MarkHelpersTest do
   import ProsemirrorEx.TestHelpers
 
   alias ProsemirrorEx.Model.{MarkType, Node, Schema}
-  alias ProsemirrorEx.Transform.Transform
+  alias ProsemirrorEx.Transform
 
   # ── Test helper: testTransform equivalent ──────────────────────────
 

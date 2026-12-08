@@ -1,8 +1,5 @@
 defmodule ProsemirrorEx.Changeset.Diff do
-  @moduledoc """
-  UTF-16-safe Myers O(ND) sequence diff and fragment diff helpers used by
-  `ProsemirrorEx.Changeset` and `ProsemirrorEx.Transform.Diff`.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Changeset.{Change, Span}
   alias ProsemirrorEx.Model.{Diff, Fragment, Mark, Node, Utf16}

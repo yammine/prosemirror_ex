@@ -150,12 +150,12 @@ defmodule ProsemirrorEx.Model.FragmentTest do
 
     test "raises on out of range index" do
       frag = Fragment.from_array([text_node("hi")])
-      assert_raise RuntimeError, fn -> Fragment.child(frag, 5) end
+      assert_raise ProsemirrorEx.Model.RangeError, fn -> Fragment.child(frag, 5) end
     end
 
     test "raises on negative index" do
       frag = Fragment.from_array([text_node("hi")])
-      assert_raise RuntimeError, fn -> Fragment.child(frag, -1) end
+      assert_raise ProsemirrorEx.Model.RangeError, fn -> Fragment.child(frag, -1) end
     end
   end
 
@@ -680,14 +680,14 @@ defmodule ProsemirrorEx.Model.FragmentTest do
           frag,
           0,
           frag.size,
+          [],
           fn node, _pos, _parent, _idx, acc ->
             if node.type.name == "paragraph" do
               {:skip, [node.type.name | acc]}
             else
               [node.text | acc]
             end
-          end,
-          []
+          end
         )
 
       assert Enum.reverse(seen) == ["paragraph", "paragraph"]
@@ -698,14 +698,14 @@ defmodule ProsemirrorEx.Model.FragmentTest do
           frag,
           0,
           frag.size,
+          nil,
           fn node, _pos, _parent, _idx, acc ->
             if PmNode.is_text(node) do
               {:halt, node.text}
             else
               acc
             end
-          end,
-          nil
+          end
         )
 
       assert halted == "ab"

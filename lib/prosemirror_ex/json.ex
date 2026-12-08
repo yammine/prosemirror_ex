@@ -114,17 +114,30 @@ defmodule ProsemirrorEx.JSON do
   @spec decode(iodata()) :: {:ok, term()} | {:error, term()}
   def decode(input) when is_binary(input) or is_list(input) do
     lib = library()
-    binary = if is_binary(input), do: input, else: IO.iodata_to_binary(input)
 
-    if function_exported?(lib, :decode, 1) do
-      lib.decode(binary)
-    else
-      try do
-        {:ok, lib.decode!(binary)}
-      rescue
-        e -> {:error, e}
-      end
+    case to_binary(input) do
+      {:ok, binary} ->
+        if function_exported?(lib, :decode, 1) do
+          lib.decode(binary)
+        else
+          try do
+            {:ok, lib.decode!(binary)}
+          rescue
+            e -> {:error, e}
+          end
+        end
+
+      {:error, _} = err ->
+        err
     end
+  end
+
+  defp to_binary(input) when is_binary(input), do: {:ok, input}
+
+  defp to_binary(input) when is_list(input) do
+    {:ok, IO.iodata_to_binary(input)}
+  rescue
+    e in ArgumentError -> {:error, {:invalid_input, Exception.message(e)}}
   end
 
   @doc """

@@ -1,134 +1,167 @@
-# Run with: mix run examples/schema_demo.exs
+# ProsemirrorEx v1.0.0 End-to-End Interactive Showcase Script
 #
-# Demonstrates ProsemirrorEx.Schema.Basic + Schema.List convenience APIs
-# versus hand-written Schema.new/1 maps.
+# Run with zero external runtime dependencies:
+#   mix run examples/schema_demo.exs
 
-alias ProsemirrorEx.Schema.{Basic, List}
-alias ProsemirrorEx.Model.{Schema, Node}
-
-banner = fn title ->
-  line = String.duplicate("─", 62)
-  IO.puts("\n#{line}\n  #{title}\n#{line}")
-end
-
-banner.("ProsemirrorEx — Schema.Basic + Schema.List Demo")
-
-item_content = "paragraph block*"
-list_group = "block"
-
-verbose_spec = %{
-  "nodes" => Basic.nodes() |> List.add_list_nodes(item_content, list_group),
-  "marks" => Basic.marks()
+alias ProsemirrorEx.{
+  Authority,
+  Builder,
+  Extract,
+  HTML,
+  Markdown,
+  Migration,
+  Search,
+  Tables,
+  Text,
+  Transform
 }
 
-banner.("BEFORE — verbose Schema.new/1 map")
+alias ProsemirrorEx.Model.{Node, Schema}
+alias ProsemirrorEx.Schema.Tiptap
+alias ProsemirrorEx.Transform.Step
 
-IO.puts("""
-Schema.new(%{
-  "nodes" => [
-    {"doc", %{"content" => "block+"}},
-    {"paragraph", %{"content" => "inline*", "group" => "block"}},
-    {"blockquote", %{"content" => "block+", "group" => "block", "defining" => true}},
-    {"horizontal_rule", %{"group" => "block"}},
-    {"heading", %{"content" => "inline*", "group" => "block", ...}},
-    {"code_block", %{"content" => "text*", "group" => "block", ...}},
-    {"text", %{"group" => "inline"}},
-    {"image", %{"group" => "inline", "inline" => true, ...}},
-    {"hard_break", %{"group" => "inline", "inline" => true}},
-    {"bullet_list", %{"content" => "list_item+", "group" => "block"}},
-    {"ordered_list", %{"content" => "list_item+", "group" => "block", ...}},
-    {"list_item", %{"content" => "#{item_content}", "defining" => true}}
-  ],
-  "marks" => [
-    {"link", %{...}},
-    {"em", %{}},
-    {"strong", %{}},
-    {"code", %{}}
-  ]
-})
-""")
+IO.puts("=== ProsemirrorEx v1.0.0 — Full-Stack Server-Side Showcase ===\n")
 
-IO.puts("Full spec (#{length(verbose_spec["nodes"])} nodes, #{length(verbose_spec["marks"])} marks):")
-IO.puts(inspect(verbose_spec, pretty: true, limit: :infinity, printable_limit: :infinity))
+# 1. Full Tiptap v3 + Extensions Schema + Deterministic SHA-256 Fingerprint
+schema = Tiptap.full_schema()
+Schema.register(:demo_tiptap_full, schema)
+fp = Schema.fingerprint(schema)
 
-banner.("AFTER — one-liner Basic + List composition")
+IO.puts("1. Schema.Tiptap.full_schema()")
 
-IO.puts("""
-alias ProsemirrorEx.Schema.{Basic, List}
-alias ProsemirrorEx.Model.Schema
+IO.puts(
+  "   Nodes (#{map_size(schema.nodes)}): #{schema.nodes |> Map.keys() |> Enum.sort() |> Enum.join(", ")}"
+)
 
-schema =
-  Schema.new(%{
-    "nodes" => Basic.nodes() |> List.add_list_nodes("#{item_content}", "#{list_group}"),
-    "marks" => Basic.marks()
-  })
+IO.puts(
+  "   Marks (#{map_size(schema.marks)}): #{schema.marks |> Map.keys() |> Enum.sort() |> Enum.join(", ")}"
+)
 
-# Without lists: Basic.schema()
-""")
+IO.puts("   SHA-256 fingerprint: #{fp}\n")
 
-schema = Schema.new(verbose_spec)
-
-banner.("Sample document built with the composed schema")
-
-em = Schema.mark(schema, "em")
-strong = Schema.mark(schema, "strong")
-
-doc =
-  Schema.node(schema, "doc", nil, [
-    Schema.node(schema, "heading", %{"level" => 1}, [
-      Schema.text(schema, "Schema.Basic + Schema.List Demo")
+# 2. Build a rich document with Builder & UTF-16 position tags
+{doc_v1, tags} =
+  Builder.node(schema, "doc", [
+    Builder.node(schema, "heading", %{"level" => 1}, ["ProsemirrorEx v1.0 Launch"]),
+    Builder.node(schema, "paragraph", [
+      "Pure Elixir rich text with ",
+      Builder.mark(schema, "bold", ["<a>zero runtime deps<b>"]),
+      " and OT collaboration."
     ]),
-    Schema.node(schema, "paragraph", nil, [
-      Schema.text(schema, "Plain text, "),
-      Schema.text(schema, "emphasized", [em]),
-      Schema.text(schema, ", and "),
-      Schema.text(schema, "bold", [strong]),
-      Schema.text(schema, ".")
-    ]),
-    Schema.node(schema, "blockquote", nil, [
-      Schema.node(schema, "paragraph", nil, [
-        Schema.text(schema, "A blockquote with a nested paragraph.")
-      ])
-    ]),
-    Schema.node(schema, "bullet_list", nil, [
-      Schema.node(schema, "list_item", nil, [
-        Schema.node(schema, "paragraph", nil, [Schema.text(schema, "First bullet")])
+    Builder.node(schema, "taskList", [
+      Builder.node(schema, "taskItem", %{"checked" => true}, [
+        Builder.node(schema, "paragraph", ["34 JS ProseMirror conformance tests"])
       ]),
-      Schema.node(schema, "list_item", nil, [
-        Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Second bullet")])
+      Builder.node(schema, "taskItem", %{"checked" => false}, [
+        Builder.node(schema, "paragraph", ["Publish v1.0.0 to Hex"])
       ])
     ]),
-    Schema.node(schema, "ordered_list", %{"order" => 1}, [
-      Schema.node(schema, "list_item", nil, [
-        Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Step one")])
-      ]),
-      Schema.node(schema, "list_item", nil, [
-        Schema.node(schema, "paragraph", nil, [Schema.text(schema, "Step two")])
-      ])
-    ]),
-    Schema.node(schema, "code_block", nil, [
-      Schema.text(schema, "def hello, do: :world")
-    ]),
-    Schema.node(schema, "horizontal_rule", nil, [])
+    Tables.create_table(schema, 2, 2, with_header_row: true)
   ])
 
-json =
-  doc
-  |> Node.to_json()
-  |> Jason.encode!(pretty: true)
+{:ok, _} = Node.validate(doc_v1)
 
-IO.puts(json)
+IO.puts("2. Builder + Transform + Invertible Undo")
+IO.puts("   Tagged span <a>..<b>: #{tags["a"]}..#{tags["b"]}")
 
-banner.("Composed schema — node types")
+tr =
+  Transform.new(doc_v1)
+  |> Transform.add_mark(
+    tags["a"],
+    tags["b"],
+    Schema.mark(schema, "highlight", %{"color" => "#fef08a"})
+  )
+  |> Tables.add_row_after!(doc_v1.content.size - 3)
 
-node_names = schema.nodes |> Map.keys() |> Enum.sort()
-IO.puts(Enum.join(node_names, ", "))
-IO.puts("(#{length(node_names)} total)")
+inv_tr = Transform.invert(tr)
+true = Node.eq(inv_tr.doc, doc_v1)
 
-banner.("Composed schema — mark types")
+IO.puts(
+  "   Applied #{length(Transform.steps(tr))} step(s); Transform.invert/1 restored original doc? #{Node.eq(inv_tr.doc, doc_v1)}\n"
+)
 
-mark_names = schema.marks |> Map.keys() |> Enum.sort()
-IO.puts(Enum.join(mark_names, ", "))
-IO.puts("(#{length(mark_names)} total)")
+# 3. Zero-dependency XSS-Safe HTML & Phoenix HEEx + GFM Markdown Round-Trip
+xss_html =
+  ~s|<p><strong>Audit:</strong> <script>alert(1)</script><img src="javascript:alert(1)" onerror="evil()"><a href="https://hexdocs.pm/prosemirror_ex">HexDocs</a></p>|
 
-banner.("Done — exit 0")
+{:ok, sanitized_doc} = HTML.parse(schema, xss_html)
+{:safe, heex_iodata} = HTML.to_heex(sanitized_doc)
+
+gfm = Markdown.to_markdown(tr.doc, schema: schema)
+{:ok, parsed_gfm} = Markdown.parse(schema, gfm)
+{:ok, diff_tr} = Transform.diff(doc_v1, parsed_gfm)
+
+IO.puts("3. XSS-Safe HTML/HEEx & GFM Markdown")
+IO.puts("   Sanitized HEEx: #{IO.iodata_to_binary(heex_iodata)}")
+IO.puts("   GFM Markdown (#{byte_size(gfm)} bytes):\n")
+IO.puts(gfm)
+
+IO.puts(
+  "\n   Transform.diff/2 computed #{length(Transform.steps(diff_tr))} minimal OT step(s).\n"
+)
+
+# 4. Cross-Mark Search & Replace, Plain Text Stats & RAG Sections
+{:ok, search_tr} =
+  Search.replace_all(Transform.new(tr.doc), "zero runtime deps", "0 required runtime deps")
+
+stats = Text.stats(search_tr.doc)
+sections = Extract.sections(search_tr.doc, max_chars: 200)
+
+IO.puts("4. Search, Text.stats/1 & Extract.sections/2 (RAG Chunks)")
+
+IO.puts(
+  "   Stats: #{stats.words} words, #{stats.chars} chars, ~#{stats.reading_time_minutes} min read"
+)
+
+IO.puts("   Extracted #{length(sections)} RAG section(s):")
+
+for sec <- sections do
+  IO.puts("   - #{inspect(sec.path)} UTF-16 [#{sec.from}..#{sec.to}] (#{sec.char_count} chars)")
+end
+
+# 5. Collaborative Authority + Wire JSON Serialization (stdlib JSON!)
+auth0 = Authority.new(schema, doc_v1)
+{:ok, auth1} = Authority.receive_steps(auth0, "alice", 0, Transform.steps(tr))
+step_wire_json = tr |> Transform.steps() |> hd() |> Step.to_json() |> JSON.encode!()
+
+IO.puts("\n5. Collaborative Authority & Stdlib JSON Wire Format")
+IO.puts("   Authority version: v#{Authority.version(auth1)}")
+IO.puts("   First OT step JSON: #{step_wire_json}\n")
+
+# 6. Composable Schema Migration (v0 JSON -> v1.0 Tiptap Schema)
+legacy_v0 = %{
+  "type" => "doc",
+  "content" => [
+    %{
+      "type" => "callout",
+      "content" => [
+        %{
+          "type" => "paragraph",
+          "content" => [
+            %{
+              "type" => "text",
+              "text" => "Upcasted cleanly!",
+              "marks" => [%{"type" => "strike_through"}]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+
+{:ok, migrated} =
+  Migration.migrate(
+    legacy_v0,
+    [
+      Migration.rename_node("callout", "blockquote"),
+      Migration.rename_mark("strike_through", "strike")
+    ],
+    schema
+  )
+
+IO.puts("6. Schema Migration")
+IO.puts("   Migrated HTML: #{HTML.to_html(migrated)}")
+IO.puts("\n=== Done! All ProsemirrorEx v1.0.0 subsystems verified cleanly. ===")
+
+Schema.unregister(:demo_tiptap_full)

@@ -579,23 +579,23 @@ defmodule ProsemirrorEx.Model.SchemaTest do
       assert hd(result).type.name == "strong"
     end
 
-    test "is_in_set finds mark" do
+    test "find_in_set finds mark" do
       schema = test_schema()
       em = schema.marks["em"]
       em_mark = MarkType.create(em)
       set = [em_mark]
 
-      assert MarkType.is_in_set(em, set) == em_mark
+      assert MarkType.find_in_set(em, set) == em_mark
     end
 
-    test "is_in_set returns nil when not found" do
+    test "find_in_set returns nil when not found" do
       schema = test_schema()
       em = schema.marks["em"]
       strong = schema.marks["strong"]
       strong_mark = MarkType.create(strong)
       set = [strong_mark]
 
-      assert MarkType.is_in_set(em, set) == nil
+      assert MarkType.find_in_set(em, set) == nil
     end
   end
 
@@ -1396,6 +1396,273 @@ defmodule ProsemirrorEx.Model.SchemaTest do
           Schema.register(key, bad)
         end
       end
+    end
+  end
+
+  describe "Schema.fingerprint/1" do
+    alias ProsemirrorEx.Schema.{Basic, Tiptap}
+    alias ProsemirrorEx.Tables.Schema, as: TablesSchema
+
+    test "returns a deterministic 64-character lowercase SHA-256 hex digest" do
+      fp1 = Schema.fingerprint(Basic.schema())
+      fp2 = Schema.fingerprint(Basic.schema())
+
+      assert is_binary(fp1)
+      assert byte_size(fp1) == 64
+      assert Regex.match?(~r/\A[0-9a-f]{64}\z/, fp1)
+      assert fp1 == fp2
+    end
+
+    test "is independent of toDOM, parseDOM, and leafText functions" do
+      assert Schema.fingerprint(Basic.schema()) == Schema.fingerprint(Basic.schema(dom: true))
+      assert Schema.fingerprint(Tiptap.schema()) == Schema.fingerprint(Tiptap.schema(dom: true))
+
+      assert Schema.fingerprint(Tiptap.full_schema()) ==
+               Schema.fingerprint(Tiptap.full_schema(dom: true))
+
+      snake_no_dom =
+        Schema.new(%{
+          "nodes" => Basic.nodes() |> TablesSchema.add_table_nodes(table_group: "block"),
+          "marks" => Basic.marks()
+        })
+
+      snake_dom =
+        Schema.new(%{
+          "nodes" =>
+            Basic.nodes(dom: true)
+            |> TablesSchema.add_table_nodes(table_group: "block", dom: true),
+          "marks" => Basic.marks(dom: true)
+        })
+
+      assert Schema.fingerprint(snake_no_dom) == Schema.fingerprint(snake_dom)
+
+      plain_custom =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "paragraph+"}},
+            {"paragraph", %{"content" => "inline*", "group" => "block"}},
+            {"text", %{"group" => "inline"}},
+            {"badge", %{"inline" => true, "group" => "inline", "atom" => true}}
+          ],
+          "marks" => [{"em", %{}}]
+        })
+
+      dom_custom =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "paragraph+"}},
+            {"paragraph",
+             %{
+               "content" => "inline*",
+               "group" => "block",
+               "toDOM" => fn _ -> ["p", 0] end,
+               "parseDOM" => [%{"tag" => "p"}]
+             }},
+            {"text", %{"group" => "inline"}},
+            {"badge",
+             %{
+               "inline" => true,
+               "group" => "inline",
+               "atom" => true,
+               "leafText" => fn _ -> "[badge]" end,
+               "toDOM" => fn _ -> ["span", "badge"] end,
+               "parseDOM" => [%{"tag" => "span.badge"}]
+             }}
+          ],
+          "marks" => [
+            {"em", %{"toDOM" => ["em", 0], "parseDOM" => [%{"tag" => "em"}]}}
+          ]
+        })
+
+      assert Schema.fingerprint(plain_custom) == Schema.fingerprint(dom_custom)
+    end
+
+    test "changes when topNode, node/mark order, content, flags, or attributes change" do
+      base_nodes = [
+        {"doc", %{"content" => "block+"}},
+        {"paragraph", %{"content" => "inline*", "group" => "block"}},
+        {"box",
+         %{
+           "content" => "inline*",
+           "group" => "block",
+           "attrs" => %{"a" => %{"default" => 1}, "b" => %{"default" => nil}}
+         }},
+        {"text", %{"group" => "inline"}}
+      ]
+
+      base_marks = [
+        {"em", %{"group" => "style"}},
+        {"strong", %{"group" => "style", "attrs" => %{"weight" => %{"default" => 700}}}}
+      ]
+
+      base = Schema.new(%{"nodes" => base_nodes, "marks" => base_marks})
+      base_fp = Schema.fingerprint(base)
+
+      # Reordering nodes changes fingerprint
+      reordered_nodes =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"box",
+             %{
+               "content" => "inline*",
+               "group" => "block",
+               "attrs" => %{"a" => %{"default" => 1}, "b" => %{"default" => nil}}
+             }},
+            {"paragraph", %{"content" => "inline*", "group" => "block"}},
+            {"text", %{"group" => "inline"}}
+          ],
+          "marks" => base_marks
+        })
+
+      assert Schema.fingerprint(reordered_nodes) != base_fp
+
+      # Reordering marks changes fingerprint
+      reordered_marks =
+        Schema.new(%{"nodes" => base_nodes, "marks" => Enum.reverse(base_marks)})
+
+      assert Schema.fingerprint(reordered_marks) != base_fp
+
+      # Changing topNode changes fingerprint
+      custom_top =
+        Schema.new(%{
+          "topNode" => "root",
+          "nodes" => [
+            {"root", %{"content" => "block+"}},
+            {"paragraph", %{"content" => "inline*", "group" => "block"}},
+            {"text", %{"group" => "inline"}}
+          ]
+        })
+
+      doc_top =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "block+"}},
+            {"paragraph", %{"content" => "inline*", "group" => "block"}},
+            {"text", %{"group" => "inline"}}
+          ]
+        })
+
+      assert Schema.fingerprint(custom_top) != Schema.fingerprint(doc_top)
+
+      # Changing node content, group, inline, atom, marks, defining, isolating, code, whitespace
+      variants = [
+        put_in_node(base_nodes, "doc", %{"content" => "paragraph+"}),
+        put_in_node(base_nodes, "box", %{"group" => "block extra"}),
+        put_in_node(base_nodes, "box", %{"inline" => true, "group" => "inline"}),
+        put_in_node(base_nodes, "box", %{"atom" => true}),
+        put_in_node(base_nodes, "box", %{"marks" => ""}),
+        put_in_node(base_nodes, "box", %{"defining" => true}),
+        put_in_node(base_nodes, "box", %{"isolating" => true}),
+        put_in_node(base_nodes, "box", %{"code" => true}),
+        put_in_node(base_nodes, "box", %{"whitespace" => "pre"}),
+        # Attribute default value change
+        put_in_node(base_nodes, "box", %{
+          "attrs" => %{"a" => %{"default" => 2}, "b" => %{"default" => nil}}
+        }),
+        # Required attr (no default) vs default: nil must differ!
+        put_in_node(base_nodes, "box", %{
+          "attrs" => %{"a" => %{"default" => 1}, "b" => %{}}
+        }),
+        # Attribute string validate change
+        put_in_node(base_nodes, "box", %{
+          "attrs" => %{
+            "a" => %{"default" => 1, "validate" => "number"},
+            "b" => %{"default" => nil}
+          }
+        })
+      ]
+
+      for variant_nodes <- variants do
+        s = Schema.new(%{"nodes" => variant_nodes, "marks" => base_marks})
+        assert Schema.fingerprint(s) != base_fp
+      end
+
+      # Mark excludes, spanning, inclusive, group, and attr changes
+      mark_variants = [
+        put_in_node(base_marks, "em", %{"excludes" => ""}),
+        put_in_node(base_marks, "em", %{"spanning" => false}),
+        put_in_node(base_marks, "em", %{"inclusive" => false}),
+        put_in_node(base_marks, "em", %{"group" => "other"}),
+        put_in_node(base_marks, "strong", %{"attrs" => %{"weight" => %{"default" => 600}}})
+      ]
+
+      for variant_marks <- mark_variants do
+        s = Schema.new(%{"nodes" => base_nodes, "marks" => variant_marks})
+        assert Schema.fingerprint(s) != base_fp
+      end
+    end
+
+    test "distinguishes Basic, Tiptap, Tiptap.full_schema, and snake vs camelCase tables" do
+      basic_fp = Schema.fingerprint(Basic.schema())
+      tiptap_fp = Schema.fingerprint(Tiptap.schema())
+      full_fp = Schema.fingerprint(Tiptap.full_schema())
+
+      snake_tables =
+        Schema.new(%{
+          "nodes" => Basic.nodes() |> TablesSchema.add_table_nodes(table_group: "block"),
+          "marks" => Basic.marks()
+        })
+
+      camel_tables =
+        Schema.new(%{
+          "nodes" =>
+            Basic.nodes()
+            |> TablesSchema.add_table_nodes(table_group: "block", naming: :camel_case),
+          "marks" => Basic.marks()
+        })
+
+      fps = [
+        basic_fp,
+        tiptap_fp,
+        full_fp,
+        Schema.fingerprint(snake_tables),
+        Schema.fingerprint(camel_tables)
+      ]
+
+      assert length(Enum.uniq(fps)) == length(fps)
+    end
+
+    test "handles nested map defaults deterministically and works on doc.type.schema" do
+      s1 =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "paragraph+"}},
+            {"paragraph",
+             %{
+               "content" => "text*",
+               "attrs" => %{"meta" => %{"default" => %{"z" => 1, "a" => [true, 2.0]}}}
+             }},
+            {"text", %{}}
+          ]
+        })
+
+      s2 =
+        Schema.new(%{
+          "nodes" => [
+            {"doc", %{"content" => "paragraph+"}},
+            {"paragraph",
+             %{
+               "content" => "text*",
+               "attrs" => %{"meta" => %{"default" => %{"a" => [true, 2.0], "z" => 1}}}
+             }},
+            {"text", %{}}
+          ]
+        })
+
+      assert Schema.fingerprint(s1) == Schema.fingerprint(s2)
+
+      doc = Schema.node(s1, "doc", nil, [Schema.node(s1, "paragraph")])
+      core_fp = Schema.fingerprint(doc.type.schema)
+      assert byte_size(core_fp) == 64
+      assert Regex.match?(~r/\A[0-9a-f]{64}\z/, core_fp)
+    end
+
+    defp put_in_node(entries, target_name, extra_spec) do
+      Enum.map(entries, fn
+        {^target_name, spec} -> {target_name, Map.merge(spec, extra_spec)}
+        other -> other
+      end)
     end
   end
 end

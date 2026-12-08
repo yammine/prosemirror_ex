@@ -25,6 +25,8 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
 
   alias ProsemirrorEx.Schema.{Basic, List}
 
+  alias ProsemirrorEx.Transform
+
   alias ProsemirrorEx.Transform.{
     AttrStep,
     DocAttrStep,
@@ -34,7 +36,6 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
     Step,
     StepMap,
     StepResult,
-    Transform,
     TransformError
   }
 
@@ -51,8 +52,8 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
           Schema.node(schema, "paragraph", nil, [Schema.text(schema, "abc")])
         ])
 
-      assert_raise ArgumentError, fn -> Node.resolve(doc, -1) end
-      assert_raise ArgumentError, fn -> Node.resolve(doc, doc.content.size + 1) end
+      assert_raise RangeError, fn -> Node.resolve(doc, -1) end
+      assert_raise RangeError, fn -> Node.resolve(doc, doc.content.size + 1) end
       assert_raise ArgumentError, fn -> Node.resolve(doc, "1") end
       assert_raise RangeError, fn -> Fragment.find_index(doc.content, -1) end
       assert_raise RangeError, fn -> Fragment.find_index(doc.content, doc.content.size + 1) end
@@ -327,7 +328,7 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
         assert match?(%StepResult{doc: nil, failed: msg} when is_binary(msg), outcome) or
                  match?({:raised, _}, outcome)
 
-        assert {:error, :step_failed, msg} = Authority.receive_steps(auth, "c1", 0, [step])
+        assert {:error, {:step_failed, msg}} = Authority.receive_steps(auth, "c1", 0, [step])
         assert is_binary(msg)
         assert Authority.version(auth) == 0
         assert Node.eq(Authority.doc(auth), doc)
@@ -367,7 +368,7 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
 
       doc_attr_auth = Authority.new(doc_attr_schema, doc_with_title)
 
-      assert {:error, :step_failed, doc_err_msg} =
+      assert {:error, {:step_failed, doc_err_msg}} =
                Authority.receive_steps(doc_attr_auth, "c1", 0, [bad_doc_type_step])
 
       assert is_binary(doc_err_msg)
@@ -1015,7 +1016,7 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
       ]
 
       for bad_step_json <- malicious_steps do
-        assert {:error, reason, _msg} =
+        assert {:error, {reason, _msg}} =
                  Server.receive_steps(server, "attacker", 0, [bad_step_json])
 
         assert reason in [:invalid_step, :step_failed]
@@ -1066,7 +1067,7 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
         }
       }
 
-      assert {:error, reason, _msg} =
+      assert {:error, {reason, _msg}} =
                Server.receive_steps(excl_server, "attacker", 0, [conflicting_mark_step])
 
       assert reason in [:invalid_step, :step_failed]
@@ -1108,7 +1109,8 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
       assert {:error, :invalid_version} = Server.receive_steps(server, "c1", 0.0, [])
 
       # Non-list steps_json
-      assert {:error, :invalid_step, _} = Server.receive_steps(server, "c1", 0, %{"bad" => true})
+      assert {:error, {:invalid_step, _}} =
+               Server.receive_steps(server, "c1", 0, %{"bad" => true})
 
       # Batch exceeding max_history is rejected before step deserialization
       assert {:error, :batch_too_large} =
@@ -1116,7 +1118,7 @@ defmodule ProsemirrorEx.E2E.Tier2CoreBoundariesTest do
 
       # Valid out-of-range step fails cleanly
       oob_step = Step.to_json(ReplaceStep.new(500, 500, Slice.empty()))
-      assert {:error, :step_failed, _} = Server.receive_steps(server, "c1", 0, [oob_step])
+      assert {:error, {:step_failed, _}} = Server.receive_steps(server, "c1", 0, [oob_step])
 
       # steps_since invalid bounds
       assert {:error, :invalid_version} = Server.steps_since(server, -1)

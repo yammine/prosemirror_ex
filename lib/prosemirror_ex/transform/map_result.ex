@@ -15,24 +15,24 @@ defmodule ProsemirrorEx.Transform.MapResult do
   defstruct [:pos, :del_info, :recover]
 
   @type t :: %__MODULE__{
-          pos: non_neg_integer(),
+          pos: integer(),
           del_info: non_neg_integer(),
           recover: non_neg_integer() | nil
         }
 
-  @doc "Bitmask constant for deletion before."
+  @doc false
   @spec del_before() :: non_neg_integer()
   def del_before, do: @del_before
 
-  @doc "Bitmask constant for deletion after."
+  @doc false
   @spec del_after() :: non_neg_integer()
   def del_after, do: @del_after
 
-  @doc "Bitmask constant for deletion across."
+  @doc false
   @spec del_across() :: non_neg_integer()
   def del_across, do: @del_across
 
-  @doc "Bitmask constant for deletion on the queried side."
+  @doc false
   @spec del_side() :: non_neg_integer()
   def del_side, do: @del_side
 

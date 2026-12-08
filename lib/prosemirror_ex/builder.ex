@@ -19,6 +19,17 @@ defmodule ProsemirrorEx.Builder do
             ProsemirrorEx.Builder.mark(schema, "bold", ["<a>world<b>"])
           ])
         ])
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.Builder
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> schema = Tiptap.schema()
+      iex> {doc, tags} = Builder.node(schema, "doc", [Builder.node(schema, "paragraph", ["Hello <a>world<b>"])])
+      iex> tags
+      %{"a" => 7, "b" => 12}
+      iex> ProsemirrorEx.Model.Node.text_content(doc)
+      "Hello world"
   """
 
   alias ProsemirrorEx.Model.{Fragment, Mark, MarkType, Node, NodeType, Schema, Utf16}
@@ -47,12 +58,6 @@ defmodule ProsemirrorEx.Builder do
     base = build_base_builders(schema)
     apply_custom_specs(base, schema, specs)
   end
-
-  @doc """
-  Alias for `builders/2`.
-  """
-  @spec for_schema(Schema.t(), Enumerable.t() | nil) :: %{String.t() => function()}
-  def for_schema(%Schema{} = schema, specs \\ %{}), do: builders(schema, specs)
 
   @doc """
   Builds a node of `type_name` in `schema` with default attrs and no children.

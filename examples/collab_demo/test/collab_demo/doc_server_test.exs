@@ -3,7 +3,8 @@ defmodule CollabDemo.DocServerTest do
 
   alias CollabDemo.DocServer
   alias ProsemirrorEx.Model.{Node, Schema}
-  alias ProsemirrorEx.Transform.{Step, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.Step
 
   defp insert_text_step(schema, doc, pos, text) do
     tr = Transform.new(doc) |> Transform.insert(pos, Schema.text(schema, text))
@@ -27,7 +28,14 @@ defmodule CollabDemo.DocServerTest do
     test "builds Tiptap StarterKit schema with camelCase wire names and expected attrs" do
       schema = DocServer.build_schema()
 
-      assert Map.keys(schema.marks) |> Enum.sort() == ["bold", "code", "italic", "strike"]
+      assert Map.keys(schema.marks) |> Enum.sort() == [
+               "bold",
+               "code",
+               "italic",
+               "link",
+               "strike",
+               "underline"
+             ]
 
       ordered_list = schema.nodes["orderedList"]
       assert ordered_list != nil
@@ -244,10 +252,10 @@ defmodule CollabDemo.DocServerTest do
       assert {:error, :invalid_version} = DocServer.receive_steps(server, "c1", 99, [])
       assert {:error, :invalid_version} = DocServer.receive_steps(server, "c1", "0", [])
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                DocServer.receive_steps(server, "c1", 0, [%{"stepType" => "nonexistent"}])
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                DocServer.receive_steps(server, "c1", 0, "not-a-list")
     end
 

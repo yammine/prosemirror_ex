@@ -1,0 +1,113 @@
+# ProsemirrorEx v1.0.0 Interactive Tour
+
+```elixir
+Mix.install([
+  {:prosemirror_ex, "~> 1.0"}
+])
+```
+
+## 1. Schemas & Deterministic Fingerprinting
+
+`ProsemirrorEx.Schema.Tiptap.full_schema/0` mirrors `@tiptap/starter-kit` v3 plus
+`image`, `taskList`/`taskItem`, `highlight`, `mention`, and camelCase `table` —
+with zero required runtime dependencies.
+
+```elixir
+alias ProsemirrorEx.{
+  Authority,
+  Builder,
+  Extract,
+  HTML,
+  Markdown,
+  Migration,
+  Search,
+  Tables,
+  Text,
+  Transform
+}
+
+alias ProsemirrorEx.Authority.{Server, StreamSession}
+alias ProsemirrorEx.Model.{Node, Schema}
+alias ProsemirrorEx.Schema.Tiptap
+
+schema = Tiptap.full_schema()
+Schema.register(:livebook_tiptap, schema)
+
+%{
+  nodes: map_size(schema.nodes),
+  marks: map_size(schema.marks),
+  fingerprint: Schema.fingerprint(schema)
+}
+```
+
+## 2. GFM Markdown, Tables & XSS-Safe HEEx
+
+```elixir
+markdown = """
+# ProsemirrorEx v1.0.0
+
+Zero-dependency ProseMirror & Tiptap engine for **Elixir**.
+
+- [x] 34 cross-language JS conformance tests
+- [x] GFM tables & task lists
+- [ ] Deploy your app
+
+| Subsystem | Runtime Deps |
+| --- | --- |
+| `HTML.to_heex/1` | 0 |
+| `Markdown.parse/2` | 0 |
+| `Authority.Server` | 0 |
+"""
+
+{:ok, doc} = Markdown.parse(schema, markdown)
+{:safe, heex} = HTML.to_heex(doc)
+
+%{
+  stats: Text.stats(doc),
+  toc: Extract.toc(doc),
+  rag_sections: Extract.sections(doc, max_chars: 160),
+  heex_html: IO.iodata_to_binary(heex)
+}
+```
+
+## 3. Minimal Diffing, Invertible Undo & Cross-Mark Search
+
+```elixir
+{:ok, tr} = Search.replace_all(Transform.new(doc), "Elixir", "Elixir + OTP")
+{:ok, diff_tr} = Transform.diff(doc, tr.doc)
+inv_tr = Transform.invert(diff_tr)
+
+%{
+  minimal_steps: length(Transform.steps(diff_tr)),
+  restored_identically?: Node.eq(inv_tr.doc, doc)
+}
+```
+
+## 4. Race-Free AI Streaming Over `Authority.Server`
+
+```elixir
+{:ok, server} = Server.start_link(schema: schema, doc: doc)
+{_, _} = Server.get_doc_node(server)
+
+# Append an empty paragraph slot for the AI co-author
+{:ok, _v, %{pos: insert_pos}} =
+  Server.transform(server, "ai-setup", fn cur_doc, %{schema: s} ->
+    p = Schema.node(s, "paragraph")
+    pos = cur_doc.content.size
+    {:ok, Transform.new(cur_doc) |> Transform.insert(pos, p), %{pos: pos + 1}}
+  end)
+
+chunks = ["## AI Note\n\n", "- [x] Streamed via ", "**`StreamSession`**!"]
+
+{:ok, session} =
+  StreamSession.stream(server, "ai-coauthor", insert_pos, chunks, format: :markdown)
+
+{final_doc, final_version} = Server.get_doc_node(server)
+GenServer.stop(server)
+
+%{
+  version: final_version,
+  status: session.status,
+  markdown: Markdown.to_markdown(final_doc, schema: schema)
+}
+```

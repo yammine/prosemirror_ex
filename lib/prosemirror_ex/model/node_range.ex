@@ -8,6 +8,7 @@ defmodule ProsemirrorEx.Model.NodeRange do
 
   alias ProsemirrorEx.Model.{Node, ResolvedPos}
 
+  @enforce_keys [:from, :to, :depth]
   defstruct [:from, :to, :depth]
 
   @type t :: %__MODULE__{

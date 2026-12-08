@@ -7,6 +7,7 @@ defmodule ProsemirrorEx.Changeset.Span do
   Ports `Span` from `prosemirror-changeset`.
   """
 
+  @enforce_keys [:length, :data]
   defstruct [:length, :data]
 
   @type combine_fun :: (term(), term() -> term()) | nil

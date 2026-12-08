@@ -1,18 +1,5 @@
 defmodule ProsemirrorEx.Tables.Schema do
-  @moduledoc """
-  Table node specifications and DOM rule metadata for `ProsemirrorEx.Tables`,
-  ported from `prosemirror-tables`.
-
-  Defines `"table"`, `"table_row"`, `"table_cell"`, and `"table_header"` node
-  specs with `"tableRole"` metadata and attribute `"validate"` rules
-  (`"colspan"`, `"rowspan"`, `"colwidth"`).
-
-  To keep compiled `%ProsemirrorEx.Model.Schema{}` ETF payloads compact,
-  `"toDOM"` and `"parseDOM"` rules are omitted by default (`dom: false`) because
-  `ProsemirrorEx.HTML` already provides built-in table DOM fallbacks. Pass
-  `dom: true` to embed `"toDOM"` and `"parseDOM"` directly into the node specs,
-  or call `to_dom/0`, `parse_dom/0`, and `dom_nodes/0` separately.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Model.{NodeType, Schema}
 
@@ -22,15 +9,17 @@ defmodule ProsemirrorEx.Tables.Schema do
   @doc """
   Return table node specifications as `[{name, spec}]` tuples.
 
-  Accepted options (keyword list or map, snake_case or camelCase keys):
-  - `:table_group` / `"tableGroup"` — optional `"group"` string on `"table"`
-    (default `nil`)
-  - `:cell_content` / `"cellContent"` — content expression for `"table_cell"`
-    and `"table_header"` (default `"block+"`)
-  - `:cell_attributes` / `"cellAttributes"` — map of extra attribute specs
-    merged into `"table_cell"` and `"table_header"` `"attrs"` (default `%{}`)
+  Accepted options (keyword list or map with snake_case atom keys):
+  - `:table_group` — optional `"group"` string on `"table"` (default `nil`)
+  - `:cell_content` — content expression for table cells and header cells
+    (default `"block+"`)
+  - `:cell_attributes` — map of extra attribute specs merged into cell and
+    header cell `"attrs"` (default `%{}`)
   - `:dom` — when `true`, embeds `"toDOM"` and `"parseDOM"` rules in the
     returned specs (default `false`)
+  - `:naming` — `:snake_case` (default, emitting `"table"`, `"table_row"`,
+    `"table_cell"`, `"table_header"`) or `:camel_case` (emitting `"table"`,
+    `"tableRow"`, `"tableCell"`, `"tableHeader"`)
   """
   @spec table_nodes(options()) :: [schema_entry()]
   def table_nodes(opts \\ []) do
@@ -39,34 +28,36 @@ defmodule ProsemirrorEx.Tables.Schema do
     cell_content = normalized.cell_content
     cell_attributes = normalized.cell_attributes
     embed_dom? = normalized.dom
+    naming = normalized.naming
 
+    {table_name, row_name, cell_name, header_name} = table_node_names(naming)
     extra_attrs = build_extra_attrs(cell_attributes)
 
     cell_attrs =
       Map.merge(
         %{
-          "colspan" => %{"default" => 1, "validate" => "number"},
-          "rowspan" => %{"default" => 1, "validate" => "number"},
-          "colwidth" => %{"default" => nil, "validate" => "array|null"}
+          "colspan" => %{"default" => 1, "validate" => &__MODULE__.validate_colspan/1},
+          "rowspan" => %{"default" => 1, "validate" => &__MODULE__.validate_rowspan/1},
+          "colwidth" => %{"default" => nil, "validate" => &__MODULE__.validate_colwidth/1}
         },
         extra_attrs
       )
 
     table_spec =
-      %{"content" => "table_row+", "tableRole" => "table", "isolating" => true}
+      %{"content" => "#{row_name}+", "tableRole" => "table", "isolating" => true}
       |> maybe_put_group(table_group)
 
     base = [
-      {"table", table_spec},
+      {table_name, table_spec},
       {
-        "table_row",
+        row_name,
         %{
-          "content" => "(table_cell | table_header)*",
+          "content" => "(#{cell_name} | #{header_name})*",
           "tableRole" => "row"
         }
       },
       {
-        "table_cell",
+        cell_name,
         %{
           "content" => cell_content,
           "attrs" => cell_attrs,
@@ -75,7 +66,7 @@ defmodule ProsemirrorEx.Tables.Schema do
         }
       },
       {
-        "table_header",
+        header_name,
         %{
           "content" => cell_content,
           "attrs" => cell_attrs,
@@ -86,7 +77,7 @@ defmodule ProsemirrorEx.Tables.Schema do
     ]
 
     if embed_dom? do
-      dom = dom_nodes()
+      dom = dom_nodes(naming: naming)
       Enum.map(base, fn {name, spec} -> {name, Map.merge(spec, Map.get(dom, name, %{}))} end)
     else
       base
@@ -147,43 +138,87 @@ defmodule ProsemirrorEx.Tables.Schema do
 
   @doc """
   Returns the `toDOM` rules for table nodes.
+
+  Accepted options:
+  - `:naming` — `:snake_case` (default), `:camel_case`, or `:all` (both conventions)
   """
-  @spec to_dom() :: %{nodes: %{String.t() => term()}, marks: %{}}
-  def to_dom do
-    %{
-      nodes: %{
-        "table" => ["table", ["tbody", 0]],
-        "table_row" => ["tr", 0],
-        "table_cell" => &__MODULE__.table_cell_to_dom/1,
-        "table_header" => &__MODULE__.table_header_to_dom/1
-      },
-      marks: %{}
+  @spec to_dom(keyword()) :: %{nodes: %{String.t() => term()}, marks: %{}}
+  def to_dom(opts \\ []) when is_list(opts) do
+    opts = Keyword.validate!(opts, naming: :snake_case)
+    naming = validate_dom_naming!(Keyword.fetch!(opts, :naming))
+
+    snake = %{
+      "table" => ["table", ["tbody", 0]],
+      "table_row" => ["tr", 0],
+      "table_cell" => &__MODULE__.table_cell_to_dom/1,
+      "table_header" => &__MODULE__.table_header_to_dom/1
     }
+
+    camel = %{
+      "table" => ["table", ["tbody", 0]],
+      "tableRow" => ["tr", 0],
+      "tableCell" => &__MODULE__.table_cell_to_dom/1,
+      "tableHeader" => &__MODULE__.table_header_to_dom/1
+    }
+
+    nodes =
+      case naming do
+        :snake_case -> snake
+        :camel_case -> camel
+        :all -> Map.merge(snake, camel)
+      end
+
+    %{nodes: nodes, marks: %{}}
   end
 
   @doc """
   Returns the `parseDOM` rules for table nodes.
+
+  Accepted options:
+  - `:naming` — `:snake_case` (default), `:camel_case`, or `:all` (both conventions)
   """
-  @spec parse_dom() :: %{nodes: %{String.t() => [map()]}, marks: %{}}
-  def parse_dom do
-    %{
-      nodes: %{
-        "table" => [%{"tag" => "table"}],
-        "table_row" => [%{"tag" => "tr"}],
-        "table_cell" => [%{"tag" => "td", "getAttrs" => &__MODULE__.table_cell_attrs/1}],
-        "table_header" => [%{"tag" => "th", "getAttrs" => &__MODULE__.table_cell_attrs/1}]
-      },
-      marks: %{}
+  @spec parse_dom(keyword()) :: %{nodes: %{String.t() => [map()]}, marks: %{}}
+  def parse_dom(opts \\ []) when is_list(opts) do
+    opts = Keyword.validate!(opts, naming: :snake_case)
+    naming = validate_dom_naming!(Keyword.fetch!(opts, :naming))
+
+    cell_rule = [%{"tag" => "td", "getAttrs" => &__MODULE__.table_cell_attrs/1}]
+    header_rule = [%{"tag" => "th", "getAttrs" => &__MODULE__.table_cell_attrs/1}]
+
+    snake = %{
+      "table" => [%{"tag" => "table"}],
+      "table_row" => [%{"tag" => "tr"}],
+      "table_cell" => cell_rule,
+      "table_header" => header_rule
     }
+
+    camel = %{
+      "table" => [%{"tag" => "table"}],
+      "tableRow" => [%{"tag" => "tr"}],
+      "tableCell" => cell_rule,
+      "tableHeader" => header_rule
+    }
+
+    nodes =
+      case naming do
+        :snake_case -> snake
+        :camel_case -> camel
+        :all -> Map.merge(snake, camel)
+      end
+
+    %{nodes: nodes, marks: %{}}
   end
 
   @doc """
   Combined `%{"toDOM" => ..., "parseDOM" => ...}` maps keyed by table node name.
+
+  Accepted options:
+  - `:naming` — `:snake_case` (default), `:camel_case`, or `:all` (both conventions)
   """
-  @spec dom_nodes() :: %{String.t() => map()}
-  def dom_nodes do
-    %{nodes: to_nodes} = to_dom()
-    %{nodes: parse_nodes} = parse_dom()
+  @spec dom_nodes(keyword()) :: %{String.t() => map()}
+  def dom_nodes(opts \\ []) when is_list(opts) do
+    %{nodes: to_nodes} = to_dom(opts)
+    %{nodes: parse_nodes} = parse_dom(opts)
 
     Map.new(to_nodes, fn {name, to_rule} ->
       {name, %{"toDOM" => to_rule, "parseDOM" => Map.fetch!(parse_nodes, name)}}
@@ -209,6 +244,47 @@ defmodule ProsemirrorEx.Tables.Schema do
     |> maybe_put_parsed_colwidth(attrs)
   end
 
+  @doc false
+  @spec validate_colspan(term()) :: :ok
+  def validate_colspan(v) when is_integer(v) and v >= 1, do: :ok
+
+  def validate_colspan(v) do
+    raise "Expected positive integer for attribute colspan, got #{inspect(v)}"
+  end
+
+  @doc false
+  @spec validate_rowspan(term()) :: :ok
+  def validate_rowspan(v) when is_integer(v) and v >= 1, do: :ok
+
+  def validate_rowspan(v) do
+    raise "Expected positive integer for attribute rowspan, got #{inspect(v)}"
+  end
+
+  @doc false
+  @spec validate_colwidth(term()) :: :ok
+  def validate_colwidth(nil), do: :ok
+
+  def validate_colwidth(widths) when is_list(widths) do
+    if valid_colwidth_list?(widths) do
+      :ok
+    else
+      raise "Expected nil or list of non-negative numbers/nil for attribute colwidth, got #{inspect(widths)}"
+    end
+  end
+
+  def validate_colwidth(other) do
+    raise "Expected nil or list of non-negative numbers/nil for attribute colwidth, got #{inspect(other)}"
+  end
+
+  defp valid_colwidth_list?([]), do: true
+
+  defp valid_colwidth_list?([x | rest])
+       when is_nil(x) or (is_number(x) and x >= 0) do
+    valid_colwidth_list?(rest)
+  end
+
+  defp valid_colwidth_list?(_), do: false
+
   # ── Private Helpers ──────────────────────────────────────────────────
 
   defp fallback_role_by_name("table"), do: "table"
@@ -217,65 +293,55 @@ defmodule ProsemirrorEx.Tables.Schema do
   defp fallback_role_by_name(n) when n in ["table_header", "tableHeader"], do: "header_cell"
   defp fallback_role_by_name(_), do: nil
 
-  @valid_kw_opts [
-    :table_group,
-    :tableGroup,
-    :cell_content,
-    :cellContent,
-    :cell_attributes,
-    :cellAttributes,
-    :dom
-  ]
+  @valid_kw_opts [:table_group, :cell_content, :cell_attributes, :dom, :naming]
 
-  @valid_map_keys MapSet.new(
-                    @valid_kw_opts ++
-                      [
-                        "table_group",
-                        "tableGroup",
-                        "cell_content",
-                        "cellContent",
-                        "cell_attributes",
-                        "cellAttributes",
-                        "dom"
-                      ]
-                  )
+  defp table_node_names(:snake_case), do: {"table", "table_row", "table_cell", "table_header"}
+  defp table_node_names(:camel_case), do: {"table", "tableRow", "tableCell", "tableHeader"}
 
-  defp normalize_opts(opts) when is_list(opts) do
-    opts
-    |> Keyword.validate!(@valid_kw_opts)
-    |> Map.new()
-    |> normalize_opts()
+  defp validate_naming!(:snake_case), do: :snake_case
+  defp validate_naming!(:camel_case), do: :camel_case
+
+  defp validate_naming!(other) do
+    raise ArgumentError,
+          "expected :naming to be :snake_case or :camel_case, got: #{inspect(other)}"
   end
 
-  defp normalize_opts(opts) when is_map(opts) and not is_struct(opts) do
-    unknown = Enum.reject(Map.keys(opts), &MapSet.member?(@valid_map_keys, &1))
+  defp validate_dom_naming!(:snake_case), do: :snake_case
+  defp validate_dom_naming!(:camel_case), do: :camel_case
+  defp validate_dom_naming!(:all), do: :all
 
-    if unknown != [] do
-      raise ArgumentError,
-            "unknown keys #{inspect(unknown)} in #{inspect(opts)}, the allowed keys are: #{inspect(MapSet.to_list(@valid_map_keys))}"
-    end
+  defp validate_dom_naming!(other) do
+    raise ArgumentError,
+          "expected :naming to be :snake_case, :camel_case, or :all, got: #{inspect(other)}"
+  end
+
+  defp normalize_opts(opts) when is_list(opts) do
+    validated = Keyword.validate!(opts, @valid_kw_opts)
 
     %{
-      table_group: fetch_opt(opts, [:table_group, "table_group", :tableGroup, "tableGroup"], nil),
-      cell_content:
-        fetch_opt(opts, [:cell_content, "cell_content", :cellContent, "cellContent"], "block+"),
-      cell_attributes:
-        fetch_opt(
-          opts,
-          [:cell_attributes, "cell_attributes", :cellAttributes, "cellAttributes"],
-          %{}
-        ),
-      dom: fetch_opt(opts, [:dom, "dom"], false) == true
+      table_group: Keyword.get(validated, :table_group),
+      cell_content: Keyword.get(validated, :cell_content, "block+"),
+      cell_attributes: Keyword.get(validated, :cell_attributes, %{}),
+      dom: Keyword.get(validated, :dom, false) == true,
+      naming: validate_naming!(Keyword.get(validated, :naming, :snake_case))
     }
   end
 
-  defp fetch_opt(map, keys, default) do
-    Enum.find_value(keys, default, fn key ->
-      case Map.fetch(map, key) do
-        {:ok, val} -> val
-        :error -> nil
-      end
-    end)
+  defp normalize_opts(opts) when is_map(opts) and not is_struct(opts) do
+    unknown = Enum.reject(Map.keys(opts), &(&1 in @valid_kw_opts))
+
+    if unknown != [] do
+      raise ArgumentError,
+            "unknown keys #{inspect(unknown)} in #{inspect(opts)}, the allowed keys are: #{inspect(@valid_kw_opts)}"
+    end
+
+    %{
+      table_group: Map.get(opts, :table_group),
+      cell_content: Map.get(opts, :cell_content, "block+"),
+      cell_attributes: Map.get(opts, :cell_attributes, %{}),
+      dom: Map.get(opts, :dom, false) == true,
+      naming: validate_naming!(Map.get(opts, :naming, :snake_case))
+    }
   end
 
   defp maybe_put_group(spec, nil), do: spec
@@ -316,8 +382,14 @@ defmodule ProsemirrorEx.Tables.Schema do
 
     dom =
       case Map.get(attrs, "colwidth") do
-        widths when is_list(widths) and widths != [] ->
-          Map.put(dom, "data-colwidth", Enum.map_join(widths, ",", &to_string/1))
+        widths when is_list(widths) ->
+          valid_widths = Enum.filter(widths, &(is_number(&1) and &1 >= 0))
+
+          if valid_widths != [] do
+            Map.put(dom, "data-colwidth", Enum.map_join(valid_widths, ",", &to_string/1))
+          else
+            dom
+          end
 
         _ ->
           dom

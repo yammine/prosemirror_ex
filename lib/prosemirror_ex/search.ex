@@ -12,10 +12,22 @@ defmodule ProsemirrorEx.Search do
   - Literal string, `%Regex{}`, `case_sensitive`, `whole_word`, and
     ReDoS-bounded `:re.run` execution (`ProsemirrorEx.Search.Query`).
   - Mark-preserving `replace/4`, `replace_next/4`, and `replace_all/4`
-    producing `ProsemirrorEx.Transform.Transform` steps (with `$&`/`$1`/`$$`
+    producing `ProsemirrorEx.Transform` steps (with `$&`/`$1`/`$$`
     capture interpolation and 1-arity replacement functions).
-  - Position tracking across edits via `map_matches/3` / `map_results/3` using
+  - Position tracking across edits via `map_results/3` using
     `ProsemirrorEx.Transform.Mapping`.
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.{HTML, Search, Text, Transform}
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> {:ok, doc} = HTML.parse(Tiptap.schema(), "<p>Hello <strong>Elixir</strong> world</p>")
+      iex> {:ok, [match]} = Search.find(doc, "Elixir world")
+      iex> {match.from, match.to, match.text}
+      {7, 19, "Elixir world"}
+      iex> {:ok, tr} = Search.replace_all(Transform.new(doc), "Elixir", "ProsemirrorEx")
+      iex> Text.to_text(tr.doc)
+      "Hello ProsemirrorEx world"
   """
 
   alias ProsemirrorEx.Model.{
@@ -30,6 +42,7 @@ defmodule ProsemirrorEx.Search do
   }
 
   alias ProsemirrorEx.Search.{Query, Result}
+  alias ProsemirrorEx.Transform
 
   alias ProsemirrorEx.Transform.{
     Mappable,
@@ -37,7 +50,6 @@ defmodule ProsemirrorEx.Search do
     MapResult,
     Replace,
     StepMap,
-    Transform,
     TransformError
   }
 
@@ -54,17 +66,18 @@ defmodule ProsemirrorEx.Search do
           | %{required(:from) => integer(), required(:to) => integer()}
           | {integer(), integer()}
 
-  @find_opts [
+  @default_max_time_ms 500
+
+  @query_opts [
     :case_sensitive,
     :regexp,
     :whole_word,
     :literal,
-    :from,
-    :to,
-    :filter,
     :match_limit,
     :match_limit_recursion
   ]
+
+  @find_opts [:from, :to, :filter, :max_time_ms | @query_opts]
 
   @find_nav_opts [:wrap | @find_opts]
   @replace_opts [:marks, :literal]
@@ -75,9 +88,9 @@ defmodule ProsemirrorEx.Search do
   @doc """
   Find all matches of `query` in `doc` within the optional `[from, to]` range.
 
-  Returns a list of `%ProsemirrorEx.Search.Result{}` structs in ascending
-  document order, `[]` for empty or non-matching queries, or `{:error, reason}`
-  if regex compilation or execution fails.
+  Returns `{:ok, [%ProsemirrorEx.Search.Result{}]}` in ascending document order
+  (`{:ok, []}` for empty or non-matching queries), or `{:error, reason}` if
+  regex compilation, execution, timeout budget, or range validation fails.
 
   ## Options
 
@@ -88,38 +101,43 @@ defmodule ProsemirrorEx.Search do
   - `:to` — end UTF-16 document position (default `doc.content.size`)
   - `:filter` — `(Node.t(), non_neg_integer() -> boolean())` predicate to skip nodes
   - `:match_limit` / `:match_limit_recursion` — PCRE ReDoS guard limits
+  - `:max_time_ms` — document-wide cumulative time budget in milliseconds
+    (positive integer or `:infinity`, default `#{@default_max_time_ms}`)
   """
-  @spec find(Node.t(), Query.raw_query(), keyword()) :: [Result.t()] | {:error, String.t()}
+  @spec find(Node.t(), Query.raw_query(), keyword()) :: {:ok, [Result.t()]} | {:error, String.t()}
   def find(%Node{} = doc, query, opts \\ []) when is_list(opts) do
     Keyword.validate!(opts, @find_opts)
     do_find(doc, query, opts)
   end
 
-  defp do_find(%Node{} = doc, query, opts) do
-    with {:ok, compiled} <- Query.compile(query, opts),
-         {:ok, bounds} <- resolve_search_bounds(doc, opts) do
-      run_find(doc, compiled, bounds, Keyword.get(opts, :filter))
+  @doc """
+  Bang variant of `find/3`, returning the list of `%ProsemirrorEx.Search.Result{}`
+  structs or raising `ArgumentError` on error.
+  """
+  @spec find!(Node.t(), Query.raw_query(), keyword()) :: [Result.t()]
+  def find!(%Node{} = doc, query, opts \\ []) when is_list(opts) do
+    case find(doc, query, opts) do
+      {:ok, results} -> results
+      {:error, reason} -> raise ArgumentError, to_string(reason)
     end
   end
 
-  @doc """
-  Alias for `find/3`.
-  """
-  @spec search(Node.t(), Query.raw_query(), keyword()) :: [Result.t()] | {:error, String.t()}
-  def search(%Node{} = doc, query, opts \\ []) when is_list(opts) do
-    find(doc, query, opts)
+  defp do_find(%Node{} = doc, query, opts) do
+    with {:ok, compiled} <- compile_query(query, opts),
+         {:ok, bounds} <- resolve_search_bounds(doc, opts),
+         {:ok, deadline} <- resolve_deadline(opts) do
+      run_find(doc, compiled, bounds, Keyword.get(opts, :filter), deadline)
+    end
   end
 
-  @doc """
-  Alias for `find/3`.
-  """
-  @spec find_all(Node.t(), Query.raw_query(), keyword()) :: [Result.t()] | {:error, String.t()}
-  def find_all(%Node{} = doc, query, opts \\ []) when is_list(opts) do
-    find(doc, query, opts)
+  defp compile_query(query, opts) do
+    Query.compile(query, Keyword.take(opts, @query_opts))
   end
 
   @doc """
   Find the first match starting at or after `from`.
+
+  Returns `{:ok, %ProsemirrorEx.Search.Result{} | nil}` or `{:error, reason}`.
 
   Accepts either `find_next(doc, query, from, opts)` or
   `find_next(doc, query, opts)` when the 3rd argument is a keyword list.
@@ -127,7 +145,7 @@ defmodule ProsemirrorEx.Search do
   no match is found after `from`.
   """
   @spec find_next(Node.t(), Query.raw_query(), non_neg_integer() | keyword(), keyword()) ::
-          Result.t() | nil | {:error, String.t()}
+          {:ok, Result.t() | nil} | {:error, String.t()}
   def find_next(doc, query, from_or_opts \\ 0, opts \\ [])
 
   def find_next(%Node{} = doc, query, opts, []) when is_list(opts) do
@@ -145,6 +163,19 @@ defmodule ProsemirrorEx.Search do
     {:error, "Invalid search start position: #{inspect(bad_from)}"}
   end
 
+  @doc """
+  Bang variant of `find_next/4`, returning `%ProsemirrorEx.Search.Result{} | nil`
+  or raising `ArgumentError` on error.
+  """
+  @spec find_next!(Node.t(), Query.raw_query(), non_neg_integer() | keyword(), keyword()) ::
+          Result.t() | nil
+  def find_next!(doc, query, from_or_opts \\ 0, opts \\ []) do
+    case find_next(doc, query, from_or_opts, opts) do
+      {:ok, result} -> result
+      {:error, reason} -> raise ArgumentError, to_string(reason)
+    end
+  end
+
   defp do_find_next(_doc, _query, from, _opts) when not is_integer(from) do
     {:error, "Invalid search start position: #{inspect(from)}"}
   end
@@ -153,39 +184,37 @@ defmodule ProsemirrorEx.Search do
     doc_size = doc_content_size(doc)
     range_min = Keyword.get(opts, :from, 0)
     range_max = Keyword.get(opts, :to, doc_size)
+    filter_fn = Keyword.get(opts, :filter)
 
-    with {:ok, compiled} <- Query.compile(query, opts),
+    with {:ok, compiled} <- compile_query(query, opts),
          :ok <- validate_bound_int(range_min, :from),
-         :ok <- validate_bound_int(range_max, :to) do
-      search_from = max(from, range_min)
+         :ok <- validate_bound_int(range_max, :to),
+         {:ok, deadline} <- resolve_deadline(opts) do
+      range_from = max(0, min(range_min, doc_size))
+      range_to = max(0, min(range_max, doc_size))
+      search_from = max(0, min(max(from, range_min), doc_size))
 
-      case do_find(doc, compiled, Keyword.merge(opts, from: search_from, to: range_max)) do
+      case run_find_first(doc, compiled, {search_from, range_to}, filter_fn, deadline) do
         {:error, _} = err ->
           err
 
-        [first | _] ->
-          first
+        {:ok, %Result{} = first} ->
+          {:ok, first}
 
-        [] ->
-          if Keyword.get(opts, :wrap, false) and search_from > range_min do
-            wrap_find_first(doc, compiled, Keyword.merge(opts, from: range_min, to: range_max))
+        {:ok, nil} ->
+          if Keyword.get(opts, :wrap, false) and search_from > range_from do
+            run_find_first(doc, compiled, {range_from, range_to}, filter_fn, deadline)
           else
-            nil
+            {:ok, nil}
           end
       end
     end
   end
 
-  defp wrap_find_first(doc, compiled, opts) do
-    case do_find(doc, compiled, opts) do
-      {:error, _} = err -> err
-      [first | _] -> first
-      [] -> nil
-    end
-  end
-
   @doc """
   Find the last match ending at or before `to` (defaults to `doc.content.size`).
+
+  Returns `{:ok, %ProsemirrorEx.Search.Result{} | nil}` or `{:error, reason}`.
 
   Accepts either `find_prev(doc, query, to, opts)` or
   `find_prev(doc, query, opts)` when the 3rd argument is a keyword list.
@@ -193,7 +222,7 @@ defmodule ProsemirrorEx.Search do
   match is found before `to`.
   """
   @spec find_prev(Node.t(), Query.raw_query(), non_neg_integer() | nil | keyword(), keyword()) ::
-          Result.t() | nil | {:error, String.t()}
+          {:ok, Result.t() | nil} | {:error, String.t()}
   def find_prev(doc, query, to_or_opts \\ nil, opts \\ [])
 
   def find_prev(%Node{} = doc, query, opts, []) when is_list(opts) do
@@ -217,6 +246,19 @@ defmodule ProsemirrorEx.Search do
     {:error, "Invalid search end position: #{inspect(bad_to)}"}
   end
 
+  @doc """
+  Bang variant of `find_prev/4`, returning `%ProsemirrorEx.Search.Result{} | nil`
+  or raising `ArgumentError` on error.
+  """
+  @spec find_prev!(Node.t(), Query.raw_query(), non_neg_integer() | nil | keyword(), keyword()) ::
+          Result.t() | nil
+  def find_prev!(doc, query, to_or_opts \\ nil, opts \\ []) do
+    case find_prev(doc, query, to_or_opts, opts) do
+      {:ok, result} -> result
+      {:error, reason} -> raise ArgumentError, to_string(reason)
+    end
+  end
+
   defp do_find_prev(_doc, _query, to, _opts) when not is_integer(to) do
     {:error, "Invalid search end position: #{inspect(to)}"}
   end
@@ -225,34 +267,30 @@ defmodule ProsemirrorEx.Search do
     doc_size = doc_content_size(doc)
     range_min = Keyword.get(opts, :from, 0)
     range_max = Keyword.get(opts, :to, doc_size)
+    filter_fn = Keyword.get(opts, :filter)
 
-    with {:ok, compiled} <- Query.compile(query, opts),
+    with {:ok, compiled} <- compile_query(query, opts),
          :ok <- validate_bound_int(range_min, :from),
-         :ok <- validate_bound_int(range_max, :to) do
-      search_to = min(to, range_max)
+         :ok <- validate_bound_int(range_max, :to),
+         {:ok, deadline} <- resolve_deadline(opts) do
+      range_from = max(0, min(range_min, doc_size))
+      range_to = max(0, min(range_max, doc_size))
+      search_to = max(0, min(min(to, range_max), doc_size))
 
-      case do_find(doc, compiled, Keyword.merge(opts, from: range_min, to: search_to)) do
+      case run_find_last(doc, compiled, {range_from, search_to}, filter_fn, deadline) do
         {:error, _} = err ->
           err
 
-        [_ | _] = matches ->
-          List.last(matches)
+        {:ok, %Result{} = last} ->
+          {:ok, last}
 
-        [] ->
-          if Keyword.get(opts, :wrap, false) and search_to < range_max do
-            wrap_find_last(doc, compiled, Keyword.merge(opts, from: range_min, to: range_max))
+        {:ok, nil} ->
+          if Keyword.get(opts, :wrap, false) and search_to < range_to do
+            run_find_last(doc, compiled, {range_from, range_to}, filter_fn, deadline)
           else
-            nil
+            {:ok, nil}
           end
       end
-    end
-  end
-
-  defp wrap_find_last(doc, compiled, opts) do
-    case do_find(doc, compiled, opts) do
-      {:error, _} = err -> err
-      [_ | _] = matches -> List.last(matches)
-      [] -> nil
     end
   end
 
@@ -296,7 +334,8 @@ defmodule ProsemirrorEx.Search do
     with {:ok, tr} <- normalize_transform(tr_or_doc),
          :ok <- validate_marks_opt(Keyword.get(opts, :marks)),
          {:ok, _bounds} <- resolve_search_bounds(tr.doc, opts),
-         {:ok, compiled} <- Query.compile(query, opts) do
+         {:ok, _deadline} <- resolve_deadline(opts),
+         {:ok, compiled} <- compile_query(query, opts) do
       if compiled.empty? do
         {:ok, tr}
       else
@@ -306,10 +345,10 @@ defmodule ProsemirrorEx.Search do
           {:error, _} = err ->
             err
 
-          nil ->
+          {:ok, nil} ->
             {:ok, tr}
 
-          %Result{} = result ->
+          {:ok, %Result{} = result} ->
             do_replace(tr, result, result.from, result.to, replacement, opts, compiled)
         end
       end
@@ -338,13 +377,14 @@ defmodule ProsemirrorEx.Search do
     with {:ok, tr} <- normalize_transform(tr_or_doc),
          :ok <- validate_marks_opt(Keyword.get(opts, :marks)),
          {:ok, _bounds} <- resolve_search_bounds(tr.doc, opts),
-         {:ok, compiled} <- Query.compile(query, opts),
+         {:ok, _deadline} <- resolve_deadline(opts),
+         {:ok, compiled} <- compile_query(query, opts),
          false <- compiled.empty?,
-         [_ | _] = matches <- do_find(tr.doc, compiled, opts) do
+         {:ok, [_ | _] = matches} <- do_find(tr.doc, compiled, opts) do
       apply_replace_all(tr, matches, replacement, opts, compiled)
     else
       true -> {:ok, unwrap_tr!(tr_or_doc)}
-      [] -> {:ok, unwrap_tr!(tr_or_doc)}
+      {:ok, []} -> {:ok, unwrap_tr!(tr_or_doc)}
       {:error, _} = err -> err
     end
   end
@@ -380,7 +420,8 @@ defmodule ProsemirrorEx.Search do
   fully deleted/replaced matches. Pass `drop_modified: true` to also drop
   matches whose interior or boundaries were partially deleted.
   """
-  @spec map_results([Result.t() | map()], term(), keyword()) :: [Result.t() | map()]
+  @spec map_results([Result.t() | map()], Mappable.t() | Transform.transform_like(), keyword()) ::
+          [Result.t() | map()]
   def map_results(results, mapping_or_tr, opts \\ []) when is_list(results) and is_list(opts) do
     Keyword.validate!(opts, @map_results_opts)
     mapping = extract_mapping(mapping_or_tr)
@@ -398,14 +439,6 @@ defmodule ProsemirrorEx.Search do
         [%{result | from: r_from.pos, to: r_to.pos}]
       end
     end)
-  end
-
-  @doc """
-  Alias for `map_results/3`.
-  """
-  @spec map_matches([Result.t() | map()], term(), keyword()) :: [Result.t() | map()]
-  def map_matches(results, mapping_or_tr, opts \\ []) when is_list(results) and is_list(opts) do
-    map_results(results, mapping_or_tr, opts)
   end
 
   # ── Block-Scoped Scanning & O(N) UTF-16 Cursor Mapping ───────────────
@@ -430,68 +463,263 @@ defmodule ProsemirrorEx.Search do
 
   defp validate_bound_int(val, :to), do: {:error, "Invalid search end position: #{inspect(val)}"}
 
-  defp run_find(_doc, %Query{empty?: true}, _bounds, _filter_fn), do: []
-  defp run_find(_doc, _query, {from, to}, _filter_fn) when from >= to, do: []
+  defp resolve_deadline(opts) do
+    case Keyword.get(opts, :max_time_ms, @default_max_time_ms) do
+      :infinity ->
+        {:ok, :infinity}
 
-  defp run_find(doc, query, {range_from, range_to}, filter_fn) do
-    if Node.is_textblock(doc) do
-      scan_root_textblock(doc, query, range_from, range_to, filter_fn)
-    else
-      scan_descendant_textblocks(doc, query, range_from, range_to, filter_fn)
+      ms when is_integer(ms) and ms > 0 ->
+        {:ok, System.monotonic_time(:millisecond) + ms}
+
+      other ->
+        {:error, "Invalid :max_time_ms option: #{inspect(other)}"}
     end
   end
 
-  defp scan_root_textblock(doc, query, range_from, range_to, filter_fn) do
-    if is_function(filter_fn, 2) and not filter_fn.(doc, 0) do
-      []
+  defp deadline_exceeded?(:infinity), do: false
+
+  defp deadline_exceeded?(deadline) when is_integer(deadline) do
+    System.monotonic_time(:millisecond) > deadline
+  end
+
+  defp run_find(_doc, %Query{empty?: true}, _bounds, _filter_fn, _deadline), do: {:ok, []}
+  defp run_find(_doc, _query, {from, to}, _filter_fn, _deadline) when from >= to, do: {:ok, []}
+
+  defp run_find(doc, query, {range_from, range_to}, filter_fn, deadline) do
+    ctx = %{
+      query: query,
+      range_from: range_from,
+      range_to: range_to,
+      filter_fn: filter_fn,
+      deadline: deadline
+    }
+
+    if Node.is_textblock(doc) do
+      scan_root_textblock(doc, ctx)
     else
-      case scan_textblock(doc, 0, query, range_from, range_to) do
-        {:ok, results} -> results
+      scan_descendant_textblocks(doc, ctx)
+    end
+  end
+
+  defp run_find_first(_doc, %Query{empty?: true}, _bounds, _filter_fn, _deadline), do: {:ok, nil}
+
+  defp run_find_first(_doc, _query, {from, to}, _filter_fn, _deadline) when from >= to,
+    do: {:ok, nil}
+
+  defp run_find_first(doc, query, {range_from, range_to}, filter_fn, deadline) do
+    ctx = %{
+      query: query,
+      range_from: range_from,
+      range_to: range_to,
+      filter_fn: filter_fn,
+      deadline: deadline
+    }
+
+    if Node.is_textblock(doc) do
+      case scan_root_textblock(doc, ctx) do
+        {:ok, [first | _]} -> {:ok, first}
+        {:ok, []} -> {:ok, nil}
         {:error, _} = err -> err
       end
-    end
-  end
-
-  defp scan_descendant_textblocks(doc, query, range_from, range_to, filter_fn) do
-    result =
+    else
       Node.fold_nodes_between(
         doc,
         range_from,
         range_to,
+        {:ok, nil},
         fn node, pos, _parent, _idx, acc ->
-          fold_step(node, pos, query, range_from, range_to, filter_fn, acc)
-        end,
+          fold_first_step(node, pos, ctx, acc)
+        end
+      )
+    end
+  end
+
+  defp run_find_last(_doc, %Query{empty?: true}, _bounds, _filter_fn, _deadline), do: {:ok, nil}
+
+  defp run_find_last(_doc, _query, {from, to}, _filter_fn, _deadline) when from >= to,
+    do: {:ok, nil}
+
+  defp run_find_last(doc, query, {range_from, range_to}, filter_fn, deadline) do
+    ctx = %{
+      query: query,
+      range_from: range_from,
+      range_to: range_to,
+      filter_fn: filter_fn,
+      deadline: deadline
+    }
+
+    if Node.is_textblock(doc) do
+      case scan_root_textblock(doc, ctx) do
+        {:ok, [_ | _] = matches} -> {:ok, List.last(matches)}
+        {:ok, []} -> {:ok, nil}
+        {:error, _} = err -> err
+      end
+    else
+      children = (doc.content && doc.content.content) || []
+      scan_children_reverse(children, 0, ctx)
+    end
+  end
+
+  defp scan_root_textblock(doc, ctx) do
+    cond do
+      deadline_exceeded?(ctx.deadline) ->
+        {:error, "Search exceeded time limit"}
+
+      is_function(ctx.filter_fn, 2) and not ctx.filter_fn.(doc, 0) ->
         {:ok, []}
+
+      true ->
+        case scan_textblock(doc, 0, ctx.query, ctx.range_from, ctx.range_to) do
+          {:ok, results} ->
+            if deadline_exceeded?(ctx.deadline),
+              do: {:error, "Search exceeded time limit"},
+              else: {:ok, results}
+
+          {:error, _} = err ->
+            err
+        end
+    end
+  end
+
+  defp scan_descendant_textblocks(doc, ctx) do
+    result =
+      Node.fold_nodes_between(
+        doc,
+        ctx.range_from,
+        ctx.range_to,
+        {:ok, []},
+        fn node, pos, _parent, _idx, acc ->
+          fold_step(node, pos, ctx, acc)
+        end
       )
 
     case result do
-      {:ok, rev_results} -> Enum.reverse(rev_results)
+      {:ok, rev_results} -> {:ok, Enum.reverse(rev_results)}
       {:error, _} = err -> err
     end
   end
 
-  defp fold_step(_node, _pos, _query, _rfrom, _rto, _filter_fn, {:error, _} = err) do
-    {:halt, err}
-  end
+  defp fold_step(_node, _pos, _ctx, {:error, _} = err), do: {:halt, err}
 
-  defp fold_step(node, pos, query, range_from, range_to, filter_fn, {:ok, rev_acc}) do
+  defp fold_step(node, pos, ctx, {:ok, rev_acc}) do
     cond do
-      is_function(filter_fn, 2) and not filter_fn.(node, pos) ->
+      deadline_exceeded?(ctx.deadline) ->
+        {:halt, {:error, "Search exceeded time limit"}}
+
+      is_function(ctx.filter_fn, 2) and not ctx.filter_fn.(node, pos) ->
         {:skip, {:ok, rev_acc}}
 
       Node.is_textblock(node) ->
-        content_start = pos + 1
-
-        case scan_textblock(node, content_start, query, range_from, range_to) do
-          {:ok, block_results} ->
-            {:skip, {:ok, Enum.reverse(block_results, rev_acc)}}
-
-          {:error, _} = err ->
-            {:halt, err}
-        end
+        scan_block_for_all(node, pos + 1, ctx, rev_acc)
 
       true ->
         {:ok, rev_acc}
+    end
+  end
+
+  defp scan_block_for_all(node, content_start, ctx, rev_acc) do
+    case scan_textblock(node, content_start, ctx.query, ctx.range_from, ctx.range_to) do
+      {:ok, block_results} ->
+        if deadline_exceeded?(ctx.deadline) do
+          {:halt, {:error, "Search exceeded time limit"}}
+        else
+          {:skip, {:ok, Enum.reverse(block_results, rev_acc)}}
+        end
+
+      {:error, _} = err ->
+        {:halt, err}
+    end
+  end
+
+  defp fold_first_step(_node, _pos, _ctx, {:error, _} = err), do: {:halt, err}
+
+  defp fold_first_step(node, pos, ctx, {:ok, nil}) do
+    cond do
+      deadline_exceeded?(ctx.deadline) ->
+        {:halt, {:error, "Search exceeded time limit"}}
+
+      is_function(ctx.filter_fn, 2) and not ctx.filter_fn.(node, pos) ->
+        {:skip, {:ok, nil}}
+
+      Node.is_textblock(node) ->
+        scan_block_for_first(node, pos + 1, ctx)
+
+      true ->
+        {:ok, nil}
+    end
+  end
+
+  defp scan_block_for_first(node, content_start, ctx) do
+    case scan_textblock(node, content_start, ctx.query, ctx.range_from, ctx.range_to) do
+      {:ok, [first | _]} ->
+        {:halt, {:ok, first}}
+
+      {:ok, []} ->
+        if deadline_exceeded?(ctx.deadline),
+          do: {:halt, {:error, "Search exceeded time limit"}},
+          else: {:skip, {:ok, nil}}
+
+      {:error, _} = err ->
+        {:halt, err}
+    end
+  end
+
+  defp scan_children_reverse(children, node_start, ctx) do
+    overlapping_rev =
+      collect_overlapping_reverse(children, node_start, ctx.range_from, ctx.range_to, [])
+
+    Enum.reduce_while(overlapping_rev, {:ok, nil}, fn {child, child_start}, {:ok, nil} ->
+      scan_reverse_child(child, child_start, ctx)
+    end)
+  end
+
+  defp collect_overlapping_reverse([], _pos, _range_from, _range_to, acc), do: acc
+
+  defp collect_overlapping_reverse([_child | _rest], pos, _range_from, range_to, acc)
+       when pos >= range_to do
+    acc
+  end
+
+  defp collect_overlapping_reverse([child | rest], pos, range_from, range_to, acc) do
+    child_end = pos + Node.node_size(child)
+    next_acc = if child_end > range_from, do: [{child, pos} | acc], else: acc
+    collect_overlapping_reverse(rest, child_end, range_from, range_to, next_acc)
+  end
+
+  defp scan_reverse_child(child, child_start, ctx) do
+    cond do
+      deadline_exceeded?(ctx.deadline) ->
+        {:halt, {:error, "Search exceeded time limit"}}
+
+      is_function(ctx.filter_fn, 2) and not ctx.filter_fn.(child, child_start) ->
+        {:cont, {:ok, nil}}
+
+      Node.is_textblock(child) ->
+        scan_block_for_last(child, child_start + 1, ctx)
+
+      child.content != nil and child.content.size > 0 ->
+        case scan_children_reverse(child.content.content, child_start + 1, ctx) do
+          {:ok, nil} -> {:cont, {:ok, nil}}
+          result -> {:halt, result}
+        end
+
+      true ->
+        {:cont, {:ok, nil}}
+    end
+  end
+
+  defp scan_block_for_last(node, content_start, ctx) do
+    case scan_textblock(node, content_start, ctx.query, ctx.range_from, ctx.range_to) do
+      {:ok, [_ | _] = matches} ->
+        {:halt, {:ok, List.last(matches)}}
+
+      {:ok, []} ->
+        if deadline_exceeded?(ctx.deadline),
+          do: {:halt, {:error, "Search exceeded time limit"}},
+          else: {:cont, {:ok, nil}}
+
+      {:error, _} = err ->
+        {:halt, err}
     end
   end
 
@@ -721,15 +949,19 @@ defmodule ProsemirrorEx.Search do
 
   defp apply_payload(tr, from, to, result, payload, opts, compiled_query)
        when is_binary(payload) do
-    text = Query.expand_replacement(compiled_query, payload, result, opts)
+    if String.valid?(payload) do
+      text = Query.expand_replacement(compiled_query, payload, result, opts)
 
-    if text == "" do
-      apply_replace_step(tr, from, to, Slice.empty())
-    else
-      case build_text_slice(tr.doc, from, text, Keyword.get(opts, :marks)) do
-        {:ok, slice} -> apply_replace_step(tr, from, to, slice)
-        {:error, _} = err -> err
+      if text == "" do
+        apply_replace_step(tr, from, to, Slice.empty())
+      else
+        case build_text_slice(tr.doc, from, text, Keyword.get(opts, :marks)) do
+          {:ok, slice} -> apply_replace_step(tr, from, to, slice)
+          {:error, _} = err -> err
+        end
       end
+    else
+      {:error, "Invalid UTF-8 in replacement string"}
     end
   end
 

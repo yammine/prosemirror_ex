@@ -8,7 +8,8 @@ defmodule ProsemirrorEx.E2E.Tier1PackagingCiTest do
   alias ProsemirrorEx.E2EHelper
   alias ProsemirrorEx.Model.{Fragment, Node, Schema, Slice}
   alias ProsemirrorEx.Schema.{Basic, List}
-  alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step, StepMap, StepRegistry, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step, StepMap}
 
   @moduletag :e2e
   @moduletag :tier1
@@ -127,8 +128,6 @@ defmodule ProsemirrorEx.E2E.Tier1PackagingCiTest do
     mapping = Mapping.new() |> Mapping.append_map(StepMap.new([1, 0, 2]))
     assert length(Mapping.maps(mapping)) == 1
     assert Mapping.map(mapping, 2, 1) == 4
-
-    assert StepRegistry.ensure_registered() == :ok
   end
 
   test "R1.3: Authority and Authority.Server preserve v0.4.0 default options and return shapes" do
@@ -277,18 +276,19 @@ defmodule ProsemirrorEx.E2E.Tier1PackagingCiTest do
   end
 
   @tag :m5
-  test "R5.8: mix.exs version, docs source_ref, CHANGELOG.md, README.md, and groups_for_modules match v0.5.0" do
+  test "R5.8: mix.exs version, docs source_ref, CHANGELOG.md, README.md, and groups_for_modules match v1.0.0" do
     config = Mix.Project.config()
-    assert config[:version] == "0.5.0"
-    assert config[:docs][:source_ref] == "v0.5.0"
+    assert config[:version] == "1.0.0"
+    assert config[:docs][:source_ref] == "v1.0.0"
 
     changelog_path = Path.join(repo_root(), "CHANGELOG.md")
     assert File.exists?(changelog_path)
-    assert File.read!(changelog_path) =~ "0.5.0"
+    assert File.read!(changelog_path) =~ "1.0.0"
 
     readme_path = Path.join(repo_root(), "README.md")
     readme = File.read!(readme_path)
-    assert readme =~ "0.5.0"
+    assert readme =~ "1.0"
+    refute readme =~ "~> 0.5.0"
     refute readme =~ "~> 0.4.0"
 
     groups = config[:docs][:groups_for_modules]

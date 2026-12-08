@@ -6,7 +6,8 @@ defmodule ProsemirrorEx.E2E.Tier2SchemasDslTest do
   alias ProsemirrorEx.E2EHelper
   alias ProsemirrorEx.Model.{Fragment, Mark, Node, NodeType, Schema}
   alias ProsemirrorEx.Schema.Basic
-  alias ProsemirrorEx.Transform.{Structure, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.Structure
 
   @moduletag :e2e
   @moduletag :tier2
@@ -117,18 +118,12 @@ defmodule ProsemirrorEx.E2E.Tier2SchemasDslTest do
       attrs in [nil, %{}] and function_exported?(@builder, :node, 3) ->
         apply(@builder, :node, [schema, type_name, children])
 
-      function_exported?(@builder, :for_schema, 1) ->
-        dsl = apply(@builder, :for_schema, [schema])
-        invoke_dsl_node!(dsl, type_name, attrs, children)
-
       function_exported?(@builder, :builders, 1) ->
         dsl = apply(@builder, :builders, [schema])
         invoke_dsl_node!(dsl, type_name, attrs, children)
 
       true ->
-        flunk(
-          "Expected #{inspect(@builder)} to export node/4, node/3, for_schema/1, or builders/1"
-        )
+        flunk("Expected #{inspect(@builder)} to export node/4, node/3, or builders/1")
     end
   end
 
@@ -148,16 +143,12 @@ defmodule ProsemirrorEx.E2E.Tier2SchemasDslTest do
       attrs in [nil, %{}] and function_exported?(@builder, :node, 3) ->
         apply(@builder, :node, [schema, type_name, []])
 
-      function_exported?(@builder, :for_schema, 1) ->
-        dsl = apply(@builder, :for_schema, [schema])
-        invoke_dsl_leaf!(dsl, type_name, attrs)
-
       function_exported?(@builder, :builders, 1) ->
         dsl = apply(@builder, :builders, [schema])
         invoke_dsl_leaf!(dsl, type_name, attrs)
 
       true ->
-        flunk("Expected #{inspect(@builder)} to export leaf/3, node/4, or for_schema/1")
+        flunk("Expected #{inspect(@builder)} to export leaf/3, node/4, or builders/1")
     end
   end
 
@@ -171,18 +162,12 @@ defmodule ProsemirrorEx.E2E.Tier2SchemasDslTest do
       attrs in [nil, %{}] and function_exported?(@builder, :mark, 3) ->
         apply(@builder, :mark, [schema, mark_name, children])
 
-      function_exported?(@builder, :for_schema, 1) ->
-        dsl = apply(@builder, :for_schema, [schema])
-        invoke_dsl_mark!(dsl, mark_name, attrs, children)
-
       function_exported?(@builder, :builders, 1) ->
         dsl = apply(@builder, :builders, [schema])
         invoke_dsl_mark!(dsl, mark_name, attrs, children)
 
       true ->
-        flunk(
-          "Expected #{inspect(@builder)} to export mark/4, mark/3, for_schema/1, or builders/1"
-        )
+        flunk("Expected #{inspect(@builder)} to export mark/4, mark/3, or builders/1")
     end
   end
 
@@ -220,7 +205,7 @@ defmodule ProsemirrorEx.E2E.Tier2SchemasDslTest do
   end
 
   defp t_node!(built) do
-    E2EHelper.call_or_fail!(@testing, :node, [built])
+    E2EHelper.call_or_fail!(@testing, :unwrap, [built])
   end
 
   defp t_tag!(built, name) do
@@ -553,12 +538,12 @@ defmodule ProsemirrorEx.E2E.Tier2SchemasDslTest do
 
     has_assertion_helper =
       Enum.any?(
-        [{:assert_eq, 2}, {:assert_valid, 1}, {:assert_doc_valid, 1}],
+        [{:assert_eq, 2}, {:assert_valid, 1}],
         fn {fun, arity} -> function_exported?(@testing, fun, arity) end
       )
 
     assert has_assertion_helper,
-           "Expected #{inspect(@testing)} to export at least one of assert_eq/2, assert_valid/1, assert_doc_valid/1"
+           "Expected #{inspect(@testing)} to export at least one of assert_eq/2, assert_valid/1"
 
     if function_exported?(@testing, :assert_eq, 2) do
       assert_raise ExUnit.AssertionError, fn ->
@@ -572,12 +557,10 @@ defmodule ProsemirrorEx.E2E.Tier2SchemasDslTest do
       content: Fragment.empty()
     }
 
-    for assert_fun <- [:assert_valid, :assert_doc_valid] do
-      if function_exported?(@testing, assert_fun, 1) do
-        assert_raises_any!([ExUnit.AssertionError, RuntimeError], fn ->
-          apply(@testing, assert_fun, [invalid_doc])
-        end)
-      end
+    if function_exported?(@testing, :assert_valid, 1) do
+      assert_raises_any!([ExUnit.AssertionError, RuntimeError], fn ->
+        apply(@testing, :assert_valid, [invalid_doc])
+      end)
     end
   end
 end

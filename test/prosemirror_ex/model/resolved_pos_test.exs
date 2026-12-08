@@ -761,8 +761,14 @@ defmodule ProsemirrorEx.Model.ResolvedPosTest do
   end
 
   describe "ResolvedPos edge cases" do
-    test "resolve/2 rejects non-integers" do
+    test "resolve/2 raises RangeError on out-of-range integers and ArgumentError on non-integers" do
       d = test_doc()
+      assert_raise ProsemirrorEx.Model.RangeError, fn -> ResolvedPos.resolve(d, -1) end
+
+      assert_raise ProsemirrorEx.Model.RangeError, fn ->
+        ResolvedPos.resolve(d, d.content.size + 1)
+      end
+
       assert_raise ArgumentError, fn -> ResolvedPos.resolve(d, 1.5) end
       assert_raise ArgumentError, fn -> ResolvedPos.resolve(d, "1") end
     end

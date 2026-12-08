@@ -1,13 +1,5 @@
 defmodule ProsemirrorEx.Markdown.Serializer do
-  @moduledoc """
-  Zero-dependency, CommonMark-aligned Markdown serializer for
-  `%ProsemirrorEx.Model.Node{}` and `%ProsemirrorEx.Model.Fragment{}` values.
-
-  Handles contextual escaping, mark coalescing with emphasis whitespace
-  hoisting, dynamic backtick/tilde fencing, tight vs loose lists, URL
-  sanitization on `link` and `image`, and `leafText` fallback for custom leaf
-  nodes.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.HTML.Sanitizer
   alias ProsemirrorEx.Markdown.SchemaMap
@@ -76,6 +68,7 @@ defmodule ProsemirrorEx.Markdown.Serializer do
       bullet_marker: Keyword.get(opts, :bullet_marker, "-"),
       ordered_delim: ".",
       in_heading?: false,
+      in_table_cell?: false,
       sanitize_urls?: Keyword.get(opts, :sanitize_urls, true),
       sanitize_opts: Keyword.take(opts, [:allowed_schemes, :allow_data_images])
     }
@@ -118,6 +111,16 @@ defmodule ProsemirrorEx.Markdown.Serializer do
 
         {%{ctx | bullet_marker: marker}, {:bullet_list, marker}}
 
+      :task_list ->
+        marker =
+          case prev_list do
+            {:task_list, "-"} -> "*"
+            {:task_list, _} -> "-"
+            _ -> ctx.bullet_marker
+          end
+
+        {%{ctx | bullet_marker: marker}, {:task_list, marker}}
+
       :ordered_list ->
         delim =
           case prev_list do
@@ -155,6 +158,10 @@ defmodule ProsemirrorEx.Markdown.Serializer do
       :bullet_list -> serialize_list(node, :bullet, ctx)
       :ordered_list -> serialize_list(node, :ordered, ctx)
       :list_item -> serialize_blocks(node.content, ctx)
+      :task_list -> serialize_task_list(node, ctx)
+      :task_item -> serialize_task_item(node, ctx)
+      :table -> serialize_table(node, ctx)
+      :table_row -> serialize_standalone_table_row(node, ctx)
       _ -> serialize_fallback_node(node, ctx)
     end
   end
@@ -298,7 +305,11 @@ defmodule ProsemirrorEx.Markdown.Serializer do
   end
 
   defp item_child_separator(child, true, ctx) do
-    if SchemaMap.node_role(ctx.schema_map, child.type) in [:bullet_list, :ordered_list] do
+    if SchemaMap.node_role(ctx.schema_map, child.type) in [
+         :bullet_list,
+         :ordered_list,
+         :task_list
+       ] do
       "\n"
     else
       "\n\n"
@@ -309,10 +320,14 @@ defmodule ProsemirrorEx.Markdown.Serializer do
 
   defp indent_list_item_iodata(rendered_io, marker) do
     indent = String.duplicate(" ", String.length(marker))
-    {rev, state} = walk_list_item_io(rendered_io, marker, indent, [], :first_empty)
+    indent_list_item_iodata(rendered_io, marker, indent)
+  end
+
+  defp indent_list_item_iodata(rendered_io, first_prefix, indent) do
+    {rev, state} = walk_list_item_io(rendered_io, first_prefix, indent, [], :first_empty)
 
     case state do
-      :first_empty -> String.trim_trailing(marker)
+      :first_empty -> String.trim_trailing(first_prefix)
       _ -> Enum.reverse(rev)
     end
   end
@@ -340,7 +355,11 @@ defmodule ProsemirrorEx.Markdown.Serializer do
         [first | rest] ->
           SchemaMap.node_role(ctx.schema_map, first.type) == :paragraph and
             Enum.all?(rest, fn child ->
-              SchemaMap.node_role(ctx.schema_map, child.type) in [:bullet_list, :ordered_list]
+              SchemaMap.node_role(ctx.schema_map, child.type) in [
+                :bullet_list,
+                :ordered_list,
+                :task_list
+              ]
             end)
       end
     end)
@@ -353,6 +372,198 @@ defmodule ProsemirrorEx.Markdown.Serializer do
       n when is_integer(n) and n >= 0 -> n
       _ -> 1
     end
+  end
+
+  defp serialize_task_list(node, ctx) do
+    tight? = list_tight?(node, ctx)
+    items = fragment_children(node.content)
+    item_sep = if tight?, do: "\n", else: "\n\n"
+
+    items
+    |> Enum.map(&serialize_task_item_entry(&1, tight?, ctx))
+    |> Enum.intersperse(item_sep)
+  end
+
+  defp serialize_task_item(node, ctx) do
+    serialize_task_item_entry(node, ctx.tight_lists?, ctx)
+  end
+
+  defp serialize_task_item_entry(item, tight?, ctx) do
+    checked? = (item.attrs || %{})["checked"] == true
+    bullet = ctx.bullet_marker <> " "
+    checkbox = if checked?, do: "[x] ", else: "[ ] "
+    first_prefix = bullet <> checkbox
+    indent = String.duplicate(" ", String.length(bullet))
+    children = fragment_children(item.content)
+
+    case children do
+      [] ->
+        String.trim_trailing(first_prefix)
+
+      [single] ->
+        single
+        |> serialize_block(ctx)
+        |> indent_list_item_iodata(first_prefix, indent)
+
+      _ ->
+        children
+        |> join_list_item_children(tight?, ctx)
+        |> indent_list_item_iodata(first_prefix, indent)
+    end
+  end
+
+  # ── GFM Table Serialization ──────────────────────────────────────────
+
+  defp serialize_table(node, ctx) do
+    rows =
+      node.content
+      |> fragment_children()
+      |> Enum.map(&serialize_table_row_cells(&1, ctx))
+
+    col_count = rows |> Enum.map(&length/1) |> Enum.max(fn -> 0 end)
+
+    case {rows, col_count} do
+      {[], _} ->
+        []
+
+      {_, 0} ->
+        []
+
+      {[header_cells | body_rows], cols} ->
+        header_line = header_cells |> pad_row_cells(cols) |> format_pipe_row()
+        sep_line = "---" |> List.duplicate(cols) |> format_pipe_row()
+
+        body_lines =
+          Enum.map(body_rows, fn cells ->
+            cells |> pad_row_cells(cols) |> format_pipe_row()
+          end)
+
+        Enum.intersperse([header_line, sep_line | body_lines], "\n")
+    end
+  end
+
+  defp serialize_standalone_table_row(node, ctx) do
+    case serialize_table_row_cells(node, ctx) do
+      [] -> []
+      cells -> format_pipe_row(cells)
+    end
+  end
+
+  defp serialize_table_row_cells(row_node, ctx) do
+    row_node.content
+    |> fragment_children()
+    |> Enum.flat_map(fn cell ->
+      cell_str = serialize_table_cell(cell, ctx)
+      colspan = cell_colspan(cell)
+      [cell_str | List.duplicate("", colspan - 1)]
+    end)
+  end
+
+  defp cell_colspan(cell) do
+    case (cell.attrs || %{})["colspan"] do
+      n when is_integer(n) and n > 1 -> n
+      _ -> 1
+    end
+  end
+
+  defp serialize_table_cell(cell_node, ctx) do
+    cell_ctx = %{ctx | in_table_cell?: true}
+    children = fragment_children(cell_node.content)
+
+    raw_io =
+      cond do
+        children == [] ->
+          ""
+
+        Enum.all?(children, &Node.is_inline/1) ->
+          serialize_inline_list(children, cell_ctx)
+
+        true ->
+          children
+          |> Enum.map(&serialize_table_cell_block(&1, cell_ctx))
+          |> Enum.reject(&(&1 == "" or &1 == []))
+          |> Enum.intersperse(" ")
+      end
+
+    raw_io
+    |> IO.iodata_to_binary()
+    |> normalize_table_cell_text()
+  end
+
+  defp serialize_table_cell_block(block, cell_ctx) do
+    case SchemaMap.node_role(cell_ctx.schema_map, block.type) do
+      role when role in [:paragraph, :heading] ->
+        block.content |> fragment_children() |> serialize_inline_list(cell_ctx)
+
+      :code_block ->
+        format_code_span(Node.text_content(block))
+
+      _ ->
+        serialize_block(block, cell_ctx)
+    end
+  end
+
+  defp normalize_table_cell_text(""), do: ""
+
+  defp normalize_table_cell_text(str) do
+    str
+    |> String.replace("\r\n", " ")
+    |> String.replace(["\r", "\n"], " ")
+    |> escape_table_cell_pipes()
+  end
+
+  defp escape_table_cell_pipes(str) do
+    if String.contains?(str, "|") do
+      str
+      |> do_escape_cell_pipes(byte_size(str), 0, 0, [])
+      |> IO.iodata_to_binary()
+    else
+      str
+    end
+  end
+
+  defp do_escape_cell_pipes(str, size, start, pos, acc) when pos >= size do
+    case acc do
+      [] -> str
+      _ when pos > start -> Enum.reverse([binary_slice(str, start, pos - start) | acc])
+      _ -> Enum.reverse(acc)
+    end
+  end
+
+  defp do_escape_cell_pipes(str, size, start, pos, acc) do
+    case :binary.at(str, pos) do
+      ?\\ when pos + 1 < size ->
+        case :binary.at(str, pos + 1) do
+          ?| -> flush_cell_pipe_escape(str, size, start, pos, pos + 2, "\\\\\\|", acc)
+          _ -> do_escape_cell_pipes(str, size, start, pos + 2, acc)
+        end
+
+      ?| ->
+        flush_cell_pipe_escape(str, size, start, pos, pos + 1, "\\|", acc)
+
+      _ ->
+        do_escape_cell_pipes(str, size, start, pos + 1, acc)
+    end
+  end
+
+  defp flush_cell_pipe_escape(str, size, start, pos, next_pos, escaped, acc) do
+    next_acc =
+      if pos > start do
+        [escaped, binary_slice(str, start, pos - start) | acc]
+      else
+        [escaped | acc]
+      end
+
+    do_escape_cell_pipes(str, size, next_pos, next_pos, next_acc)
+  end
+
+  defp pad_row_cells(cells, cols) do
+    len = length(cells)
+    if len < cols, do: cells ++ List.duplicate("", cols - len), else: cells
+  end
+
+  defp format_pipe_row(cells) do
+    ["| ", Enum.intersperse(cells, " | "), " |"]
   end
 
   defp serialize_fallback_node(node, ctx) do
@@ -514,7 +725,7 @@ defmodule ProsemirrorEx.Markdown.Serializer do
         end
 
       SchemaMap.node_role(ctx.schema_map, node.type) == :hard_break ->
-        if ctx.in_heading?, do: " ", else: "\\\n"
+        if ctx.in_heading? or ctx.in_table_cell?, do: " ", else: "\\\n"
 
       SchemaMap.node_role(ctx.schema_map, node.type) == :image ->
         serialize_image(node, ctx)

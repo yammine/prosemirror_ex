@@ -5,14 +5,8 @@ defmodule ProsemirrorEx.Transform.IntegrationTest do
 
   alias ProsemirrorEx.Model.{Fragment, MarkType, Node, ResolvedPos, Schema, Slice}
 
-  alias ProsemirrorEx.Transform.{
-    AddMarkStep,
-    Mapping,
-    ReplaceStep,
-    Step,
-    StepMap,
-    Transform
-  }
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{AddMarkStep, Mapping, ReplaceStep, Step, StepMap}
 
   # ── Helper: invert a transform ────────────────────────────────────────
 
@@ -284,6 +278,27 @@ defmodule ProsemirrorEx.Transform.IntegrationTest do
 
       inverted = invert_transform(tr)
       assert Node.eq(inverted.doc, doc_node)
+    end
+
+    test "Transform.invert/1 inverts empty, single-step, and multi-step transforms" do
+      {doc_node, _tags} = doc([p(["hello world"])])
+      schema = test_schema()
+
+      empty_tr = Transform.new(doc_node)
+      empty_inv = Transform.invert(empty_tr)
+      assert Transform.steps(empty_inv) == []
+      assert Node.eq(empty_inv.doc, doc_node)
+
+      tr =
+        Transform.new(doc_node)
+        |> Transform.replace_with(1, 6, Schema.text(schema, "goodbye"))
+        |> Transform.add_mark(1, 8, MarkType.create(schema.marks["em"]))
+        |> Transform.insert(14, Schema.text(schema, "!"))
+
+      inverted = Transform.invert(tr)
+      assert length(Transform.steps(inverted)) == length(Transform.steps(tr))
+      assert Node.eq(inverted.doc, doc_node)
+      assert Node.eq(Transform.before(inverted), tr.doc)
     end
   end
 

@@ -19,22 +19,17 @@ defmodule ProsemirrorEx.Transform.Structure do
     Utf16
   }
 
+  alias ProsemirrorEx.Transform
+
   alias ProsemirrorEx.Transform.{
     Mapping,
     Replace,
     ReplaceAroundStep,
     ReplaceStep,
-    Transform,
     TransformError
   }
 
-  @type transform_map :: %{
-          required(:doc) => Node.t(),
-          required(:steps) => [term()],
-          required(:docs) => [Node.t()],
-          required(:mapping) => Mapping.t(),
-          optional(atom()) => term()
-        }
+  @type transform_map :: Transform.transform_like()
 
   @type node_spec :: %{
           required(:type) => NodeType.t(),
@@ -334,6 +329,17 @@ defmodule ProsemirrorEx.Transform.Structure do
   Set the type of all textblocks (partly) between `from` and `to` to the
   given node type with the given attributes.
   """
+  @spec set_block_type(transform_map(), integer(), NodeType.t()) :: transform_map()
+  def set_block_type(tr, from, %NodeType{} = type) do
+    set_block_type(tr, from, from, type, nil)
+  end
+
+  @spec set_block_type(transform_map(), integer(), integer() | nil, NodeType.t()) ::
+          transform_map()
+  def set_block_type(tr, from, to, %NodeType{} = type) do
+    set_block_type(tr, from, to, type, nil)
+  end
+
   @spec set_block_type(
           transform_map(),
           integer(),
@@ -341,7 +347,7 @@ defmodule ProsemirrorEx.Transform.Structure do
           NodeType.t(),
           map() | (Node.t() -> map() | nil) | nil
         ) :: transform_map()
-  def set_block_type(tr, from, to \\ nil, %NodeType{} = type, attrs \\ nil) do
+  def set_block_type(tr, from, to, %NodeType{} = type, attrs) do
     unless type.is_textblock do
       raise ArgumentError, "Type given to set_block_type should be a textblock"
     end
@@ -353,6 +359,7 @@ defmodule ProsemirrorEx.Transform.Structure do
       tr.doc,
       from,
       to,
+      tr,
       fn node, pos, _parent, _index, current_tr ->
         attrs_here = if is_function(attrs), do: attrs.(node), else: attrs
 
@@ -417,8 +424,7 @@ defmodule ProsemirrorEx.Transform.Structure do
         else
           current_tr
         end
-      end,
-      tr
+      end
     )
   end
 

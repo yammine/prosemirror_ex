@@ -1,23 +1,17 @@
 defmodule ProsemirrorEx.HTML.Serializer do
-  @moduledoc """
-  XSS-safe ProseMirror `DOMOutputSpec` serializer producing iodata or HTML.
-
-  Supports both JavaScript-style list `DOMOutputSpec`s (`["p", 0]`,
-  `["pre", ["code", 0]]`) and Elixir-style tuple `DOMOutputSpec`s
-  (`{"span", %{"class" => "mention"}, [label]}`), active-mark run coalescing
-  by `MarkType.rank`, HTML5 void elements, and serialize-time URL and attribute
-  sanitization for untrusted `%Node{}` structs.
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.HTML.Sanitizer
   alias ProsemirrorEx.Model.{Fragment, Mark, MarkType, Node, NodeType}
   alias ProsemirrorEx.Schema.{Basic, List, Tiptap}
+  alias ProsemirrorEx.Tables.Schema, as: TablesSchema
 
   @basic_node_to_dom Basic.to_dom().nodes
   @basic_mark_to_dom Basic.to_dom().marks
   @list_node_to_dom List.to_dom().nodes
   @tiptap_node_to_dom Tiptap.to_dom().nodes
   @tiptap_mark_to_dom Tiptap.to_dom().marks
+  @table_node_to_dom TablesSchema.to_dom(naming: :all).nodes
 
   @fallback_marks %{
     "strike" => ["s", 0],
@@ -192,7 +186,7 @@ defmodule ProsemirrorEx.HTML.Serializer do
     end
   end
 
-  defp resolve_mark_rule(%MarkType{name: name, spec: spec}, opts) do
+  defp resolve_mark_rule(%MarkType{name: name, spec: spec, attrs: attrs}, opts) do
     marks_opt = Keyword.get(opts, :marks)
 
     case fetch_override(marks_opt, name) do
@@ -204,7 +198,7 @@ defmodule ProsemirrorEx.HTML.Serializer do
 
       :not_found ->
         fetch_spec_key(spec, ["toDOM", "to_dom", :toDOM, :to_dom]) ||
-          builtin_mark_to_dom(name)
+          builtin_mark_to_dom(name, attrs)
     end
   end
 
@@ -253,51 +247,18 @@ defmodule ProsemirrorEx.HTML.Serializer do
     Map.get(@basic_node_to_dom, name) ||
       Map.get(@list_node_to_dom, name) ||
       Map.get(@tiptap_node_to_dom, name) ||
-      table_fallback_to_dom(name)
+      Map.get(@table_node_to_dom, name)
   end
 
-  defp table_fallback_to_dom("table"), do: ["table", ["tbody", 0]]
-  defp table_fallback_to_dom(name) when name in ["table_row", "tableRow"], do: ["tr", 0]
-
-  defp table_fallback_to_dom(name) when name in ["table_header", "tableHeader"] do
-    fn node -> table_cell_to_dom("th", node) end
+  defp builtin_mark_to_dom("link", attrs) when is_map(attrs) do
+    if Map.has_key?(attrs, "target") or Map.has_key?(attrs, "rel") or Map.has_key?(attrs, "class") do
+      @tiptap_mark_to_dom["link"]
+    else
+      @basic_mark_to_dom["link"]
+    end
   end
 
-  defp table_fallback_to_dom(name) when name in ["table_cell", "tableCell"] do
-    fn node -> table_cell_to_dom("td", node) end
-  end
-
-  defp table_fallback_to_dom(_), do: nil
-
-  defp table_cell_to_dom(tag, node) do
-    attrs = node.attrs || %{}
-    dom_attrs = %{}
-
-    dom_attrs =
-      case Map.get(attrs, "colspan") do
-        cs when is_integer(cs) and cs > 1 -> Map.put(dom_attrs, "colspan", cs)
-        _ -> dom_attrs
-      end
-
-    dom_attrs =
-      case Map.get(attrs, "rowspan") do
-        rs when is_integer(rs) and rs > 1 -> Map.put(dom_attrs, "rowspan", rs)
-        _ -> dom_attrs
-      end
-
-    dom_attrs =
-      case Map.get(attrs, "colwidth") do
-        widths when is_list(widths) and widths != [] ->
-          Map.put(dom_attrs, "data-colwidth", Enum.map_join(widths, ",", &to_string/1))
-
-        _ ->
-          dom_attrs
-      end
-
-    if map_size(dom_attrs) == 0, do: [tag, 0], else: [tag, dom_attrs, 0]
-  end
-
-  defp builtin_mark_to_dom(name) do
+  defp builtin_mark_to_dom(name, _attrs) do
     Map.get(@basic_mark_to_dom, name) ||
       Map.get(@tiptap_mark_to_dom, name) ||
       Map.get(@fallback_marks, name)
@@ -460,9 +421,15 @@ defmodule ProsemirrorEx.HTML.Serializer do
     attr_opts = Keyword.put_new(opts, :strip_style_attr, true)
 
     attrs
-    |> Enum.sort_by(fn {k, _v} -> to_string(k) end)
     |> Enum.flat_map(fn {raw_k, raw_v} ->
-      render_single_attr(to_string(raw_k), raw_v, sanitize_urls?, attr_opts)
+      case safe_attr_key(raw_k) do
+        {:ok, key} -> [{key, raw_v}]
+        :error -> []
+      end
+    end)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.flat_map(fn {key, raw_v} ->
+      render_single_attr(key, raw_v, sanitize_urls?, attr_opts)
     end)
   end
 
@@ -473,10 +440,34 @@ defmodule ProsemirrorEx.HTML.Serializer do
     if not Sanitizer.valid_attr_name?(key) or Sanitizer.dangerous_attr?(key, opts) do
       []
     else
-      val_str = if raw_v == true, do: "", else: to_string(raw_v)
-      emit_sanitized_attr(key, val_str, sanitize_urls?, opts)
+      case safe_attr_value(raw_v) do
+        {:ok, val_str} -> emit_sanitized_attr(key, val_str, sanitize_urls?, opts)
+        :error -> []
+      end
     end
   end
+
+  defp safe_attr_key(k) when is_binary(k), do: {:ok, k}
+  defp safe_attr_key(k) when is_atom(k) and not is_nil(k), do: {:ok, Atom.to_string(k)}
+  defp safe_attr_key(_), do: :error
+
+  defp safe_attr_value(true), do: {:ok, ""}
+  defp safe_attr_value(v) when is_binary(v), do: {:ok, v}
+  defp safe_attr_value(v) when is_integer(v), do: {:ok, Integer.to_string(v)}
+  defp safe_attr_value(v) when is_float(v), do: {:ok, Float.to_string(v)}
+  defp safe_attr_value(v) when is_atom(v), do: {:ok, Atom.to_string(v)}
+  defp safe_attr_value(v) when is_list(v), do: :error
+
+  defp safe_attr_value(v) when is_struct(v) do
+    case String.Chars.impl_for(v) do
+      nil -> :error
+      _impl -> {:ok, to_string(v)}
+    end
+  rescue
+    _ -> :error
+  end
+
+  defp safe_attr_value(_), do: :error
 
   defp emit_sanitized_attr(key, val_str, true, opts) do
     if Sanitizer.url_attr?(key) do

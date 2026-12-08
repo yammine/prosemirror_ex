@@ -6,7 +6,8 @@ defmodule ProsemirrorEx.E2E.Tier1TablesSearchTest do
   alias ProsemirrorEx.E2EHelper
   alias ProsemirrorEx.Model.{Node, Schema}
   alias ProsemirrorEx.Schema.Basic
-  alias ProsemirrorEx.Transform.{Mapping, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.Mapping
 
   @moduletag :e2e
   @moduletag :tier1
@@ -53,17 +54,7 @@ defmodule ProsemirrorEx.E2E.Tier1TablesSearchTest do
 
   defp get_table_map!(table_node) do
     mod = table_map_mod!()
-
-    cond do
-      function_exported?(mod, :get, 1) ->
-        apply(mod, :get, [table_node])
-
-      function_exported?(mod, :compute, 1) ->
-        apply(mod, :compute, [table_node])
-
-      true ->
-        flunk("Expected #{inspect(mod)}.get/1 or compute/1 to be exported")
-    end
+    E2EHelper.call_or_fail!(mod, :get, [table_node])
   end
 
   defp normalize_tr!({:ok, %Transform{} = tr}), do: tr
@@ -143,21 +134,12 @@ defmodule ProsemirrorEx.E2E.Tier1TablesSearchTest do
   defp run_search!(doc, query, opts \\ []) do
     mod = search_mod!()
 
-    cond do
-      function_exported?(mod, :find, 3) ->
-        apply(mod, :find, [doc, query, opts])
+    case E2EHelper.call_or_fail!(mod, :find, [doc, query, opts]) do
+      {:ok, matches} when is_list(matches) ->
+        matches
 
-      function_exported?(mod, :search, 3) ->
-        apply(mod, :search, [doc, query, opts])
-
-      function_exported?(mod, :find, 2) and opts == [] ->
-        apply(mod, :find, [doc, query])
-
-      function_exported?(mod, :search, 2) and opts == [] ->
-        apply(mod, :search, [doc, query])
-
-      true ->
-        flunk("Expected #{inspect(mod)}.find/2-3 or search/2-3 to be exported")
+      other ->
+        flunk("Expected {:ok, matches} from #{inspect(mod)}.find/3, got: #{inspect(other)}")
     end
   end
 

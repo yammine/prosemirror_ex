@@ -11,7 +11,7 @@ defmodule ProsemirrorEx.Transform.Step do
   Ports `Step` from prosemirror-transform/src/step.ts.
   """
 
-  alias ProsemirrorEx.Model.{Mark, Node, Schema, Slice}
+  alias ProsemirrorEx.Model.{Mark, Node, ResolvedPos, Schema, Slice, Utf16}
 
   alias ProsemirrorEx.Transform.{
     AddMarkStep,
@@ -44,7 +44,7 @@ defmodule ProsemirrorEx.Transform.Step do
   @type step :: struct()
   @type from_json_opt ::
           {:custom_steps, %{optional(String.t()) => module()}}
-          | {:step_types, %{optional(String.t()) => module()}}
+          | {:max_depth, pos_integer() | :infinity | nil}
 
   @doc "Applies this step to the given document, returning a StepResult."
   @callback apply(step :: step(), doc :: Node.t()) :: StepResult.t()
@@ -147,22 +147,40 @@ defmodule ProsemirrorEx.Transform.Step do
   end
 
   @doc """
+  Unregister a previously registered custom step JSON ID from the node-local ETS
+  registry. Returns `:ok` even if the ID was not registered.
+  """
+  @spec unregister_json_id(String.t()) :: :ok
+  def unregister_json_id(id) when is_binary(id) do
+    case :ets.whereis(@registry_table) do
+      :undefined ->
+        :ok
+
+      table ->
+        :ets.delete(table, id)
+        :ok
+    end
+  end
+
+  @doc """
   Deserialize a step from its JSON representation.
 
   Dispatches built-in step types directly and resolves custom step types first from
-  the optional `:custom_steps` (or `:step_types`) map in `opts`, then from the
-  node-local `json_id/2` registry.
+  the optional `:custom_steps` map in `opts`, then from the node-local
+  `json_id/2` registry.
 
   ## Options
 
   - `:custom_steps` — optional map of `%{"stepType" => StepModule}` for
     stateless custom step deserialization without global registration.
+  - `:max_depth` — maximum allowed node nesting depth inside step slices
+    (default `128`, or `:infinity` / `nil` for unlimited).
   """
   @spec from_json(Schema.t() | nil, term(), [from_json_opt()]) :: step()
   def from_json(schema, json, opts \\ [])
 
   def from_json(schema, json, opts) when is_map(json) and not is_struct(json) and is_list(opts) do
-    custom_steps = extract_custom_steps!(opts)
+    {custom_steps, slice_opts} = extract_from_json_opts!(opts)
 
     case Map.fetch(json, "stepType") do
       :error ->
@@ -173,10 +191,10 @@ defmodule ProsemirrorEx.Transform.Step do
               "Invalid input for Step.from_json: invalid stepType #{inspect(step_type)}"
 
       {:ok, "replace"} ->
-        ReplaceStep.from_json(schema, json)
+        ReplaceStep.from_json(schema, json, slice_opts)
 
       {:ok, "replaceAround"} ->
-        ReplaceAroundStep.from_json(schema, json)
+        ReplaceAroundStep.from_json(schema, json, slice_opts)
 
       {:ok, "addMark"} ->
         AddMarkStep.from_json(schema, json)
@@ -227,6 +245,13 @@ defmodule ProsemirrorEx.Transform.Step do
 
   def decode(_schema, _json, _opts), do: {:error, "Invalid schema"}
 
+  @doc """
+  Bang variant of `decode/3` (alias for `from_json/3`). Raises `ArgumentError` on
+  invalid input.
+  """
+  @spec decode!(Schema.t() | nil, term(), [from_json_opt()]) :: step()
+  def decode!(schema, json, opts \\ []), do: from_json(schema, json, opts)
+
   # ── Shared JSON validation helpers for step implementations ────────────
 
   @doc false
@@ -257,12 +282,33 @@ defmodule ProsemirrorEx.Transform.Step do
   end
 
   @doc false
-  @spec parse_slice!(Schema.t() | nil, term(), String.t(), keyword()) :: Slice.t()
-  def parse_slice!(schema, slice_json, step_name, opts \\ []) do
-    unless match?(%Schema{}, schema) do
-      raise ArgumentError, "Invalid schema for #{step_name}.fromJSON"
-    end
+  @spec splits_surrogate?(Node.t(), non_neg_integer()) :: boolean()
+  def splits_surrogate?(%Node{} = doc, pos) when is_integer(pos) and pos >= 0 do
+    rpos = Node.resolve(doc, pos)
+    d_off = ResolvedPos.text_offset(rpos)
 
+    if d_off > 0 do
+      parent = ResolvedPos.parent(rpos)
+      child = Node.child(parent, ResolvedPos.index(rpos))
+      is_binary(child.text) and Utf16.splits_surrogate?(child.text, d_off)
+    else
+      false
+    end
+  end
+
+  @doc false
+  @spec any_splits_surrogate?(Node.t(), [non_neg_integer()]) :: boolean()
+  def any_splits_surrogate?(%Node{} = doc, positions) when is_list(positions) do
+    positions
+    |> Enum.uniq()
+    |> Enum.any?(&splits_surrogate?(doc, &1))
+  end
+
+  @doc false
+  @spec parse_slice!(Schema.t() | nil, term(), String.t(), keyword()) :: Slice.t()
+  def parse_slice!(schema, slice_json, step_name, opts \\ [])
+
+  def parse_slice!(%Schema{} = schema, slice_json, step_name, opts) do
     unless is_nil(slice_json) or (is_map(slice_json) and not is_struct(slice_json)) do
       raise ArgumentError, "Invalid input for #{step_name}.fromJSON"
     end
@@ -276,13 +322,13 @@ defmodule ProsemirrorEx.Transform.Step do
       reraise ArgumentError, Exception.message(e), __STACKTRACE__
   end
 
+  def parse_slice!(_schema, _slice_json, step_name, _opts) do
+    raise ArgumentError, "Invalid schema for #{step_name}.fromJSON"
+  end
+
   @doc false
   @spec parse_mark!(Schema.t() | nil, term(), String.t()) :: Mark.t()
-  def parse_mark!(schema, mark_json, step_name) do
-    unless match?(%Schema{}, schema) do
-      raise ArgumentError, "Invalid schema for #{step_name}.fromJSON"
-    end
-
+  def parse_mark!(%Schema{} = schema, mark_json, step_name) do
     unless is_map(mark_json) and not is_struct(mark_json) do
       raise ArgumentError, "Invalid input for #{step_name}.fromJSON"
     end
@@ -296,29 +342,40 @@ defmodule ProsemirrorEx.Transform.Step do
       reraise ArgumentError, Exception.message(e), __STACKTRACE__
   end
 
-  defp extract_custom_steps!(opts) do
+  def parse_mark!(_schema, _mark_json, step_name) do
+    raise ArgumentError, "Invalid schema for #{step_name}.fromJSON"
+  end
+
+  defp extract_from_json_opts!(opts) do
     unless Keyword.keyword?(opts) do
       raise ArgumentError, "Invalid options for Step.from_json"
     end
 
-    opts = Keyword.validate!(opts, [:custom_steps, :step_types])
+    validated = Keyword.validate!(opts, [:custom_steps, :max_depth])
+    custom = Keyword.get(validated, :custom_steps)
 
-    custom =
-      case Keyword.fetch(opts, :custom_steps) do
-        {:ok, val} -> val
-        :error -> Keyword.get(opts, :step_types)
+    custom_steps =
+      cond do
+        is_nil(custom) ->
+          %{}
+
+        is_map(custom) and not is_struct(custom) ->
+          custom
+
+        true ->
+          raise ArgumentError, "Invalid :custom_steps option for Step.from_json"
       end
 
-    cond do
-      is_nil(custom) ->
-        %{}
+    slice_opts =
+      case Keyword.fetch(validated, :max_depth) do
+        :error ->
+          []
 
-      is_map(custom) and not is_struct(custom) ->
-        custom
+        {:ok, val} ->
+          [max_depth: Node.validate_max_depth!(val)]
+      end
 
-      true ->
-        raise ArgumentError, "Invalid :custom_steps option for Step.from_json"
-    end
+    {custom_steps, slice_opts}
   end
 
   defp resolve_custom_step(step_type, custom_steps) do

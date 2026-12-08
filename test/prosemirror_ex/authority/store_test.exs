@@ -5,7 +5,8 @@ defmodule ProsemirrorEx.Authority.StoreTest do
 
   alias ProsemirrorEx.Authority.{Server, Store}
   alias ProsemirrorEx.Model.{Fragment, Node, Schema, Slice}
-  alias ProsemirrorEx.Transform.{ReplaceStep, Step, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{ReplaceStep, Step}
 
   defmodule AgentStore do
     @behaviour Store
@@ -348,14 +349,10 @@ defmodule ProsemirrorEx.Authority.StoreTest do
       schema = test_schema()
       {doc_node, _} = doc([p(["healthy"])])
 
-      {:ok, sup} =
-        DynamicSupervisor.start_link(
-          strategy: :one_for_one,
-          max_restarts: 3,
-          max_seconds: 5
+      sup =
+        start_supervised!(
+          {DynamicSupervisor, strategy: :one_for_one, max_restarts: 3, max_seconds: 5}
         )
-
-      on_exit(fn -> if Process.alive?(sup), do: DynamicSupervisor.stop(sup) end)
 
       {:ok, healthy} =
         DynamicSupervisor.start_child(sup, {Server, schema: schema, doc: doc_node})
@@ -446,13 +443,12 @@ defmodule ProsemirrorEx.Authority.StoreTest do
       assert Agent.get(agent, & &1.snapshots) == []
 
       # Normal exit from a non-parent linked process leaves the trap_exit server alive
-      linked =
-        spawn(fn ->
+      {linked, linked_ref} =
+        spawn_monitor(fn ->
           Process.link(srv)
           exit(:normal)
         end)
 
-      linked_ref = Process.monitor(linked)
       assert_receive {:DOWN, ^linked_ref, :process, ^linked, :normal}, 500
       assert Process.alive?(srv)
       assert Server.get_version(srv) == 1

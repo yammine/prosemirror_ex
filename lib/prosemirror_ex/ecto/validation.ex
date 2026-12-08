@@ -92,26 +92,32 @@ defmodule ProsemirrorEx.Ecto.Validation do
     end
   end
 
-  @spec validate_not_empty(term()) :: :ok | validation_error()
-  def validate_not_empty(%Node{} = node) do
-    if empty_document?(node) do
+  @spec validate_not_empty(term(), Schema.t() | nil) :: :ok | validation_error()
+  def validate_not_empty(doc_or_json, schema \\ nil)
+
+  def validate_not_empty(%Node{} = node, schema) do
+    if empty_document?(node, schema) do
       {:error, :empty_document, "cannot be empty", []}
     else
       :ok
     end
   end
 
-  def validate_not_empty(json) when is_map(json) and not is_struct(json) do
-    with :ok <- validate_json_tree(json) do
-      if empty_json_document?(json) do
-        {:error, :empty_document, "cannot be empty", []}
-      else
-        :ok
-      end
+  def validate_not_empty(json, schema) when is_map(json) and not is_struct(json) do
+    case validate_json_tree(json) do
+      :ok ->
+        if empty_json_document?(json, schema) do
+          {:error, :empty_document, "cannot be empty", []}
+        else
+          :ok
+        end
+
+      {:error, _, _, _} = err ->
+        err
     end
   end
 
-  def validate_not_empty(_other), do: {:error, :invalid_document, "is invalid", []}
+  def validate_not_empty(_other, _schema), do: {:error, :invalid_document, "is invalid", []}
 
   @spec validate_max_bytes(term(), pos_integer()) :: :ok | validation_error()
   def validate_max_bytes(%Node{} = node, max_bytes)
@@ -157,27 +163,12 @@ defmodule ProsemirrorEx.Ecto.Validation do
   @spec validate_max_depth(term(), pos_integer()) :: :ok | validation_error()
   def validate_max_depth(%Node{} = node, max_depth)
       when is_integer(max_depth) and max_depth > 0 do
-    depth = node_depth(node)
-
-    if depth > max_depth do
-      {:error, :max_depth_exceeded, "exceeds maximum depth of %{max_depth} (got %{depth})",
-       [max_depth: max_depth, depth: depth]}
-    else
-      :ok
-    end
+    check_node_depth(node, 1, max_depth)
   end
 
   def validate_max_depth(json, max_depth)
       when is_map(json) and not is_struct(json) and is_integer(max_depth) and max_depth > 0 do
-    with :ok <- validate_json_tree(json),
-         {:ok, depth} <- json_depth(json) do
-      if depth > max_depth do
-        {:error, :max_depth_exceeded, "exceeds maximum depth of %{max_depth} (got %{depth})",
-         [max_depth: max_depth, depth: depth]}
-      else
-        :ok
-      end
-    end
+    check_json_depth(json, 1, max_depth)
   end
 
   def validate_max_depth(_other, _max_depth), do: {:error, :invalid_document, "is invalid", []}
@@ -394,23 +385,58 @@ defmodule ProsemirrorEx.Ecto.Validation do
   defp check_allowed_marks_opt(_node, nil), do: :ok
   defp check_allowed_marks_opt(node, allowed), do: validate_allowed_marks(node, allowed)
 
-  defp empty_document?(%Node{} = node) do
-    String.trim(Node.text_content(node)) == "" and not has_non_linebreak_leaf?(node)
+  @default_empty_container_types [
+    "doc",
+    "paragraph",
+    "heading",
+    "blockquote",
+    "code_block",
+    "codeBlock",
+    "bullet_list",
+    "bulletList",
+    "ordered_list",
+    "orderedList",
+    "list_item",
+    "listItem",
+    "table",
+    "table_row",
+    "tableRow",
+    "table_cell",
+    "tableCell",
+    "table_header",
+    "tableHeader",
+    "hard_break",
+    "hardBreak"
+  ]
+
+  defp empty_document?(%Node{} = node, schema) do
+    String.trim(Node.text_content(node)) == "" and not has_non_linebreak_leaf?(node, schema)
   end
 
-  defp has_non_linebreak_leaf?(%Node{text: text}) when is_binary(text), do: false
+  defp has_non_linebreak_leaf?(%Node{text: text}, _schema) when is_binary(text), do: false
 
-  defp has_non_linebreak_leaf?(%Node{} = node) do
-    if (Node.is_leaf(node) or node.type.is_atom == true) and not linebreak_node?(node) do
+  defp has_non_linebreak_leaf?(%Node{} = node, schema) do
+    type = resolve_node_type_for_empty(node.type, schema)
+
+    if (Node.is_leaf(node) or type.is_leaf == true or type.is_atom == true) and
+         not linebreak_type?(type, schema) do
       true
     else
       children = (node.content || Fragment.empty()).content
-      Enum.any?(children, &has_non_linebreak_leaf?/1)
+      Enum.any?(children, &has_non_linebreak_leaf?(&1, schema))
     end
   end
 
-  defp linebreak_node?(%Node{type: type}) do
-    lbr = type.schema && type.schema.linebreak_replacement
+  defp resolve_node_type_for_empty(%NodeType{name: name} = type, %Schema{nodes: nodes})
+       when is_map(nodes) do
+    Map.get(nodes, name, type)
+  end
+
+  defp resolve_node_type_for_empty(type, _schema), do: type
+
+  defp linebreak_type?(%NodeType{} = type, schema) do
+    resolved_schema = type.schema || schema
+    lbr = resolved_schema && resolved_schema.linebreak_replacement
     (lbr != nil and type.name == lbr.name) or type.name in ["hard_break", "hardBreak"]
   end
 
@@ -477,70 +503,106 @@ defmodule ProsemirrorEx.Ecto.Validation do
 
   defp validate_json_children(_), do: {:error, :invalid_document, "is invalid", []}
 
-  defp empty_json_document?(%{"type" => "text", "text" => text}) when is_binary(text) do
+  defp empty_json_document?(%{"type" => "text", "text" => text}, _schema) when is_binary(text) do
     String.trim(text) == ""
   end
 
-  defp empty_json_document?(%{"type" => type, "content" => content})
-       when is_binary(type) and is_list(content) do
+  defp empty_json_document?(%{"type" => type} = json, %Schema{nodes: nodes} = schema)
+       when is_binary(type) and is_map(nodes) do
+    case Map.get(nodes, type) do
+      %NodeType{} = nt ->
+        empty_schema_json_node?(json, nt, schema)
+
+      nil ->
+        empty_json_without_schema?(json, type, schema)
+    end
+  end
+
+  defp empty_json_document?(%{"type" => type} = json, schema) when is_binary(type) do
+    empty_json_without_schema?(json, type, schema)
+  end
+
+  defp empty_json_document?(_, _schema), do: false
+
+  defp empty_schema_json_node?(json, %NodeType{} = nt, schema) do
+    cond do
+      linebreak_type?(nt, schema) ->
+        true
+
+      nt.is_leaf == true or nt.is_atom == true ->
+        false
+
+      true ->
+        case Map.get(json, "content") do
+          nil -> true
+          content when is_list(content) -> Enum.all?(content, &empty_json_document?(&1, schema))
+          _ -> false
+        end
+    end
+  end
+
+  defp empty_json_without_schema?(%{"content" => content}, type, schema) when is_list(content) do
     if type in ["hard_break", "hardBreak"] do
       true
     else
-      Enum.all?(content, &empty_json_document?/1)
+      Enum.all?(content, &empty_json_document?(&1, schema))
     end
   end
 
-  defp empty_json_document?(%{"type" => type}) when is_binary(type) do
-    type in [
-      "doc",
-      "paragraph",
-      "heading",
-      "blockquote",
-      "code_block",
-      "codeBlock",
-      "bullet_list",
-      "bulletList",
-      "ordered_list",
-      "orderedList",
-      "list_item",
-      "listItem",
-      "hard_break",
-      "hardBreak"
-    ]
+  defp empty_json_without_schema?(_json, type, _schema) do
+    type in @default_empty_container_types
   end
 
-  defp empty_json_document?(_), do: false
-
-  defp node_depth(%Node{text: text}) when is_binary(text), do: 1
-
-  defp node_depth(%Node{content: content}) do
-    case (content || Fragment.empty()).content do
-      [] -> 1
-      children -> 1 + (children |> Enum.map(&node_depth/1) |> Enum.max())
-    end
+  defp check_node_depth(_node, cur_depth, max_depth) when cur_depth > max_depth do
+    {:error, :max_depth_exceeded, "exceeds maximum depth of %{max_depth} (got %{depth})",
+     [max_depth: max_depth, depth: cur_depth]}
   end
 
-  defp json_depth(%{"content" => [_ | _] = children}) do
-    Enum.reduce_while(children, {:ok, 1}, fn child, {:ok, max_depth} ->
-      case json_depth(child) do
-        {:ok, d} -> {:cont, {:ok, max(max_depth, 1 + d)}}
+  defp check_node_depth(%Node{text: text}, _cur_depth, _max_depth) when is_binary(text), do: :ok
+
+  defp check_node_depth(%Node{content: content}, cur_depth, max_depth) do
+    children = (content || Fragment.empty()).content
+
+    Enum.reduce_while(children, :ok, fn child, :ok ->
+      case check_node_depth(child, cur_depth + 1, max_depth) do
+        :ok -> {:cont, :ok}
         {:error, _, _, _} = err -> {:halt, err}
       end
     end)
   end
 
-  defp json_depth(%{"content" => nil}), do: {:ok, 1}
-  defp json_depth(%{"content" => []}), do: {:ok, 1}
+  defp check_json_depth(_json, cur_depth, max_depth) when cur_depth > max_depth do
+    {:error, :max_depth_exceeded, "exceeds maximum depth of %{max_depth} (got %{depth})",
+     [max_depth: max_depth, depth: cur_depth]}
+  end
 
-  defp json_depth(%{} = json) when not is_struct(json) do
-    if Map.has_key?(json, "content") do
-      {:error, :invalid_document, "is invalid", []}
-    else
-      {:ok, 1}
+  defp check_json_depth(%{"type" => type} = json, cur_depth, max_depth)
+       when is_binary(type) and byte_size(type) > 0 and not is_struct(json) do
+    with :ok <- validate_json_attrs(Map.get(json, "attrs")),
+         :ok <- validate_json_marks(Map.get(json, "marks")),
+         :ok <- validate_json_text_and_content(type, json) do
+      check_json_children_depth(Map.get(json, "content"), cur_depth + 1, max_depth)
     end
   end
 
-  defp json_depth(_), do: {:error, :invalid_document, "is invalid", []}
+  defp check_json_depth(_other, _cur_depth, _max_depth) do
+    {:error, :invalid_document, "is invalid", []}
+  end
+
+  defp check_json_children_depth(nil, _next_depth, _max_depth), do: :ok
+
+  defp check_json_children_depth(children, next_depth, max_depth) when is_list(children) do
+    Enum.reduce_while(children, :ok, fn child, :ok ->
+      case check_json_depth(child, next_depth, max_depth) do
+        :ok -> {:cont, :ok}
+        {:error, _, _, _} = err -> {:halt, err}
+      end
+    end)
+  end
+
+  defp check_json_children_depth(_other, _next_depth, _max_depth) do
+    {:error, :invalid_document, "is invalid", []}
+  end
 
   defp find_disallowed_node(%Node{type: %{name: name}} = node, allowed_set) do
     if MapSet.member?(allowed_set, name) do

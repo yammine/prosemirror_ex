@@ -6,7 +6,8 @@ defmodule ProsemirrorEx.TelemetryTest do
   alias ProsemirrorEx.{Authority, Telemetry}
   alias ProsemirrorEx.Authority.Server
   alias ProsemirrorEx.Model.{Fragment, Schema, Slice}
-  alias ProsemirrorEx.Transform.{ReplaceStep, Step, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{ReplaceStep, Step}
 
   setup do
     handler_id = "telemetry-test-#{System.unique_integer([:positive])}"

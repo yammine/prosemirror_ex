@@ -1,21 +1,11 @@
 defmodule ProsemirrorEx.Tables.RowCol do
-  @moduledoc """
-  Row and column manipulation transforms for `ProsemirrorEx.Tables`, ported
-  from `prosemirror-tables`:
-
-  - `add_row_before/2`, `add_row_after/2`, `delete_row/2`
-  - `add_column_before/2`, `add_column_after/2`, `delete_column/2`
-
-  All commands accept a document-level `pos` (either directly before a cell or
-  anywhere inside a cell) or a `{from_pos, to_pos}` tuple, and return
-  `{:ok, updated_tr} | {:error, reason}` (with `!` variants raising
-  `ProsemirrorEx.Transform.TransformError`).
-  """
+  @moduledoc false
 
   alias ProsemirrorEx.Model.{Node, NodeType}
   alias ProsemirrorEx.Tables.Schema, as: TablesSchema
   alias ProsemirrorEx.Tables.{TableMap, Util}
-  alias ProsemirrorEx.Transform.{Mapping, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.Mapping
 
   @type pos_or_range :: integer() | {integer(), integer()}
   @type tr_input :: Transform.t() | Transform.transform_like()
@@ -181,9 +171,9 @@ defmodule ProsemirrorEx.Tables.RowCol do
 
     if cur_pos != nil and cur_pos == TableMap.at(map, row - 1, col) do
       cell = Node.node_at(table, cur_pos)
-      new_rs = Map.get(cell.attrs || %{}, "rowspan", 1) + 1
+      new_rs = Util.normalize_span(cell.attrs, "rowspan") + 1
       next_tr = Transform.set_node_attribute(tr, table_start + cur_pos, "rowspan", new_rs)
-      colspan = max(1, Map.get(cell.attrs || %{}, "colspan", 1))
+      colspan = Util.normalize_span(cell.attrs, "colspan")
       build_row_cells_loop(next_tr, rctx, col + colspan, acc)
     else
       cell_type = pick_row_cell_type(map, table, row, col, ref_row, types)
@@ -226,18 +216,31 @@ defmodule ProsemirrorEx.Tables.RowCol do
   end
 
   defp do_delete_rows(tr, ctx) do
-    Enum.reduce(
+    Enum.reduce_while(
       (ctx.rect.bottom - 1)..ctx.rect.top//-1,
       {:ok, tr},
       fn row, {:ok, acc_tr} ->
-        delete_single_row(acc_tr, ctx.table_pos, ctx.table_start, row)
+        case delete_single_row(acc_tr, ctx.table_pos, ctx.table_start, row) do
+          {:ok, next_tr} -> {:cont, {:ok, next_tr}}
+          {:error, _} = err -> {:halt, err}
+        end
       end
     )
   end
 
   defp delete_single_row(tr, table_pos, table_start, row) do
     cur_table = Node.node_at(tr.doc, table_pos)
-    cur_map = TableMap.get(cur_table)
+
+    case TableMap.fetch(cur_table) do
+      {:ok, cur_map} ->
+        apply_delete_single_row(tr, cur_table, cur_map, table_start, row)
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp apply_delete_single_row(tr, cur_table, cur_map, table_start, row) do
     {row_start, row_end} = Util.row_bounds(cur_table, row)
     map_from = length(tr.steps)
 
@@ -278,7 +281,7 @@ defmodule ProsemirrorEx.Tables.RowCol do
     } = del_ctx
 
     cell = Node.node_at(cur_table, cell_rel)
-    cur_rs = Map.get(cell.attrs || %{}, "rowspan", 1)
+    cur_rs = Util.normalize_span(cell.attrs, "rowspan")
 
     cond do
       row > 0 and cell_rel == TableMap.at(cur_map, row - 1, col) ->
@@ -362,7 +365,7 @@ defmodule ProsemirrorEx.Tables.RowCol do
       cell = Node.node_at(table, cur_pos)
       cell_rect = TableMap.find_cell!(map, cur_pos)
       mapped_pos = Mapping.map(Mapping.slice(tr.mapping, map_from), table_start + cur_pos, 1)
-      new_cs = Map.get(cell.attrs || %{}, "colspan", 1) + 1
+      new_cs = Util.normalize_span(cell.attrs, "colspan") + 1
       next_tr = Transform.set_node_attribute(tr, mapped_pos, "colspan", new_cs)
 
       next_tr =
@@ -375,7 +378,7 @@ defmodule ProsemirrorEx.Tables.RowCol do
             next_tr
         end
 
-      rowspan = max(1, Map.get(cell.attrs || %{}, "rowspan", 1))
+      rowspan = Util.normalize_span(cell.attrs, "rowspan")
       add_column_rows(next_tr, cctx, row + rowspan)
     else
       cell_type = pick_col_cell_type(map, table, row, col, ref_col, types)
@@ -415,18 +418,31 @@ defmodule ProsemirrorEx.Tables.RowCol do
   end
 
   defp do_delete_columns(tr, ctx) do
-    Enum.reduce(
+    Enum.reduce_while(
       (ctx.rect.right - 1)..ctx.rect.left//-1,
       {:ok, tr},
       fn col, {:ok, acc_tr} ->
-        delete_single_column(acc_tr, ctx.table_pos, ctx.table_start, col)
+        case delete_single_column(acc_tr, ctx.table_pos, ctx.table_start, col) do
+          {:ok, next_tr} -> {:cont, {:ok, next_tr}}
+          {:error, _} = err -> {:halt, err}
+        end
       end
     )
   end
 
   defp delete_single_column(tr, table_pos, table_start, col) do
     cur_table = Node.node_at(tr.doc, table_pos)
-    cur_map = TableMap.get(cur_table)
+
+    case TableMap.fetch(cur_table) do
+      {:ok, cur_map} ->
+        apply_delete_single_column(tr, cur_table, cur_map, table_start, col)
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp apply_delete_single_column(tr, cur_table, cur_map, table_start, col) do
     map_from = length(tr.steps)
 
     {final_tr, _seen} =
@@ -458,7 +474,7 @@ defmodule ProsemirrorEx.Tables.RowCol do
     cell = Node.node_at(cur_table, cell_rel)
     cell_rect = TableMap.find_cell!(cur_map, cell_rel)
     mapped_pos = Mapping.map(Mapping.slice(tr.mapping, map_from), table_start + cell_rel, 1)
-    colspan = Map.get(cell.attrs || %{}, "colspan", 1)
+    colspan = Util.normalize_span(cell.attrs, "colspan")
 
     if colspan > 1 do
       next_tr = Transform.set_node_attribute(tr, mapped_pos, "colspan", colspan - 1)

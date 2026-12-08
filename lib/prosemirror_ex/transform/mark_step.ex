@@ -1,7 +1,17 @@
 defmodule ProsemirrorEx.Transform.MarkStepHelper do
   @moduledoc false
 
-  alias ProsemirrorEx.Model.{Fragment, Mark, Node, NodeType, RangeError, Schema, Slice}
+  alias ProsemirrorEx.Model.{
+    Fragment,
+    Mark,
+    Node,
+    NodeType,
+    RangeError,
+    ReplaceError,
+    Schema,
+    Slice
+  }
+
   alias ProsemirrorEx.Transform.{Mappable, MapResult, Step, StepResult}
 
   @doc """
@@ -40,25 +50,38 @@ defmodule ProsemirrorEx.Transform.MarkStepHelper do
   def replace_range_marks(doc, from, to, parent, mapper) do
     doc_size = (doc.content || Fragment.empty()).size
 
-    if from < 0 or to > doc_size or from > to do
-      StepResult.fail("Position out of range")
-    else
-      try do
-        old_slice = Node.slice(doc, from, to)
+    cond do
+      not valid_range?(from, to, doc_size) ->
+        StepResult.fail("Position out of range")
 
-        slice =
-          Slice.new(
-            map_fragment(old_slice.content, mapper, parent),
-            old_slice.open_start,
-            old_slice.open_end
-          )
+      Step.any_splits_surrogate?(doc, [from, to]) ->
+        StepResult.fail("Position splits a UTF-16 surrogate pair")
 
-        StepResult.from_replace(doc, from, to, slice)
-      rescue
-        e in [RangeError] ->
-          StepResult.fail(e.message)
-      end
+      true ->
+        apply_range_marks(doc, from, to, parent, mapper)
     end
+  end
+
+  @doc false
+  @spec valid_range?(term(), term(), non_neg_integer()) :: boolean()
+  def valid_range?(from, to, doc_size) do
+    is_integer(from) and is_integer(to) and from >= 0 and to <= doc_size and from <= to
+  end
+
+  defp apply_range_marks(doc, from, to, parent, mapper) do
+    old_slice = Node.slice(doc, from, to)
+
+    slice =
+      Slice.new(
+        map_fragment(old_slice.content, mapper, parent),
+        old_slice.open_start,
+        old_slice.open_end
+      )
+
+    StepResult.from_replace(doc, from, to, slice)
+  rescue
+    e in [RangeError, ReplaceError] ->
+      StepResult.fail(e.message)
   end
 
   @doc false
@@ -173,6 +196,7 @@ defmodule ProsemirrorEx.Transform.AddMarkStep do
     StepResult
   }
 
+  @enforce_keys [:from, :to, :mark]
   defstruct [:from, :to, :mark]
 
   @type t :: %__MODULE__{
@@ -192,19 +216,24 @@ defmodule ProsemirrorEx.Transform.AddMarkStep do
   def apply(%__MODULE__{} = step, doc) do
     doc_size = (doc.content || Fragment.empty()).size
 
-    if step.from < 0 or step.to > doc_size or step.from > step.to do
-      StepResult.fail("Position out of range")
-    else
-      from_pos = Node.resolve(doc, step.from)
-      parent = ResolvedPos.node(from_pos, ResolvedPos.shared_depth(from_pos, step.to))
+    cond do
+      not MarkStepHelper.valid_range?(step.from, step.to, doc_size) ->
+        StepResult.fail("Position out of range")
 
-      MarkStepHelper.replace_range_marks(doc, step.from, step.to, parent, fn node, par ->
-        if !Node.is_atom_node(node) or !NodeType.allows_mark_type(par.type, step.mark.type) do
-          node
-        else
-          Node.mark(node, Mark.add_to_set(step.mark, node.marks || []))
-        end
-      end)
+      Step.any_splits_surrogate?(doc, [step.from, step.to]) ->
+        StepResult.fail("Position splits a UTF-16 surrogate pair")
+
+      true ->
+        from_pos = Node.resolve(doc, step.from)
+        parent = ResolvedPos.node(from_pos, ResolvedPos.shared_depth(from_pos, step.to))
+
+        MarkStepHelper.replace_range_marks(doc, step.from, step.to, parent, fn node, par ->
+          if !Node.is_atom_node(node) or !NodeType.allows_mark_type(par.type, step.mark.type) do
+            node
+          else
+            Node.mark(node, Mark.add_to_set(step.mark, node.marks || []))
+          end
+        end)
     end
   end
 
@@ -264,6 +293,7 @@ defmodule ProsemirrorEx.Transform.RemoveMarkStep do
     StepResult
   }
 
+  @enforce_keys [:from, :to, :mark]
   defstruct [:from, :to, :mark]
 
   @type t :: %__MODULE__{
@@ -342,6 +372,7 @@ defmodule ProsemirrorEx.Transform.AddNodeMarkStep do
     StepResult
   }
 
+  @enforce_keys [:pos, :mark]
   defstruct [:pos, :mark]
 
   @type t :: %__MODULE__{
@@ -433,6 +464,7 @@ defmodule ProsemirrorEx.Transform.RemoveNodeMarkStep do
     StepResult
   }
 
+  @enforce_keys [:pos, :mark]
   defstruct [:pos, :mark]
 
   @type t :: %__MODULE__{

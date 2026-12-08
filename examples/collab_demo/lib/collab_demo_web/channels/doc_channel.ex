@@ -1,19 +1,51 @@
 defmodule CollabDemoWeb.DocChannel do
   use Phoenix.Channel
 
+  alias CollabDemo.{DocServer, Studio}
+  alias ProsemirrorEx.Authority.Server
+
   @default_topic "collab:doc"
 
   @impl true
   def join("doc:main", _params, socket) do
-    doc_server = socket.assigns[:doc_server] || CollabDemo.DocServer
+    doc_server = socket.assigns[:doc_server] || DocServer
     pubsub = socket.assigns[:pubsub] || CollabDemo.PubSub
     topic = socket.assigns[:topic] || @default_topic
 
     Phoenix.PubSub.subscribe(pubsub, topic)
-    {doc_json, version} = CollabDemo.DocServer.get_doc(doc_server)
+    {doc_json, version} = DocServer.get_doc(doc_server)
 
-    socket = assign(socket, doc_server: doc_server, last_version: version)
+    socket = assign(socket, doc_server: doc_server, room_id: nil, last_version: version)
     {:ok, %{"doc" => doc_json, "version" => version}, socket}
+  end
+
+  def join("doc:studio:" <> room_id, _params, socket) do
+    case Studio.ensure_room(room_id) do
+      {:ok, pid} ->
+        pubsub = socket.assigns[:pubsub] || CollabDemo.PubSub
+        topic = Studio.topic(room_id)
+
+        Phoenix.PubSub.subscribe(pubsub, topic)
+        {doc_json, version} = Server.get_doc(pid)
+        fingerprint = Server.schema_fingerprint(pid)
+
+        socket =
+          assign(socket,
+            doc_server: nil,
+            room_id: room_id,
+            last_version: version
+          )
+
+        {:ok,
+         %{
+           "doc" => doc_json,
+           "version" => version,
+           "schemaFingerprint" => fingerprint
+         }, socket}
+
+      {:error, _reason} ->
+        {:error, %{"reason" => "not_found"}}
+    end
   end
 
   def join("doc:" <> _other, _params, _socket) do
@@ -26,10 +58,10 @@ defmodule CollabDemoWeb.DocChannel do
         %{"version" => version, "steps" => steps, "clientID" => client_id} = payload,
         socket
       ) do
-    doc_server = socket.assigns[:doc_server] || CollabDemo.DocServer
+    server = resolve_server(socket)
     opts = receive_steps_opts(payload)
 
-    case CollabDemo.DocServer.receive_steps(doc_server, client_id, version, steps, opts) do
+    case Server.receive_steps(server, client_id, version, steps, opts) do
       {:ok, new_version} ->
         {:reply, {:ok, %{"version" => new_version}}, socket}
 
@@ -48,7 +80,7 @@ defmodule CollabDemoWeb.DocChannel do
         {:reply, {:error, %{"reason" => "version_mismatch"}}, socket}
 
       {:error, :history_unavailable} ->
-        {doc_json, current_version} = CollabDemo.DocServer.get_doc(doc_server)
+        {doc_json, current_version} = Server.get_doc(server)
 
         {:reply,
          {:error,
@@ -58,11 +90,16 @@ defmodule CollabDemoWeb.DocChannel do
             "version" => current_version
           }}, assign(socket, :last_version, current_version)}
 
+      {:error, {reason, message}} when reason in [:invalid_step, :step_failed] ->
+        {:reply,
+         {:error,
+          %{
+            "reason" => format_reason(reason),
+            "message" => if(is_binary(message), do: message, else: inspect(message))
+          }}, socket}
+
       {:error, reason} ->
         {:reply, {:error, %{"reason" => format_reason(reason)}}, socket}
-
-      {:error, reason, message} ->
-        {:reply, {:error, %{"reason" => format_reason(reason), "message" => message}}, socket}
     end
   end
 
@@ -71,9 +108,9 @@ defmodule CollabDemoWeb.DocChannel do
   end
 
   def handle_in("steps_since", %{"version" => version}, socket) do
-    doc_server = socket.assigns[:doc_server] || CollabDemo.DocServer
+    server = resolve_server(socket)
 
-    case CollabDemo.DocServer.steps_since(doc_server, version) do
+    case Server.steps_since(server, version) do
       {:ok, steps_json, client_ids} ->
         head_version = version + length(steps_json)
         last_version = max(Map.get(socket.assigns, :last_version, 0), head_version)
@@ -87,7 +124,7 @@ defmodule CollabDemoWeb.DocChannel do
           }}, assign(socket, :last_version, last_version)}
 
       {:error, :history_unavailable} ->
-        {doc_json, current_version} = CollabDemo.DocServer.get_doc(doc_server)
+        {doc_json, current_version} = Server.get_doc(server)
 
         {:reply,
          {:error,
@@ -123,7 +160,6 @@ defmodule CollabDemoWeb.DocChannel do
         catch_up_gap(socket, last_version)
 
       true ->
-        # Partial overlap (e.g., joined mid-batch): drop already-applied prefix
         overlap = expected_version - payload.version
 
         push_steps(
@@ -137,6 +173,15 @@ defmodule CollabDemoWeb.DocChannel do
 
   def handle_info(_msg, socket), do: {:noreply, socket}
 
+  defp resolve_server(%{assigns: %{room_id: room_id}}) when is_binary(room_id) do
+    {:ok, pid} = Studio.ensure_room(room_id)
+    pid
+  end
+
+  defp resolve_server(socket) do
+    socket.assigns[:doc_server] || DocServer
+  end
+
   defp push_steps(socket, version, steps, client_ids) do
     push(socket, "steps", %{
       "version" => version,
@@ -148,9 +193,9 @@ defmodule CollabDemoWeb.DocChannel do
   end
 
   defp catch_up_gap(socket, last_version) do
-    doc_server = socket.assigns[:doc_server] || CollabDemo.DocServer
+    server = resolve_server(socket)
 
-    case CollabDemo.DocServer.steps_since(doc_server, last_version) do
+    case Server.steps_since(server, last_version) do
       {:ok, [], _client_ids} ->
         {:noreply, socket}
 
@@ -159,7 +204,7 @@ defmodule CollabDemoWeb.DocChannel do
         push_steps(socket, new_version, missed_steps, missed_client_ids)
 
       {:error, :history_unavailable} ->
-        {doc_json, current_version} = CollabDemo.DocServer.get_doc(doc_server)
+        {doc_json, current_version} = Server.get_doc(server)
 
         push(socket, "doc_reset", %{
           "doc" => doc_json,

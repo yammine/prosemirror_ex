@@ -6,13 +6,26 @@ defmodule ProsemirrorEx.Testing do
   Designed to work both inside `ExUnit` test suites (raising
   `ExUnit.AssertionError` when `ExUnit` is loaded) and in standalone runtime
   environments without a compile-time dependency on `ExUnit`.
-  """
 
-  import Kernel, except: [node: 1]
+  Can be imported cleanly (`import ProsemirrorEx.Testing`) with no `Kernel`
+  function name collisions.
+
+  ## Examples
+
+      iex> alias ProsemirrorEx.{Builder, Testing}
+      iex> alias ProsemirrorEx.Schema.Tiptap
+      iex> schema = Tiptap.schema()
+      iex> tagged = Builder.node(schema, "doc", [Builder.node(schema, "paragraph", ["Hi <a>there"])])
+      iex> Testing.tag(tagged, "a")
+      4
+      iex> Testing.unwrap(tagged).type.name
+      "doc"
+  """
 
   alias ProsemirrorEx.Builder
   alias ProsemirrorEx.Model.Node
-  alias ProsemirrorEx.Transform.{Mapping, Step, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, Step}
 
   @type built :: Node.t() | Builder.built_node()
   @type tagged :: Builder.built_node() | Builder.built_mark()
@@ -21,11 +34,11 @@ defmodule ProsemirrorEx.Testing do
   Unwraps a `%ProsemirrorEx.Model.Node{}` from a `{node, tags}` builder result
   or passes a `%Node{}` through unchanged.
   """
-  @spec node(built()) :: Node.t()
-  def node({%Node{} = node, tags}) when is_map(tags), do: node
-  def node(%Node{} = node), do: node
+  @spec unwrap(built()) :: Node.t()
+  def unwrap({%Node{} = node, tags}) when is_map(tags), do: node
+  def unwrap(%Node{} = node), do: node
 
-  def node(other) do
+  def unwrap(other) do
     raise ArgumentError, "Expected a Node or {Node, tags} tuple, got: #{inspect(other)}"
   end
 
@@ -69,16 +82,10 @@ defmodule ProsemirrorEx.Testing do
   end
 
   @doc """
-  Alias for `tags/1`.
-  """
-  @spec find_tags(built() | Builder.built_mark()) :: Builder.tags()
-  def find_tags(built), do: tags(built)
-
-  @doc """
   Checks structural equality (`ProsemirrorEx.Model.Node.eq/2`) of two nodes or `{node, tags}` pairs.
   """
   @spec eq(built(), built()) :: boolean()
-  def eq(a, b), do: Node.eq(node(a), node(b))
+  def eq(a, b), do: Node.eq(unwrap(a), unwrap(b))
 
   @doc """
   Asserts structural equality between `a` and `b` (nodes or `{node, tags}` pairs).
@@ -88,8 +95,8 @@ defmodule ProsemirrorEx.Testing do
   """
   @spec assert_eq(built(), built()) :: :ok
   def assert_eq(a, b) do
-    na = node(a)
-    nb = node(b)
+    na = unwrap(a)
+    nb = unwrap(b)
 
     if Node.eq(na, nb) do
       :ok
@@ -109,7 +116,7 @@ defmodule ProsemirrorEx.Testing do
   """
   @spec assert_valid(built()) :: Node.t()
   def assert_valid(doc_or_built) do
-    n = node(doc_or_built)
+    n = unwrap(doc_or_built)
 
     case Node.validate(n) do
       {:ok, valid} -> valid
@@ -118,13 +125,7 @@ defmodule ProsemirrorEx.Testing do
   end
 
   @doc """
-  Alias for `assert_valid/1`.
-  """
-  @spec assert_doc_valid(built()) :: Node.t()
-  def assert_doc_valid(doc_or_built), do: assert_valid(doc_or_built)
-
-  @doc """
-  Verifies a `ProsemirrorEx.Transform.Transform` against `expected` (a `%Node{}`
+  Verifies a `ProsemirrorEx.Transform` against `expected` (a `%Node{}`
   or `{node, tags}` pair) and optional `before_tags` map:
 
   1. Asserts `tr.doc` structurally equals `expected`.
@@ -152,14 +153,6 @@ defmodule ProsemirrorEx.Testing do
     :ok
   end
 
-  @doc """
-  ProseMirror `ist` alias for `assert_transform/3`.
-  """
-  @spec ist(Transform.transform_like(), built(), Builder.tags()) :: :ok
-  def ist(tr, expected, before_tags \\ %{}) do
-    assert_transform(tr, expected, before_tags)
-  end
-
   defp unwrap_expected({%Node{} = n, tags}) when is_map(tags), do: {n, tags}
   defp unwrap_expected(%Node{} = n), do: {n, %{}}
 
@@ -168,14 +161,7 @@ defmodule ProsemirrorEx.Testing do
   end
 
   defp assert_inverted_roundtrip(tr, initial_doc) do
-    inverted =
-      tr
-      |> Transform.steps()
-      |> Enum.zip(Transform.docs(tr))
-      |> Enum.reverse()
-      |> Enum.reduce(Transform.new(tr.doc), fn {step_struct, doc_before}, acc ->
-        Transform.step(acc, Step.invert(step_struct, doc_before))
-      end)
+    inverted = Transform.invert(tr)
 
     unless Node.eq(inverted.doc, initial_doc) do
       message =

@@ -4,10 +4,13 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
 
   alias ProsemirrorEx.Authority
   alias ProsemirrorEx.Authority.Server
-  alias ProsemirrorEx.Changeset.StreamCursor
+  alias ProsemirrorEx.Changeset.{Change, Span, StreamCursor}
+  alias ProsemirrorEx.Markdown
   alias ProsemirrorEx.Model.{Node, ResolvedPos, Schema, Slice, Utf16}
   alias ProsemirrorEx.Schema.Basic
-  alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step, StepMap, Transform}
+  alias ProsemirrorEx.Schema.List, as: SchemaList
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step, StepMap}
 
   defp schema do
     Schema.new(%{"nodes" => Basic.nodes(), "marks" => Basic.marks()})
@@ -24,7 +27,7 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
   end
 
   describe "initialization and validation" do
-    test "new/2-3 and create/2-3 validate positions and surrogate boundaries" do
+    test "new/2-3 validates positions and surrogate boundaries" do
       s = schema()
       doc = doc_with(s, ["Hi 🚀!"])
 
@@ -33,7 +36,6 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
       assert c.anchor == 4
       assert c.deleted == false
       assert c.status == :active
-      assert StreamCursor.create(doc, 4) == c
 
       # Position 5 splits the 2-unit UTF-16 surrogate pair for 🚀 (at 4..6)
       assert_raise ArgumentError, ~r/surrogate/, fn ->
@@ -235,6 +237,124 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
       # new/3 fails fast on unknown keyword options
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
         StreamCursor.new(doc0, 9, mark: [])
+      end
+    end
+
+    test "H7: insert/3 filters disallowed marks after concurrent conversion to code_block" do
+      s = schema()
+      strong = Schema.mark(s, "strong")
+
+      doc0 =
+        Schema.node(s, "doc", nil, [
+          Schema.node(s, "paragraph", nil, [Schema.text(s, "hello ", [strong])])
+        ])
+
+      c0 = StreamCursor.new(doc0, 7)
+      assert c0.marks == [strong]
+
+      # Concurrent user converts the paragraph to a code_block (marks: "")
+      cb_type = Schema.node_type(s, "code_block")
+      tr_cb = Transform.new(doc0) |> Transform.set_block_type(1, 7, cb_type)
+      c1 = StreamCursor.map(c0, tr_cb.mapping)
+
+      assert {:ok, tr_ai, c2} = StreamCursor.insert(c1, tr_cb.doc, "code()")
+      assert :ok == Node.check(tr_ai.doc)
+      assert Node.child(tr_ai.doc, 0).type.name == "code_block"
+      assert Node.text_content(tr_ai.doc) == "hello code()"
+      assert c2.pos == c1.pos + 6
+    end
+
+    test "H7: replace/3 promotes streamed text to multi-block parsed Markdown (heading + list + paragraph)" do
+      rich_schema =
+        Schema.new(%{
+          "nodes" => Basic.nodes() |> SchemaList.add_list_nodes("paragraph block*", "block"),
+          "marks" => Basic.marks()
+        })
+
+      doc0 = doc_with(rich_schema, ["Intro paragraph", ""])
+
+      # Cursor inside second empty paragraph (0..17 is first p, 17..19 is second empty p, pos 18 inside it)
+      c0 = StreamCursor.new(doc0, 18)
+
+      {:ok, tr1, c1} = StreamCursor.insert(c0, doc0, "# Summary\n\n- first\n- second\n\nDone.")
+      assert Node.check(tr1.doc) == :ok
+
+      {:ok, md_doc} = Markdown.parse(rich_schema, "# Summary\n\n- first\n- second\n\nDone.")
+      assert {:ok, tr_rep, c2} = StreamCursor.replace(c1, tr1.doc, md_doc)
+      assert :ok == Node.check(tr_rep.doc)
+
+      child_types =
+        Enum.map(0..(Node.child_count(tr_rep.doc) - 1), fn i ->
+          Node.child(tr_rep.doc, i).type.name
+        end)
+
+      assert child_types == ["paragraph", "heading", "bullet_list", "paragraph"]
+      assert Node.text_content(Node.child(tr_rep.doc, 0)) == "Intro paragraph"
+      assert Node.text_content(Node.child(tr_rep.doc, 1)) == "Summary"
+      assert Node.text_content(Node.child(tr_rep.doc, 3)) == "Done."
+      {rep_from, rep_to} = StreamCursor.range(c2)
+      assert rep_from < rep_to
+      assert rep_to == tr_rep.doc.content.size
+    end
+
+    test "H7: replace/3 and cancel/2 succeed cleanly when concurrent edits put anchor and pos at divergent depths" do
+      s = schema()
+      doc0 = doc_with(s, ["Hello "])
+      c0 = StreamCursor.new(doc0, 7)
+
+      {:ok, tr1, c1} = StreamCursor.insert(c0, doc0, "part one part two")
+
+      # Split inside streamed range and wrap second paragraph in blockquote so anchor (depth 1) != pos (depth 2)
+      split_pos = 16
+      tr_split = Transform.new(tr1.doc) |> Transform.split(split_pos, 1)
+      second_p_range = ResolvedPos.block_range(Node.resolve(tr_split.doc, split_pos + 2))
+      bq_type = Schema.node_type(s, "blockquote")
+      tr_wrap = Transform.wrap(tr_split, second_p_range, [%{type: bq_type, attrs: nil}])
+
+      c_div = StreamCursor.map(c1, tr_wrap.mapping)
+      {div_from, div_to} = StreamCursor.range(c_div)
+      assert Node.resolve(tr_wrap.doc, div_from).depth != Node.resolve(tr_wrap.doc, div_to).depth
+
+      # replace/3 succeeds cleanly across divergent depths
+      assert {:ok, tr_rep, _c_rep} = StreamCursor.replace(c_div, tr_wrap.doc, "unified")
+      assert :ok == Node.check(tr_rep.doc)
+      assert Node.text_content(tr_rep.doc) == "Hello unified"
+
+      # cancel/2 succeeds cleanly across divergent depths
+      assert {:ok, tr_can, c_can} = StreamCursor.cancel(c_div, tr_wrap.doc)
+      assert :ok == Node.check(tr_can.doc)
+      assert c_can.status == :cancelled
+      assert Node.text_content(tr_can.doc) == "Hello "
+    end
+
+    test "H7: map/2 preserves terminal :finalized and :cancelled states across spanning deletions" do
+      s = schema()
+      doc0 = doc_with(s, ["Keep", "Streamed content"])
+      c0 = StreamCursor.new(doc0, 10)
+      {:ok, tr1, c1} = StreamCursor.insert(c0, doc0, " AI")
+
+      del_tr = Transform.new(tr1.doc) |> Transform.delete(6, tr1.doc.content.size)
+
+      c_fin = StreamCursor.finalize(c1)
+      c_fin_mapped = StreamCursor.map(c_fin, del_tr.mapping)
+      assert c_fin_mapped == c_fin
+      assert c_fin_mapped.status == :finalized
+      assert c_fin_mapped.deleted == false
+
+      {:ok, _tr_can, c_can} = StreamCursor.cancel(c1, tr1.doc)
+      c_can_mapped = StreamCursor.map(c_can, del_tr.mapping)
+      assert c_can_mapped == c_can
+      assert c_can_mapped.status == :cancelled
+      assert c_can_mapped.deleted == false
+    end
+
+    test "H7: Changeset.Change and Changeset.Span enforce required struct keys" do
+      assert_raise ArgumentError, fn ->
+        struct!(Change, from_a: 0, to_a: 1)
+      end
+
+      assert_raise ArgumentError, fn ->
+        struct!(Span, length: 5)
       end
     end
   end

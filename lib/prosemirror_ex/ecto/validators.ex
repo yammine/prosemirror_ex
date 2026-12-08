@@ -17,9 +17,6 @@ if Code.ensure_loaded?(Ecto.Changeset) do
     @validate_document_opts [
       :schema,
       :pm_schema,
-      :document_schema,
-      :prosemirror_schema,
-      :allow_empty,
       :non_empty,
       :require_top_node,
       :max_bytes,
@@ -29,6 +26,7 @@ if Code.ensure_loaded?(Ecto.Changeset) do
       :message
     ]
 
+    @validate_not_empty_opts [:message, :schema, :pm_schema]
     @message_only_opts [:message]
 
     @doc """
@@ -37,12 +35,11 @@ if Code.ensure_loaded?(Ecto.Changeset) do
 
     ## Options
 
-    - `:schema` / `:pm_schema` / `:document_schema` / `:prosemirror_schema` —
-      `%ProsemirrorEx.Model.Schema{}`, `{mod, fun, args}`, or 0-arity function.
-      Inferred automatically when the field uses `ProsemirrorEx.Ecto.Type` or
-      holds a `%ProsemirrorEx.Model.Node{}` with an attached schema.
-    - `:allow_empty` — boolean (default `true`).
-    - `:non_empty` — boolean (default `false`); shorthand for `allow_empty: false`.
+    - `:schema` / `:pm_schema` — `%ProsemirrorEx.Model.Schema{}`,
+      `{mod, fun, args}`, or 0-arity function. Inferred automatically when the
+      field uses `ProsemirrorEx.Ecto.Type` or holds a `%ProsemirrorEx.Model.Node{}`
+      with an attached schema.
+    - `:non_empty` — boolean (default `false`); rejects whitespace-only documents.
     - `:require_top_node` — boolean (default `true`).
     - `:max_bytes` — positive integer maximum encoded JSON byte length.
     - `:max_depth` — positive integer maximum tree depth.
@@ -71,19 +68,34 @@ if Code.ensure_loaded?(Ecto.Changeset) do
 
     A document is considered empty when it contains only whitespace text and
     no non-linebreak leaf/atom nodes (such as `image` or `horizontal_rule`).
+
+    ## Options
+
+    - `:schema` / `:pm_schema` — optional `%ProsemirrorEx.Model.Schema{}`,
+      `{mod, fun, args}`, or 0-arity function used to distinguish custom leaf
+      nodes from empty container nodes when validating raw `:map` JSON fields.
+      Inferred automatically when the field uses `ProsemirrorEx.Ecto.Type`.
+    - `:message` — custom error message string on failure.
     """
     @spec validate_not_empty(Changeset.t(), atom(), keyword()) :: Changeset.t()
     def validate_not_empty(changeset, field, opts \\ []) when is_atom(field) and is_list(opts) do
-      Keyword.validate!(opts, @message_only_opts)
+      Keyword.validate!(opts, @validate_not_empty_opts)
 
       Changeset.validate_change(changeset, field, fn ^field, value ->
-        case Validation.validate_not_empty(value) do
-          :ok ->
-            []
+        case resolve_optional_schema(changeset, field, value, opts) do
+          {:ok, schema} ->
+            case Validation.validate_not_empty(value, schema) do
+              :ok ->
+                []
 
-          {:error, _code, default_msg, meta} ->
-            msg = Keyword.get(opts, :message, default_msg)
-            [{field, {msg, [validation: :prosemirror_not_empty] ++ meta}}]
+              {:error, _code, default_msg, meta} ->
+                msg = Keyword.get(opts, :message, default_msg)
+                [{field, {msg, [validation: :prosemirror_not_empty] ++ meta}}]
+            end
+
+          {:error, reason} ->
+            msg = Keyword.get(opts, :message, reason)
+            [{field, {msg, [validation: :prosemirror_not_empty, reason: :invalid_schema]}}]
         end
       end)
     end
@@ -223,12 +235,26 @@ if Code.ensure_loaded?(Ecto.Changeset) do
       {:error, :invalid_document, "is not a valid ProseMirror document", []}
     end
 
+    defp resolve_optional_schema(changeset, field, value, opts) do
+      ref =
+        Keyword.get(opts, :schema) ||
+          Keyword.get(opts, :pm_schema) ||
+          schema_from_changeset_type(changeset, field) ||
+          schema_from_node(value)
+
+      if ref do
+        {:ok, Validation.resolve_schema(ref)}
+      else
+        {:ok, nil}
+      end
+    rescue
+      e in ArgumentError -> {:error, Exception.message(e)}
+    end
+
     defp resolve_schema(changeset, field, value, opts) do
       ref =
         Keyword.get(opts, :schema) ||
           Keyword.get(opts, :pm_schema) ||
-          Keyword.get(opts, :document_schema) ||
-          Keyword.get(opts, :prosemirror_schema) ||
           schema_from_changeset_type(changeset, field) ||
           schema_from_node(value)
 

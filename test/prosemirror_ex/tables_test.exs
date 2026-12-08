@@ -8,7 +8,8 @@ defmodule ProsemirrorEx.TablesTest do
   alias ProsemirrorEx.Tables
   alias ProsemirrorEx.Tables.TableMap
   alias ProsemirrorEx.Tables.TableMap.Rect
-  alias ProsemirrorEx.Transform.{Mapping, Transform, TransformError}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, TransformError}
 
   defp table_schema(opts) do
     nodes = Basic.nodes() |> Tables.add_table_nodes(opts)
@@ -78,7 +79,7 @@ defmodule ProsemirrorEx.TablesTest do
   # ── Schema ───────────────────────────────────────────────────────────
 
   describe "Tables.Schema" do
-    test "table_nodes/0-1 defaults to dom: false and accepts snake_case/camelCase options" do
+    test "table_nodes/0-1 defaults to dom: false and accepts snake_case atom options" do
       default_nodes = Tables.table_nodes()
       assert Enum.map(default_nodes, &elem(&1, 0)) == ~w(table table_row table_cell table_header)
 
@@ -88,17 +89,17 @@ defmodule ProsemirrorEx.TablesTest do
       refute Map.has_key?(t_spec, "group")
       refute Map.has_key?(t_spec, "toDOM")
 
-      camel_nodes =
+      opt_nodes =
         Tables.table_nodes(%{
-          "tableGroup" => "block",
-          "cellContent" => "paragraph+",
-          "cellAttributes" => %{"background" => %{"default" => nil, "validate" => "string|null"}},
-          "dom" => true
+          table_group: "block",
+          cell_content: "paragraph+",
+          cell_attributes: %{"background" => %{"default" => nil, "validate" => "string|null"}},
+          dom: true
         })
 
-      {_, table_spec} = List.keyfind(camel_nodes, "table", 0)
-      {_, cell_spec} = List.keyfind(camel_nodes, "table_cell", 0)
-      {_, hdr_spec} = List.keyfind(camel_nodes, "table_header", 0)
+      {_, table_spec} = List.keyfind(opt_nodes, "table", 0)
+      {_, cell_spec} = List.keyfind(opt_nodes, "table_cell", 0)
+      {_, hdr_spec} = List.keyfind(opt_nodes, "table_header", 0)
 
       assert table_spec["group"] == "block"
       assert is_list(table_spec["toDOM"])
@@ -106,9 +107,12 @@ defmodule ProsemirrorEx.TablesTest do
       assert cell_spec["content"] == "paragraph+"
       assert hdr_spec["content"] == "paragraph+"
       assert cell_spec["attrs"]["background"] == %{"default" => nil, "validate" => "string|null"}
-      assert cell_spec["attrs"]["colspan"] == %{"default" => 1, "validate" => "number"}
-      assert cell_spec["attrs"]["rowspan"] == %{"default" => 1, "validate" => "number"}
-      assert cell_spec["attrs"]["colwidth"] == %{"default" => nil, "validate" => "array|null"}
+      assert cell_spec["attrs"]["colspan"]["default"] == 1
+      assert is_function(cell_spec["attrs"]["colspan"]["validate"], 1)
+      assert cell_spec["attrs"]["rowspan"]["default"] == 1
+      assert is_function(cell_spec["attrs"]["rowspan"]["validate"], 1)
+      assert cell_spec["attrs"]["colwidth"]["default"] == nil
+      assert is_function(cell_spec["attrs"]["colwidth"]["validate"], 1)
       assert is_function(cell_spec["toDOM"], 1)
     end
 
@@ -126,11 +130,15 @@ defmodule ProsemirrorEx.TablesTest do
       assert cell_spec["content"] == "paragraph"
     end
 
-    test "table_nodes/1, add_table_nodes/2, and create_table/4 raise ArgumentError on unknown option keys" do
+    test "table_nodes/1, add_table_nodes/2, and create_table/4 raise ArgumentError on unknown or camelCase option keys" do
       schema = table_schema(table_group: "block")
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
         Tables.table_nodes(table_groups: "block")
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Tables.table_nodes(%{"tableGroup" => "block"})
       end
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
@@ -139,6 +147,10 @@ defmodule ProsemirrorEx.TablesTest do
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
         Tables.add_table_nodes(Basic.nodes(), cell_contents: "paragraph+")
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Tables.add_table_nodes(Basic.nodes(), %{"cellContent" => "paragraph+"})
       end
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
@@ -296,7 +308,7 @@ defmodule ProsemirrorEx.TablesTest do
           row(schema, [cell(schema, "A3"), cell(schema, "B3"), cell(schema, "C3")])
         ])
 
-      map = TableMap.compute(table)
+      map = TableMap.get(table)
       assert {map.width, map.height} == {3, 3}
       assert map.problems == nil
 
@@ -394,6 +406,40 @@ defmodule ProsemirrorEx.TablesTest do
 
       assert {:ok, tr2} = Tables.fix_tables(Transform.new(doc), doc)
       assert tr2.steps == []
+
+      assert {:ok, tr3} = Tables.fix_tables(doc, [])
+      assert tr3.steps == []
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Tables.fix_tables(doc, unknown_opt: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Tables.fix_tables(Transform.new(doc), unknown_opt: true)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options or %Node\{\}/, fn ->
+        Tables.fix_tables(doc, :invalid_opts)
+      end
+    end
+
+    test "fix_table!/3 repairs a single table or raises TransformError on invalid position" do
+      schema = table_schema(table_group: "block")
+
+      ragged =
+        Schema.node(schema, "table", nil, [
+          row(schema, [cell(schema, "A1"), cell(schema, "B1")]),
+          row(schema, [cell(schema, "A2")])
+        ])
+
+      doc = Schema.node(schema, "doc", nil, [ragged])
+      tr = Tables.fix_table!(Transform.new(doc), ragged, 0)
+      assert Transform.doc_changed?(tr)
+      assert_valid_table_doc!(tr.doc)
+
+      assert_raise TransformError, fn ->
+        Tables.fix_table!(Transform.new(doc), ragged, 999)
+      end
     end
 
     test "repairs overlong_rowspan, colwidth_mismatch, collision, bad_span, and ragged rows (including nested tables)" do
@@ -1048,6 +1094,116 @@ defmodule ProsemirrorEx.TablesTest do
                "colspan" => 1_000,
                "rowspan" => 1_000
              }
+    end
+
+    test "C5: TableMap.fetch/2 and FixTables cap memory amplification (50 x colspan 1000 + 100 rows)" do
+      schema = table_schema(table_group: "block")
+      wide_cells = List.duplicate(cell(schema, "x", %{"colspan" => 1_000}), 50)
+      first_row = row(schema, wide_cells)
+      filler_rows = List.duplicate(row(schema, [cell(schema, "y")]), 99)
+      huge_table = Schema.node(schema, "table", nil, [first_row | filler_rows])
+      huge_doc = Schema.node(schema, "doc", nil, [huge_table])
+
+      {elapsed_us, res} = :timer.tc(fn -> TableMap.fetch(huge_table) end)
+      assert res == {:error, :table_too_large}
+      assert elapsed_us < 100_000
+
+      assert {:error, :table_too_large} = Tables.fix_tables(huge_doc)
+      assert {:error, :table_too_large} = Tables.fix_table(Transform.new(huge_doc), huge_table, 0)
+      assert {:error, :table_too_large} = Tables.add_row_after(Transform.new(huge_doc), 3)
+
+      assert_raise ArgumentError, ~r/Table too large/, fn ->
+        TableMap.get(huge_table)
+      end
+
+      assert {:error, :table_too_large} =
+               ProsemirrorEx.Tables.Util.safe_run(fn -> TableMap.get(huge_table) end)
+
+      # Custom max_cells cap via TableMap.fetch/2
+      small_table = Tables.create_table(schema, 3, 4)
+      assert {:ok, %TableMap{width: 4, height: 3}} = TableMap.fetch(small_table, max_cells: 12)
+      assert {:error, :table_too_large} = TableMap.fetch(small_table, max_cells: 11)
+
+      # Rect enforces all 4 coordinate keys
+      assert_raise ArgumentError, fn ->
+        struct!(Rect, left: 0, top: 0)
+      end
+    end
+
+    test "H3: strict colspan/rowspan/colwidth validators, span normalization, and clean TransformError messages" do
+      schema = table_schema(table_group: "block")
+
+      # Valid attributes decode and validate cleanly (including nil elements in colwidth)
+      valid_table =
+        Schema.node(schema, "table", nil, [
+          row(schema, [
+            cell(schema, "A", %{"colspan" => 2, "rowspan" => 1, "colwidth" => [100, nil]})
+          ])
+        ])
+
+      valid_doc = Schema.node(schema, "doc", nil, [valid_table])
+      assert {:ok, _} = Node.validate(valid_doc)
+      assert {:ok, _} = Node.decode(schema, Node.to_json(valid_doc))
+      assert TableMap.get(valid_table).problems == nil
+
+      # Invalid colspan/rowspan/colwidth values fail Node.decode and Node.validate
+      bad_attr_cases = [
+        %{"colspan" => 0},
+        %{"colspan" => -2},
+        %{"colspan" => 1.5},
+        %{"rowspan" => 0},
+        %{"rowspan" => -1},
+        %{"rowspan" => 2.5},
+        %{"colwidth" => ["100"]},
+        %{"colwidth" => [-5]},
+        %{"colwidth" => "100"}
+      ]
+
+      for bad_attrs <- bad_attr_cases do
+        bad_doc =
+          Schema.node(schema, "doc", nil, [
+            Schema.node(schema, "table", nil, [row(schema, [cell(schema, "X", bad_attrs)])])
+          ])
+
+        assert {:error, _} = Node.validate(bad_doc),
+               "expected Node.validate to reject #{inspect(bad_attrs)}"
+
+        assert {:error, _} = Node.decode(schema, Node.to_json(bad_doc)),
+               "expected Node.decode to reject #{inspect(bad_attrs)}"
+      end
+
+      # RowCol & Cells normalize malformed manual spans without crashing or bypassing split guard
+      weird_doc =
+        doc_with_table(schema, [
+          row(schema, [
+            cell(schema, "A1", %{"colspan" => 1.5, "rowspan" => 0}),
+            cell(schema, "B1", %{"colspan" => -1, "rowspan" => nil})
+          ]),
+          row(schema, [
+            cell(schema, "A2"),
+            cell(schema, "B2")
+          ])
+        ])
+
+      [a1_pos, b1_pos | _] = doc_cell_positions(weird_doc)
+
+      assert {:error, :cannot_split_unspanned_cell} =
+               Tables.split_cell(Transform.new(weird_doc), a1_pos)
+
+      assert {:error, :cannot_split_unspanned_cell} =
+               Tables.split_cell(Transform.new(weird_doc), b1_pos)
+
+      assert {:ok, _} = Tables.delete_column(Transform.new(weird_doc), a1_pos)
+      assert {:ok, _} = Tables.delete_row(Transform.new(weird_doc), a1_pos)
+
+      # unwrap_or_raise!/1 does not double-quote binary error messages
+      err =
+        assert_raise TransformError, fn ->
+          ProsemirrorEx.Tables.Util.unwrap_or_raise!({:error, "plain message"})
+        end
+
+      assert err.message == "Table transform failed: plain message"
+      refute String.contains?(err.message, "\"plain message\"")
     end
   end
 
