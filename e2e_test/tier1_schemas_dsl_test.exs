@@ -6,7 +6,7 @@ defmodule ProsemirrorEx.E2E.Tier1SchemasDslTest do
   alias ProsemirrorEx.E2EHelper
   alias ProsemirrorEx.Model.{Node, ResolvedPos, Schema}
   alias ProsemirrorEx.Schema.{Basic, List}
-  alias ProsemirrorEx.Transform.Transform
+  alias ProsemirrorEx.Transform
 
   @moduletag :e2e
   @moduletag :tier1
@@ -133,18 +133,12 @@ defmodule ProsemirrorEx.E2E.Tier1SchemasDslTest do
       attrs in [nil, %{}] and function_exported?(@builder, :node, 3) ->
         apply(@builder, :node, [schema, type_name, children])
 
-      function_exported?(@builder, :for_schema, 1) ->
-        dsl = apply(@builder, :for_schema, [schema])
-        invoke_dsl_node!(dsl, type_name, attrs, children)
-
       function_exported?(@builder, :builders, 1) ->
         dsl = apply(@builder, :builders, [schema])
         invoke_dsl_node!(dsl, type_name, attrs, children)
 
       true ->
-        flunk(
-          "Expected #{inspect(@builder)} to export node/4, node/3, for_schema/1, or builders/1"
-        )
+        flunk("Expected #{inspect(@builder)} to export node/4, node/3, or builders/1")
     end
   end
 
@@ -164,16 +158,12 @@ defmodule ProsemirrorEx.E2E.Tier1SchemasDslTest do
       attrs in [nil, %{}] and function_exported?(@builder, :node, 3) ->
         apply(@builder, :node, [schema, type_name, []])
 
-      function_exported?(@builder, :for_schema, 1) ->
-        dsl = apply(@builder, :for_schema, [schema])
-        invoke_dsl_leaf!(dsl, type_name, attrs)
-
       function_exported?(@builder, :builders, 1) ->
         dsl = apply(@builder, :builders, [schema])
         invoke_dsl_leaf!(dsl, type_name, attrs)
 
       true ->
-        flunk("Expected #{inspect(@builder)} to export leaf/3, node/4, or for_schema/1")
+        flunk("Expected #{inspect(@builder)} to export leaf/3, node/4, or builders/1")
     end
   end
 
@@ -187,18 +177,12 @@ defmodule ProsemirrorEx.E2E.Tier1SchemasDslTest do
       attrs in [nil, %{}] and function_exported?(@builder, :mark, 3) ->
         apply(@builder, :mark, [schema, mark_name, children])
 
-      function_exported?(@builder, :for_schema, 1) ->
-        dsl = apply(@builder, :for_schema, [schema])
-        invoke_dsl_mark!(dsl, mark_name, attrs, children)
-
       function_exported?(@builder, :builders, 1) ->
         dsl = apply(@builder, :builders, [schema])
         invoke_dsl_mark!(dsl, mark_name, attrs, children)
 
       true ->
-        flunk(
-          "Expected #{inspect(@builder)} to export mark/4, mark/3, for_schema/1, or builders/1"
-        )
+        flunk("Expected #{inspect(@builder)} to export mark/4, mark/3, or builders/1")
     end
   end
 
@@ -236,7 +220,7 @@ defmodule ProsemirrorEx.E2E.Tier1SchemasDslTest do
   end
 
   defp t_node!(built) do
-    E2EHelper.call_or_fail!(@testing, :node, [built])
+    E2EHelper.call_or_fail!(@testing, :unwrap, [built])
   end
 
   defp t_tag!(built, name) do
@@ -586,7 +570,7 @@ defmodule ProsemirrorEx.E2E.Tier1SchemasDslTest do
     end
   end
 
-  test "R4.2: ProsemirrorEx.Testing provides structural eq/2, node/1, tag/2, and assertion helpers" do
+  test "R4.2: ProsemirrorEx.Testing provides structural eq/2, unwrap/1, tag/2, and assertion helpers" do
     schema = E2EHelper.list_schema()
 
     built_a =
@@ -617,12 +601,12 @@ defmodule ProsemirrorEx.E2E.Tier1SchemasDslTest do
 
     has_assertion_helper =
       Enum.any?(
-        [{:assert_eq, 2}, {:assert_valid, 1}, {:assert_doc_valid, 1}],
+        [{:assert_eq, 2}, {:assert_valid, 1}],
         fn {fun, arity} -> function_exported?(@testing, fun, arity) end
       )
 
     assert has_assertion_helper,
-           "Expected #{inspect(@testing)} to export at least one of assert_eq/2, assert_valid/1, assert_doc_valid/1"
+           "Expected #{inspect(@testing)} to export at least one of assert_eq/2, assert_valid/1"
 
     if function_exported?(@testing, :assert_eq, 2) do
       apply(@testing, :assert_eq, [doc_a, doc_b])
@@ -630,10 +614,6 @@ defmodule ProsemirrorEx.E2E.Tier1SchemasDslTest do
 
     if function_exported?(@testing, :assert_valid, 1) do
       apply(@testing, :assert_valid, [doc_a])
-    end
-
-    if function_exported?(@testing, :assert_doc_valid, 1) do
-      apply(@testing, :assert_doc_valid, [doc_a])
     end
   end
 end

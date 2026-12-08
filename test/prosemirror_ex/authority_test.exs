@@ -161,7 +161,7 @@ defmodule ProsemirrorEx.AuthorityTest do
       # Create a step with an invalid position (way beyond document size)
       bad_step = ReplaceStep.new(100, 200, Slice.empty())
 
-      assert {:error, :step_failed, _message} =
+      assert {:error, {:step_failed, _message}} =
                Authority.receive_steps(auth, "client1", 0, [bad_step])
     end
 
@@ -364,7 +364,7 @@ defmodule ProsemirrorEx.AuthorityTest do
       {doc_node, _} = doc([p(["hello"])])
       auth = Authority.new(schema, doc_node)
 
-      assert {:error, :step_failed, _msg} = Authority.receive_steps(auth, "c1", 0, :not_a_list)
+      assert {:error, {:step_failed, _msg}} = Authority.receive_steps(auth, "c1", 0, :not_a_list)
     end
 
     test "rejects unknown options in receive_steps/5 via Keyword.validate!/2" do
@@ -694,7 +694,7 @@ defmodule ProsemirrorEx.AuthorityTest do
       assert {:error, :batch_too_large} =
                Authority.receive_steps(auth0, "c1", 0, [s1, s2], idempotency_key: "k-reuse")
 
-      assert {:error, :step_failed, _} =
+      assert {:error, {:step_failed, _}} =
                Authority.receive_steps(auth0, "c1", 0, [bad_step], idempotency_key: "k-reuse")
 
       # Key was never recorded, so valid attempt with same key succeeds

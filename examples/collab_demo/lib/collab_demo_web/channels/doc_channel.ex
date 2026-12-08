@@ -58,11 +58,16 @@ defmodule CollabDemoWeb.DocChannel do
             "version" => current_version
           }}, assign(socket, :last_version, current_version)}
 
+      {:error, {reason, message}} when reason in [:invalid_step, :step_failed] ->
+        {:reply,
+         {:error,
+          %{
+            "reason" => format_reason(reason),
+            "message" => if(is_binary(message), do: message, else: inspect(message))
+          }}, socket}
+
       {:error, reason} ->
         {:reply, {:error, %{"reason" => format_reason(reason)}}, socket}
-
-      {:error, reason, message} ->
-        {:reply, {:error, %{"reason" => format_reason(reason), "message" => message}}, socket}
     end
   end
 

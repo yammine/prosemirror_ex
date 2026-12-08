@@ -38,14 +38,20 @@ if Code.ensure_loaded?(Ecto.Type) do
     end
 
     describe "init/1 and metadata callbacks" do
-      test "accepts :pm_schema, :document_schema, :prosemirror_schema, and standalone :schema" do
+      test "accepts :pm_schema and standalone :schema, rejecting removed synonyms" do
         schema = list_schema()
 
-        for key <- [:pm_schema, :document_schema, :prosemirror_schema, :schema] do
+        for key <- [:pm_schema, :schema] do
           params = PmType.init([{key, schema}])
           assert params.schema == schema
           assert PmType.type(params) == :map
           assert PmType.embed_as(:json, params) == :dump
+        end
+
+        for removed_key <- [:document_schema, :prosemirror_schema] do
+          assert_raise ArgumentError, ~r/requires :pm_schema/, fn ->
+            PmType.init([{removed_key, schema}])
+          end
         end
       end
 
@@ -118,20 +124,23 @@ if Code.ensure_loaded?(Ecto.Type) do
         end
       end
 
-      test "rejects unknown option keys via Keyword.validate!/2 while accepting Ecto field opts" do
+      test "ignores unknown Ecto field options for forward compatibility while honoring known opts" do
         schema = list_schema()
 
-        assert_raise ArgumentError, ~r/unknown keys/, fn ->
-          PmType.init(pm_schema: schema, max_byte: 5000)
-        end
+        # Unknown / future Ecto field options are ignored rather than raising
+        params_future =
+          PmType.init(
+            pm_schema: schema,
+            future_ecto_field_opt: true,
+            allow_empty: false
+          )
 
-        assert_raise ArgumentError, ~r/unknown keys/, fn ->
-          PmType.init(pm_schema: schema, not_empty: true)
-        end
+        assert params_future.schema == schema
+        # Dropped :allow_empty synonym is ignored; :non_empty controls emptiness
+        assert params_future.allow_empty == true
 
-        assert_raise ArgumentError, ~r/unknown keys/, fn ->
-          PmType.init(pm_schema: schema, upcaster: [])
-        end
+        params_non_empty = PmType.init(pm_schema: schema, non_empty: true)
+        assert params_non_empty.allow_empty == false
 
         # All standard Ecto.Schema field options pass alongside :pm_schema
         params =

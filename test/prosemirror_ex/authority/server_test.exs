@@ -6,13 +6,8 @@ defmodule ProsemirrorEx.Authority.ServerTest do
   alias ProsemirrorEx.Authority.Server
   alias ProsemirrorEx.Model.{Fragment, MarkType, Node, Schema, Slice}
 
-  alias ProsemirrorEx.Transform.{
-    AddMarkStep,
-    Mapping,
-    ReplaceStep,
-    Step,
-    Transform
-  }
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{AddMarkStep, Mapping, ReplaceStep, Step}
 
   defp make_schema, do: test_schema()
 
@@ -349,7 +344,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
       schema = make_schema()
       server = start_server(schema: schema)
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "client1", 0, [%{"invalid" => true}])
     end
 
@@ -370,13 +365,13 @@ defmodule ProsemirrorEx.Authority.ServerTest do
                Server.receive_steps(server, "c2", 1.0, [%{"invalid" => true}])
 
       # Non-list steps returns :invalid_step before deserialization
-      assert {:error, :invalid_step, _} =
+      assert {:error, {:invalid_step, _}} =
                Server.receive_steps(server, "c2", 1, "not_a_list")
 
       # Improper list steps returns :invalid_step cleanly without crashing GenServer
       improper = [%{"stepType" => "replace", "from" => 1, "to" => 1} | :bad_tail]
 
-      assert {:error, :invalid_step, "steps must be a list"} =
+      assert {:error, {:invalid_step, "steps must be a list"}} =
                Server.receive_steps(server, "c2", 1, improper)
 
       assert Process.alive?(server)
@@ -394,7 +389,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
 
       bad_step_json = ReplaceStep.to_json(ReplaceStep.new(100, 200, Slice.empty()))
 
-      assert {:error, :step_failed, _msg} =
+      assert {:error, {:step_failed, _msg}} =
                Server.receive_steps(server, "c1", 0, [bad_step_json])
     end
 
@@ -405,7 +400,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
 
       improper = [make_insert_step_json(schema, "!", 6) | :bad_tail]
 
-      assert {:error, :invalid_step, "steps must be a list"} =
+      assert {:error, {:invalid_step, "steps must be a list"}} =
                Server.receive_steps(server, "c1", 0, improper)
 
       assert Process.alive?(server)
@@ -658,7 +653,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         "slice" => %{"content" => [%{"type" => "blockquote"}]}
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [bad_replace])
 
       # ReplaceAroundStep with an invalid closed blockquote sibling alongside open wrapper
@@ -678,7 +673,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [bad_replace_around])
 
       assert Server.get_version(server) == 0
@@ -704,7 +699,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [bad_leaf_open])
 
       # openStart too deep for empty paragraph
@@ -719,7 +714,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [bad_empty_open])
 
       # ReplaceAroundStep with invalid openStart depth
@@ -737,7 +732,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [bad_around_open])
 
       # ReplaceAroundStep with out-of-bounds insert
@@ -751,7 +746,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         "slice" => %{"content" => [%{"type" => "blockquote"}]}
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [bad_around_insert])
 
       assert Server.get_version(server) == 0
@@ -774,7 +769,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [dup_replace])
 
       dup_replace_around = %{
@@ -795,7 +790,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [dup_replace_around])
 
       assert Server.get_version(server) == 0
@@ -818,7 +813,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [conflict_replace])
 
       conflict_replace_around = %{
@@ -839,7 +834,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [conflict_replace_around])
 
       assert Server.get_version(server) == 0
@@ -870,7 +865,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
         }
       }
 
-      assert {:error, :invalid_step, _msg} =
+      assert {:error, {:invalid_step, _msg}} =
                Server.receive_steps(server, "c1", 0, [valid_step, bad_step])
 
       assert Server.get_version(server) == 0
@@ -1008,12 +1003,12 @@ defmodule ProsemirrorEx.Authority.ServerTest do
               "ok" -> :ok
               "raise" -> raise "boom"
               "weird" -> :unexpected
-              _ -> {:error, :unauthorized, "blocked"}
+              _ -> {:error, {:unauthorized, "blocked"}}
             end
           end
         )
 
-      assert {:error, :unauthorized, "blocked"} =
+      assert {:error, {:unauthorized, "blocked"}} =
                Server.receive_steps(srv1, "bad", 0, [malformed])
 
       assert {:error, {:before_receive_failed, "boom"}} =
@@ -1096,7 +1091,7 @@ defmodule ProsemirrorEx.Authority.ServerTest do
 
       # Non-list steps, non-integer version, oversized batch, oversized step, and oversized IDs
       # must all be rejected by guardrails BEFORE before_receive ever runs.
-      assert {:error, :invalid_step, "steps must be a list"} =
+      assert {:error, {:invalid_step, "steps must be a list"}} =
                Server.receive_steps(server, "c1", 0, "not_a_list")
 
       assert {:error, :invalid_version} = Server.receive_steps(server, "c1", "0", [step_json])

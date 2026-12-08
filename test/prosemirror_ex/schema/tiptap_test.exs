@@ -3,7 +3,8 @@ defmodule ProsemirrorEx.Schema.TiptapTest do
 
   alias ProsemirrorEx.Model.{Mark, Node, NodeType, Schema}
   alias ProsemirrorEx.Schema.Tiptap
-  alias ProsemirrorEx.Transform.{Structure, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.Structure
 
   describe "default StarterKit schema" do
     test "includes all StarterKit v2 wire names in expected order" do

@@ -8,7 +8,8 @@ defmodule ProsemirrorEx.Tables.Util do
   alias ProsemirrorEx.Tables.Schema, as: TablesSchema
   alias ProsemirrorEx.Tables.TableMap
   alias ProsemirrorEx.Tables.TableMap.Rect
-  alias ProsemirrorEx.Transform.{Mapping, Transform, TransformError}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, TransformError}
 
   @type cell_context :: %{
           table: Node.t(),

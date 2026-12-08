@@ -8,7 +8,8 @@ defmodule ProsemirrorEx.E2E.Tier1PackagingCiTest do
   alias ProsemirrorEx.E2EHelper
   alias ProsemirrorEx.Model.{Fragment, Node, Schema, Slice}
   alias ProsemirrorEx.Schema.{Basic, List}
-  alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step, StepMap, StepRegistry, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step, StepMap}
 
   @moduletag :e2e
   @moduletag :tier1
@@ -127,8 +128,6 @@ defmodule ProsemirrorEx.E2E.Tier1PackagingCiTest do
     mapping = Mapping.new() |> Mapping.append_map(StepMap.new([1, 0, 2]))
     assert length(Mapping.maps(mapping)) == 1
     assert Mapping.map(mapping, 2, 1) == 4
-
-    assert StepRegistry.ensure_registered() == :ok
   end
 
   test "R1.3: Authority and Authority.Server preserve v0.4.0 default options and return shapes" do

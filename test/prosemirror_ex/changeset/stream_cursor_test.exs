@@ -7,7 +7,8 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
   alias ProsemirrorEx.Changeset.StreamCursor
   alias ProsemirrorEx.Model.{Node, ResolvedPos, Schema, Slice, Utf16}
   alias ProsemirrorEx.Schema.Basic
-  alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step, StepMap, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step, StepMap}
 
   defp schema do
     Schema.new(%{"nodes" => Basic.nodes(), "marks" => Basic.marks()})
@@ -24,7 +25,7 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
   end
 
   describe "initialization and validation" do
-    test "new/2-3 and create/2-3 validate positions and surrogate boundaries" do
+    test "new/2-3 validates positions and surrogate boundaries" do
       s = schema()
       doc = doc_with(s, ["Hi 🚀!"])
 
@@ -33,7 +34,6 @@ defmodule ProsemirrorEx.Changeset.StreamCursorTest do
       assert c.anchor == 4
       assert c.deleted == false
       assert c.status == :active
-      assert StreamCursor.create(doc, 4) == c
 
       # Position 5 splits the 2-unit UTF-16 surrogate pair for 🚀 (at 4..6)
       assert_raise ArgumentError, ~r/surrogate/, fn ->

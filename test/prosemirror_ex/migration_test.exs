@@ -16,7 +16,7 @@ defmodule ProsemirrorEx.MigrationTest do
     })
   end
 
-  describe "migrate/3 core behavior" do
+  describe "migrate/3 and migrate!/3 core behavior" do
     test "applies sequential v1 -> v2 -> v3 upcasters and returns validated %Node{}" do
       schema = basic_schema()
 
@@ -66,6 +66,7 @@ defmodule ProsemirrorEx.MigrationTest do
       ]
 
       assert {:ok, %Node{} = doc} = Migration.migrate(v1_json, upcasters, schema)
+      assert Node.eq(doc, Migration.migrate!(v1_json, upcasters, schema))
       assert :ok == Node.check(doc)
       assert Node.child_count(doc) == 2
 
@@ -83,6 +84,14 @@ defmodule ProsemirrorEx.MigrationTest do
       # Idempotency on already-current doc
       assert {:ok, %Node{} = doc_again} = Migration.migrate(Node.to_json(doc), upcasters, schema)
       assert Node.eq(doc, doc_again)
+
+      assert_raise ArgumentError, fn ->
+        Migration.migrate!(%{}, [], schema)
+      end
+
+      assert_raise ArgumentError, ~r/stop_here/, fn ->
+        Migration.migrate!(v1_json, [fn _ -> {:error, :stop_here} end], schema)
+      end
     end
 
     test "supports empty upcaster list, single function, {:ok, map}, and declarative steps" do
@@ -465,7 +474,7 @@ defmodule ProsemirrorEx.MigrationTest do
       assert Node.child(doc, 0).type.name == "paragraph"
       assert Enum.map(Node.child(Node.child(doc, 0), 0).marks, & &1.type.name) == ["strong"]
 
-      # Sub-range via from_version / to_version aliases and 2-tuple shorthand
+      # Sub-range via :from/:to keyword options and 2-tuple shorthand
       v2_json = %{
         "type" => "doc",
         "content" => [
@@ -476,7 +485,7 @@ defmodule ProsemirrorEx.MigrationTest do
         ]
       }
 
-      up_2_to_3_kw = Migration.pipeline(tuple_steps, from_version: 2, to_version: 3)
+      up_2_to_3_kw = Migration.pipeline(tuple_steps, from: 2, to: 3)
       up_2_to_3_tuple = Migration.pipeline(tuple_steps, {2, 3})
       assert {:ok, doc_kw} = Migration.migrate(v2_json, up_2_to_3_kw, schema)
       assert {:ok, doc_tuple} = Migration.migrate(v2_json, up_2_to_3_tuple, schema)
@@ -588,6 +597,10 @@ defmodule ProsemirrorEx.MigrationTest do
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
         Migration.pipeline(steps, version: 1)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Migration.pipeline(steps, from_version: 1, to_version: 2)
       end
     end
   end

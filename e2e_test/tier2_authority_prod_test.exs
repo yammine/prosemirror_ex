@@ -7,7 +7,8 @@ defmodule ProsemirrorEx.E2E.Tier2AuthorityProdTest do
   alias ProsemirrorEx.Authority.Server
   alias ProsemirrorEx.E2EHelper
   alias ProsemirrorEx.Model.{Fragment, Node, Schema, Slice}
-  alias ProsemirrorEx.Transform.{ReplaceStep, Step, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{ReplaceStep, Step}
 
   @moduletag :e2e
   @moduletag :tier2
@@ -502,7 +503,7 @@ defmodule ProsemirrorEx.E2E.Tier2AuthorityProdTest do
     # Trigger version mismatch and invalid step
     assert {:error, :version_mismatch} = Server.receive_steps(server, "c2", 0, [step_json])
 
-    assert {:error, :invalid_step, _} =
+    assert {:error, {:invalid_step, _}} =
              Server.receive_steps(server, "c2", 1, [%{"stepType" => "bad"}])
 
     events =

@@ -47,12 +47,13 @@ defmodule ProsemirrorEx.Schema.List do
     Utf16
   }
 
+  alias ProsemirrorEx.Transform
+
   alias ProsemirrorEx.Transform.{
     Mapping,
     Replace,
     ReplaceAroundStep,
     Structure,
-    Transform,
     TransformError
   }
 
@@ -302,26 +303,6 @@ defmodule ProsemirrorEx.Schema.List do
   def wrap_in_list!(tr, from_pos, to_pos, list_type, attrs) do
     unwrap_or_raise!(wrap_in_list(tr, from_pos, to_pos, list_type, attrs))
   end
-
-  @doc """
-  Wrap the given `%ProsemirrorEx.Model.NodeRange{}` in a list of type `list_type`
-  with optional `attrs`.
-
-  Port of `wrapRangeInList` from `prosemirror-schema-list`.
-  """
-  @spec wrap_range_in_list(
-          Transform.transform_like(),
-          NodeRange.t(),
-          NodeType.t(),
-          map() | nil
-        ) :: transform_result()
-  def wrap_range_in_list(tr, range, list_type, attrs \\ nil)
-
-  def wrap_range_in_list(tr, %NodeRange{} = range, %NodeType{} = list_type, attrs) do
-    wrap_in_list(tr, range, list_type, attrs)
-  end
-
-  def wrap_range_in_list(_tr, _range, _list_type, _attrs), do: {:error, :invalid_range}
 
   @doc """
   Split a non-empty textblock inside a list item by also splitting that list item.

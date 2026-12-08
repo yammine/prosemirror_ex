@@ -120,11 +120,12 @@ defmodule ProsemirrorEx.BuilderTest do
     end
   end
 
-  describe "builders/1-2 and for_schema/1-2" do
+  describe "builders/1-2" do
     test "returns string-keyed closures for nodes, leaves, and marks" do
       schema = Tiptap.schema()
       b = Builder.builders(schema)
-      assert b == Builder.for_schema(schema) |> then(fn fs -> Map.take(b, Map.keys(fs)) end)
+      assert is_function(b["doc"], 2)
+      assert is_function(b["hardBreak"], 1)
       refute Map.has_key?(b, "text")
 
       {doc, tags} =

@@ -54,12 +54,7 @@ defmodule ProsemirrorEx.E2E.Tier2TextHtmlMarkdownTest do
   end
 
   defp text_plain!(doc) do
-    call_first!(@text_mod, [
-      {:to_text, [doc]},
-      {:plain_text, [doc]},
-      {:text, [doc]},
-      {:extract, [doc]}
-    ])
+    E2EHelper.call_or_fail!(@text_mod, :to_text, [doc])
   end
 
   defp text_word_count!(doc) do
@@ -273,11 +268,11 @@ defmodule ProsemirrorEx.E2E.Tier2TextHtmlMarkdownTest do
     [heading] = extract_toc!(doc)
     assert get_field(heading, [:level, "level"]) == 1
     assert get_field(heading, [:text, "text"]) == "Heading"
-    h_pos = get_field(heading, [:pos, :from, "pos", "from"])
+    h_pos = get_field(heading, [:from, "from"])
     assert h_pos in [6, 7]
 
     [extracted_link] = extract_links!(doc)
-    l_from = get_field(extracted_link, [:from, :pos, "from", "pos"])
+    l_from = get_field(extracted_link, [:from, "from"])
     l_to = get_field(extracted_link, [:to, "to"])
 
     assert l_from == 24

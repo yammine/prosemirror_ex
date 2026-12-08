@@ -81,39 +81,6 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
     alias ProsemirrorEx.Migration
     alias ProsemirrorEx.Model.{Node, Schema}
 
-    @ecto_field_opts [
-      :field,
-      :schema,
-      :default,
-      :primary_key,
-      :source,
-      :autogenerate,
-      :read_after_writes,
-      :virtual,
-      :load_in_query,
-      :redact,
-      :writable,
-      :on_writable_violation,
-      :skip_default_validation
-    ]
-
-    @type_opts [
-      :pm_schema,
-      :document_schema,
-      :prosemirror_schema,
-      :allow_nil,
-      :allow_empty,
-      :non_empty,
-      :require_top_node,
-      :max_bytes,
-      :max_depth,
-      :allowed_nodes,
-      :allowed_marks,
-      :upcasters
-    ]
-
-    @valid_init_opts @ecto_field_opts ++ @type_opts
-
     @type schema_ref :: Schema.t() | {module(), atom(), [term()]} | (-> Schema.t())
     @type upcasters_ref ::
             Migration.upcasters() | {module(), atom()} | {module(), atom(), [term()]}
@@ -132,23 +99,21 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
 
     @doc """
     Initializes parameterized type options for `ProsemirrorEx.Ecto.Type`.
+
+    Note: Ecto forwards all `Ecto.Schema.field/3` options to `init/1`, so
+    unrecognized Ecto field options are intentionally ignored for forward
+    compatibility with future Ecto versions.
     """
     @impl true
     @spec init(keyword()) :: params()
     def init(opts) when is_list(opts) do
-      Keyword.validate!(opts, @valid_init_opts)
-
       schema_ref =
         opts
         |> extract_schema_ref!()
         |> Validation.validate_schema_ref!()
 
       allow_nil = parse_boolean_opt!(opts, :allow_nil, true)
-
-      allow_empty =
-        parse_boolean_opt!(opts, :allow_empty, true) and
-          not parse_boolean_opt!(opts, :non_empty, false)
-
+      allow_empty = not parse_boolean_opt!(opts, :non_empty, false)
       require_top_node = parse_boolean_opt!(opts, :require_top_node, true)
       max_bytes = parse_pos_int_opt!(opts, :max_bytes)
       max_depth = parse_pos_int_opt!(opts, :max_depth)
@@ -298,31 +263,23 @@ if Code.ensure_loaded?(Ecto.Type) and Code.ensure_loaded?(Ecto.ParameterizedType
         Keyword.has_key?(opts, :pm_schema) and opts[:pm_schema] != nil ->
           opts[:pm_schema]
 
-        Keyword.has_key?(opts, :document_schema) and opts[:document_schema] != nil ->
-          opts[:document_schema]
-
-        Keyword.has_key?(opts, :prosemirror_schema) and opts[:prosemirror_schema] != nil ->
-          opts[:prosemirror_schema]
-
         Keyword.has_key?(opts, :schema) ->
           validate_direct_schema_opt!(opts[:schema])
 
         true ->
-          raise ArgumentError,
-                "ProsemirrorEx.Ecto.Type requires :pm_schema (or :document_schema / :prosemirror_schema / :schema)"
+          raise ArgumentError, "ProsemirrorEx.Ecto.Type requires :pm_schema"
       end
     end
 
     defp validate_direct_schema_opt!(val) when is_atom(val) and not is_nil(val) do
       raise ArgumentError,
             "ProsemirrorEx.Ecto.Type received :schema => #{inspect(val)} (set by Ecto.Schema). " <>
-              "Use :pm_schema, :document_schema, or :prosemirror_schema in Ecto.Schema.field/3, " <>
-              "e.g. field :content, ProsemirrorEx.Ecto.Type, pm_schema: @schema"
+              "Use :pm_schema in Ecto.Schema.field/3, " <>
+              "e.g. field :content, ProsemirrorEx.Ecto.Type, pm_schema: {MyApp.Schemas, :article, []}"
     end
 
     defp validate_direct_schema_opt!(nil) do
-      raise ArgumentError,
-            "ProsemirrorEx.Ecto.Type requires a non-nil :pm_schema (or :schema)"
+      raise ArgumentError, "ProsemirrorEx.Ecto.Type requires a non-nil :pm_schema"
     end
 
     defp validate_direct_schema_opt!(val), do: val

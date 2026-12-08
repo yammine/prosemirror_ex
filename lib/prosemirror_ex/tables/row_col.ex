@@ -15,7 +15,8 @@ defmodule ProsemirrorEx.Tables.RowCol do
   alias ProsemirrorEx.Model.{Node, NodeType}
   alias ProsemirrorEx.Tables.Schema, as: TablesSchema
   alias ProsemirrorEx.Tables.{TableMap, Util}
-  alias ProsemirrorEx.Transform.{Mapping, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.Mapping
 
   @type pos_or_range :: integer() | {integer(), integer()}
   @type tr_input :: Transform.t() | Transform.transform_like()

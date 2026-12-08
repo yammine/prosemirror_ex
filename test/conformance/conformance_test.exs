@@ -14,6 +14,8 @@ defmodule ProsemirrorEx.ConformanceTest do
 
   alias ProsemirrorEx.Schema.{Basic, List}
 
+  alias ProsemirrorEx.Transform
+
   alias ProsemirrorEx.Transform.{
     AddMarkStep,
     AddNodeMarkStep,
@@ -27,8 +29,7 @@ defmodule ProsemirrorEx.ConformanceTest do
     ReplaceStep,
     Step,
     StepMap,
-    Structure,
-    Transform
+    Structure
   }
 
   # ── Schemas ──────────────────────────────────────────────────────────

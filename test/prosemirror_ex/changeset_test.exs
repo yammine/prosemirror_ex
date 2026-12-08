@@ -6,7 +6,8 @@ defmodule ProsemirrorEx.ChangesetTest do
   alias ProsemirrorEx.Changeset.{Change, Span}
   alias ProsemirrorEx.Model.{Node, Schema}
   alias ProsemirrorEx.Schema.Basic
-  alias ProsemirrorEx.Transform.{ReplaceStep, Step, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{ReplaceStep, Step}
 
   defp schema do
     Schema.new(%{"nodes" => Basic.nodes(), "marks" => Basic.marks()})
@@ -68,8 +69,8 @@ defmodule ProsemirrorEx.ChangesetTest do
     end
   end
 
-  describe "Changeset create, add_steps, simplify_changes, compute_diff" do
-    test "create/1-2 and new/1-2 initialize changesets cleanly" do
+  describe "Changeset create, add_steps, simplify, compute_diff" do
+    test "create/1-2 initializes changesets cleanly" do
       s = schema()
       doc = doc_with(s, ["hello"])
 
@@ -81,7 +82,7 @@ defmodule ProsemirrorEx.ChangesetTest do
       cs1 = Changeset.create(doc, combine)
       assert cs1.combine == combine
 
-      cs2 = Changeset.new(doc, combine: combine, data: "default-author")
+      cs2 = Changeset.create(doc, combine: combine, data: "default-author")
       assert cs2.combine == combine
       assert cs2.default_data == "default-author"
     end
@@ -150,7 +151,7 @@ defmodule ProsemirrorEx.ChangesetTest do
       assert_changeset_invariants!(cs_multi)
     end
 
-    test "simplify_changes merges small inline same-author gaps and preserves distinct-author & block boundaries" do
+    test "simplify merges small inline same-author gaps and preserves distinct-author & block boundaries" do
       s = schema()
       doc0 = doc_with(s, ["abcdef", "ghijkl"])
 
@@ -164,7 +165,7 @@ defmodule ProsemirrorEx.ChangesetTest do
         |> Changeset.add_steps(tr2, "alice")
 
       assert length(cs_same.changes) == 2
-      simplified = Changeset.simplify_changes(cs_same)
+      simplified = Changeset.simplify(cs_same)
       assert [%Change{from_a: 2, to_a: 6, from_b: 2, to_b: 6}] = simplified.changes
       assert_changeset_invariants!(simplified)
 
@@ -174,7 +175,7 @@ defmodule ProsemirrorEx.ChangesetTest do
         |> Changeset.add_steps(tr1, "alice")
         |> Changeset.add_steps(tr2, "bob")
 
-      assert length(Changeset.simplify_changes(cs_diff.changes, cs_diff.doc)) == 2
+      assert length(Changeset.simplify(cs_diff.changes, cs_diff.doc)) == 2
 
       # Same author across paragraph boundary stays separate
       p2_pos = 9
@@ -187,7 +188,7 @@ defmodule ProsemirrorEx.ChangesetTest do
         |> Changeset.add_steps(tr1, "alice")
         |> Changeset.add_steps(tr_p2, "alice")
 
-      assert length(Changeset.simplify_changes(cs_cross_block.changes, cs_cross_block.doc)) == 2
+      assert length(Changeset.simplify(cs_cross_block.changes, cs_cross_block.doc)) == 2
     end
 
     test "compute_diff/3 handles identical docs, text diffs, and UTF-16 emojis" do
@@ -282,7 +283,7 @@ defmodule ProsemirrorEx.ChangesetTest do
       assert Changeset.compute_diff(doc_int, doc_float) == []
     end
 
-    test "simplify_changes does not merge across surviving blocks inside non-inline containers" do
+    test "simplify does not merge across surviving blocks inside non-inline containers" do
       s = schema()
       hr = Schema.node(s, "horizontal_rule", nil, [])
 
@@ -301,7 +302,7 @@ defmodule ProsemirrorEx.ChangesetTest do
           Changeset.create(doc0)
           |> Changeset.add_steps(tr1, "alice")
           |> Changeset.add_steps(tr2, "alice")
-          |> Changeset.simplify_changes()
+          |> Changeset.simplify()
 
         assert length(cs.changes) == 2
         assert_changeset_invariants!(cs)
@@ -322,7 +323,7 @@ defmodule ProsemirrorEx.ChangesetTest do
         Changeset.create(doc_bq_p)
         |> Changeset.add_steps(tr_a, "alice")
         |> Changeset.add_steps(tr_b, "alice")
-        |> Changeset.simplify_changes()
+        |> Changeset.simplify()
 
       assert [%Change{from_a: 3, to_a: 7, from_b: 3, to_b: 7}] = cs_bq_p.changes
       assert_changeset_invariants!(cs_bq_p)
@@ -349,7 +350,7 @@ defmodule ProsemirrorEx.ChangesetTest do
       assert_changeset_invariants!(Changeset.create(doc, changes: merged))
     end
 
-    test "Span.try_combine/3 and simplify_changes preserve custom combine return values" do
+    test "Span.try_combine/3 and simplify preserve custom combine return values" do
       custom_nil = fn nil, nil -> %{merged: true} end
 
       assert Span.join([Span.new(2, nil)], [Span.new(3, nil)], custom_nil) == [
@@ -367,7 +368,7 @@ defmodule ProsemirrorEx.ChangesetTest do
         Changeset.create(doc0, team_combine)
         |> Changeset.add_steps(tr1, %{team: :eng, user: "alice"})
         |> Changeset.add_steps(tr2, %{team: :eng, user: "bob"})
-        |> Changeset.simplify_changes()
+        |> Changeset.simplify()
 
       assert [%Change{} = ch] = cs.changes
       assert ch.deleted == [Span.new(2, %{team: :eng})]
@@ -424,7 +425,7 @@ defmodule ProsemirrorEx.ChangesetTest do
           end)
 
         assert_changeset_invariants!(cs_final)
-        simplified = Changeset.simplify_changes(cs_final)
+        simplified = Changeset.simplify(cs_final)
         assert_changeset_invariants!(simplified)
       end
     end

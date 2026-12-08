@@ -8,7 +8,8 @@ defmodule ProsemirrorEx.TablesTest do
   alias ProsemirrorEx.Tables
   alias ProsemirrorEx.Tables.TableMap
   alias ProsemirrorEx.Tables.TableMap.Rect
-  alias ProsemirrorEx.Transform.{Mapping, Transform, TransformError}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, TransformError}
 
   defp table_schema(opts) do
     nodes = Basic.nodes() |> Tables.add_table_nodes(opts)
@@ -78,7 +79,7 @@ defmodule ProsemirrorEx.TablesTest do
   # ── Schema ───────────────────────────────────────────────────────────
 
   describe "Tables.Schema" do
-    test "table_nodes/0-1 defaults to dom: false and accepts snake_case/camelCase options" do
+    test "table_nodes/0-1 defaults to dom: false and accepts snake_case atom options" do
       default_nodes = Tables.table_nodes()
       assert Enum.map(default_nodes, &elem(&1, 0)) == ~w(table table_row table_cell table_header)
 
@@ -88,17 +89,17 @@ defmodule ProsemirrorEx.TablesTest do
       refute Map.has_key?(t_spec, "group")
       refute Map.has_key?(t_spec, "toDOM")
 
-      camel_nodes =
+      opt_nodes =
         Tables.table_nodes(%{
-          "tableGroup" => "block",
-          "cellContent" => "paragraph+",
-          "cellAttributes" => %{"background" => %{"default" => nil, "validate" => "string|null"}},
-          "dom" => true
+          table_group: "block",
+          cell_content: "paragraph+",
+          cell_attributes: %{"background" => %{"default" => nil, "validate" => "string|null"}},
+          dom: true
         })
 
-      {_, table_spec} = List.keyfind(camel_nodes, "table", 0)
-      {_, cell_spec} = List.keyfind(camel_nodes, "table_cell", 0)
-      {_, hdr_spec} = List.keyfind(camel_nodes, "table_header", 0)
+      {_, table_spec} = List.keyfind(opt_nodes, "table", 0)
+      {_, cell_spec} = List.keyfind(opt_nodes, "table_cell", 0)
+      {_, hdr_spec} = List.keyfind(opt_nodes, "table_header", 0)
 
       assert table_spec["group"] == "block"
       assert is_list(table_spec["toDOM"])
@@ -126,11 +127,15 @@ defmodule ProsemirrorEx.TablesTest do
       assert cell_spec["content"] == "paragraph"
     end
 
-    test "table_nodes/1, add_table_nodes/2, and create_table/4 raise ArgumentError on unknown option keys" do
+    test "table_nodes/1, add_table_nodes/2, and create_table/4 raise ArgumentError on unknown or camelCase option keys" do
       schema = table_schema(table_group: "block")
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
         Tables.table_nodes(table_groups: "block")
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Tables.table_nodes(%{"tableGroup" => "block"})
       end
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
@@ -139,6 +144,10 @@ defmodule ProsemirrorEx.TablesTest do
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
         Tables.add_table_nodes(Basic.nodes(), cell_contents: "paragraph+")
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Tables.add_table_nodes(Basic.nodes(), %{"cellContent" => "paragraph+"})
       end
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
@@ -296,7 +305,7 @@ defmodule ProsemirrorEx.TablesTest do
           row(schema, [cell(schema, "A3"), cell(schema, "B3"), cell(schema, "C3")])
         ])
 
-      map = TableMap.compute(table)
+      map = TableMap.get(table)
       assert {map.width, map.height} == {3, 3}
       assert map.problems == nil
 
@@ -394,6 +403,40 @@ defmodule ProsemirrorEx.TablesTest do
 
       assert {:ok, tr2} = Tables.fix_tables(Transform.new(doc), doc)
       assert tr2.steps == []
+
+      assert {:ok, tr3} = Tables.fix_tables(doc, [])
+      assert tr3.steps == []
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Tables.fix_tables(doc, unknown_opt: true)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Tables.fix_tables(Transform.new(doc), unknown_opt: true)
+      end
+
+      assert_raise ArgumentError, ~r/Expected keyword options or %Node\{\}/, fn ->
+        Tables.fix_tables(doc, :invalid_opts)
+      end
+    end
+
+    test "fix_table!/3 repairs a single table or raises TransformError on invalid position" do
+      schema = table_schema(table_group: "block")
+
+      ragged =
+        Schema.node(schema, "table", nil, [
+          row(schema, [cell(schema, "A1"), cell(schema, "B1")]),
+          row(schema, [cell(schema, "A2")])
+        ])
+
+      doc = Schema.node(schema, "doc", nil, [ragged])
+      tr = Tables.fix_table!(Transform.new(doc), ragged, 0)
+      assert Transform.doc_changed?(tr)
+      assert_valid_table_doc!(tr.doc)
+
+      assert_raise TransformError, fn ->
+        Tables.fix_table!(Transform.new(doc), ragged, 999)
+      end
     end
 
     test "repairs overlong_rowspan, colwidth_mismatch, collision, bad_span, and ragged rows (including nested tables)" do

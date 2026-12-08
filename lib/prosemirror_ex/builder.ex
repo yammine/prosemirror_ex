@@ -49,12 +49,6 @@ defmodule ProsemirrorEx.Builder do
   end
 
   @doc """
-  Alias for `builders/2`.
-  """
-  @spec for_schema(Schema.t(), Enumerable.t() | nil) :: %{String.t() => function()}
-  def for_schema(%Schema{} = schema, specs \\ %{}), do: builders(schema, specs)
-
-  @doc """
   Builds a node of `type_name` in `schema` with default attrs and no children.
   """
   @spec node(Schema.t(), String.t()) :: built_node()

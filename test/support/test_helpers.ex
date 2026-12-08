@@ -152,7 +152,7 @@ defmodule ProsemirrorEx.TestHelpers do
   def tag(built, name), do: Testing.tag(built, name)
 
   @doc "Get the node from a `{node, tags}` result."
-  def node(built), do: Testing.node(built)
+  def node(built), do: Testing.unwrap(built)
 
   defp get_schema do
     case Process.get(:_pm_test_schema) do

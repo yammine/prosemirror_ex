@@ -198,6 +198,12 @@ defmodule ProsemirrorEx.Model.Mark do
   def decode(_schema, _json), do: {:error, "Invalid schema"}
 
   @doc """
+  Bang variant of `decode/2` (alias for `from_json/2`). Raises on invalid input.
+  """
+  @spec decode!(Schema.t(), term()) :: t()
+  def decode!(schema, json), do: from_json(schema, json)
+
+  @doc """
   The empty set of marks.
   """
   @spec none() :: [t()]

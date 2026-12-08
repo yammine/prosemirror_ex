@@ -217,65 +217,33 @@ defmodule ProsemirrorEx.Tables.Schema do
   defp fallback_role_by_name(n) when n in ["table_header", "tableHeader"], do: "header_cell"
   defp fallback_role_by_name(_), do: nil
 
-  @valid_kw_opts [
-    :table_group,
-    :tableGroup,
-    :cell_content,
-    :cellContent,
-    :cell_attributes,
-    :cellAttributes,
-    :dom
-  ]
-
-  @valid_map_keys MapSet.new(
-                    @valid_kw_opts ++
-                      [
-                        "table_group",
-                        "tableGroup",
-                        "cell_content",
-                        "cellContent",
-                        "cell_attributes",
-                        "cellAttributes",
-                        "dom"
-                      ]
-                  )
+  @valid_kw_opts [:table_group, :cell_content, :cell_attributes, :dom]
 
   defp normalize_opts(opts) when is_list(opts) do
-    opts
-    |> Keyword.validate!(@valid_kw_opts)
-    |> Map.new()
-    |> normalize_opts()
-  end
-
-  defp normalize_opts(opts) when is_map(opts) and not is_struct(opts) do
-    unknown = Enum.reject(Map.keys(opts), &MapSet.member?(@valid_map_keys, &1))
-
-    if unknown != [] do
-      raise ArgumentError,
-            "unknown keys #{inspect(unknown)} in #{inspect(opts)}, the allowed keys are: #{inspect(MapSet.to_list(@valid_map_keys))}"
-    end
+    validated = Keyword.validate!(opts, @valid_kw_opts)
 
     %{
-      table_group: fetch_opt(opts, [:table_group, "table_group", :tableGroup, "tableGroup"], nil),
-      cell_content:
-        fetch_opt(opts, [:cell_content, "cell_content", :cellContent, "cellContent"], "block+"),
-      cell_attributes:
-        fetch_opt(
-          opts,
-          [:cell_attributes, "cell_attributes", :cellAttributes, "cellAttributes"],
-          %{}
-        ),
-      dom: fetch_opt(opts, [:dom, "dom"], false) == true
+      table_group: Keyword.get(validated, :table_group),
+      cell_content: Keyword.get(validated, :cell_content, "block+"),
+      cell_attributes: Keyword.get(validated, :cell_attributes, %{}),
+      dom: Keyword.get(validated, :dom, false) == true
     }
   end
 
-  defp fetch_opt(map, keys, default) do
-    Enum.find_value(keys, default, fn key ->
-      case Map.fetch(map, key) do
-        {:ok, val} -> val
-        :error -> nil
-      end
-    end)
+  defp normalize_opts(opts) when is_map(opts) and not is_struct(opts) do
+    unknown = Enum.reject(Map.keys(opts), &(&1 in @valid_kw_opts))
+
+    if unknown != [] do
+      raise ArgumentError,
+            "unknown keys #{inspect(unknown)} in #{inspect(opts)}, the allowed keys are: #{inspect(@valid_kw_opts)}"
+    end
+
+    %{
+      table_group: Map.get(opts, :table_group),
+      cell_content: Map.get(opts, :cell_content, "block+"),
+      cell_attributes: Map.get(opts, :cell_attributes, %{}),
+      dom: Map.get(opts, :dom, false) == true
+    }
   end
 
   defp maybe_put_group(spec, nil), do: spec

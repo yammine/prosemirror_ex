@@ -4,7 +4,8 @@ defmodule ProsemirrorEx.Transform.StructureTest do
   import ProsemirrorEx.TestHelpers
 
   alias ProsemirrorEx.Model.{Fragment, Node, NodeRange, NodeType, ResolvedPos, Schema, Slice}
-  alias ProsemirrorEx.Transform.{Structure, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.Structure
 
   # ── Test helper: testTransform equivalent ──────────────────────────
 
@@ -896,6 +897,27 @@ defmodule ProsemirrorEx.Transform.StructureTest do
         Transform.new(doc_node)
         |> Structure.set_block_type(1, 1, schema.nodes["blockquote"])
       end
+    end
+
+    test "supports 3-, 4-, and 5-arity clauses on Transform and Structure" do
+      {doc_node, _} = doc([p(["one"]), p(["two"])])
+      schema = doc_node.type.schema
+      heading = schema.nodes["heading"]
+
+      # 3-arity: converts block at pos with default attrs
+      tr3 = Transform.new(doc_node) |> Transform.set_block_type(1, heading)
+      {expected3, _} = doc([h1(["one"]), p(["two"])])
+      assert Node.eq(tr3.doc, expected3)
+
+      # 4-arity: converts blocks across range with default attrs
+      tr4 = Transform.new(doc_node) |> Transform.set_block_type(1, 7, heading)
+      {expected4, _} = doc([h1(["one"]), h1(["two"])])
+      assert Node.eq(tr4.doc, expected4)
+
+      # 5-arity: converts blocks across range with explicit attrs
+      tr5 = Transform.new(doc_node) |> Transform.set_block_type(1, 7, heading, %{"level" => 2})
+      {expected5, _} = doc([h2(["one"]), h2(["two"])])
+      assert Node.eq(tr5.doc, expected5)
     end
   end
 

@@ -1,5 +1,3 @@
-ProsemirrorEx.Transform.StepRegistry.ensure_registered()
-
 conformance_node_modules = Path.expand("conformance/node_modules", __DIR__)
 node_bin = System.find_executable("node")
 conformance_ready? = node_bin != nil and File.dir?(conformance_node_modules)

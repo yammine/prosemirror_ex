@@ -1052,11 +1052,11 @@ defmodule ProsemirrorEx.Transform.StepJsonTest do
 
       # Also verify encoding a list of steps (e.g., Transform.steps(tr))
       tr =
-        ProsemirrorEx.Transform.Transform.new(para_doc)
-        |> ProsemirrorEx.Transform.Transform.insert(6, Schema.text(schema, "!"))
-        |> ProsemirrorEx.Transform.Transform.add_mark(1, 6, em_mark)
+        ProsemirrorEx.Transform.new(para_doc)
+        |> ProsemirrorEx.Transform.insert(6, Schema.text(schema, "!"))
+        |> ProsemirrorEx.Transform.add_mark(1, 6, em_mark)
 
-      steps_list = ProsemirrorEx.Transform.Transform.steps(tr)
+      steps_list = ProsemirrorEx.Transform.steps(tr)
       decoded_list = steps_list |> JSON.encode!() |> JSON.decode!()
       assert length(decoded_list) == 2
       assert Enum.map(decoded_list, &Step.from_json(schema, &1)) == steps_list

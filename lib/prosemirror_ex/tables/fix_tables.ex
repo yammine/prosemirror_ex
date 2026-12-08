@@ -14,7 +14,8 @@ defmodule ProsemirrorEx.Tables.FixTables do
   alias ProsemirrorEx.Model.{Node, NodeType}
   alias ProsemirrorEx.Tables.Schema, as: TablesSchema
   alias ProsemirrorEx.Tables.{TableMap, Util}
-  alias ProsemirrorEx.Transform.{Mapping, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.Mapping
 
   @type tr_input :: Transform.t() | Transform.transform_like()
   @type fix_result :: {:ok, tr_input()} | {:error, term()}
@@ -47,11 +48,24 @@ defmodule ProsemirrorEx.Tables.FixTables do
   `prosemirror-tables`' `fixTables(state, oldState)` convention) as well as
   `fix_tables(doc_or_tr, opts)`.
   """
-  @spec fix_tables(Node.t() | tr_input(), Node.t() | keyword() | map()) ::
+  @spec fix_tables(Node.t() | tr_input(), Node.t() | keyword()) ::
           fix_result()
-  def fix_tables(%Node{} = doc, _opts), do: fix_tables(doc)
+  def fix_tables(%Node{} = doc, opts) when is_list(opts) do
+    Keyword.validate!(opts, [])
+    fix_tables(doc)
+  end
+
+  def fix_tables(%Node{} = doc, %Node{} = _old_doc), do: fix_tables(doc)
   def fix_tables(tr, %Node{} = _old_doc), do: run_fix_tables(tr)
-  def fix_tables(tr, _opts), do: run_fix_tables(tr)
+
+  def fix_tables(tr, opts) when is_list(opts) do
+    Keyword.validate!(opts, [])
+    run_fix_tables(tr)
+  end
+
+  def fix_tables(_doc_or_tr, opts) do
+    raise ArgumentError, "Expected keyword options or %Node{}, got: #{inspect(opts)}"
+  end
 
   @doc """
   Raising variant of `fix_tables/1`. Raises `ProsemirrorEx.Transform.TransformError`
@@ -89,6 +103,15 @@ defmodule ProsemirrorEx.Tables.FixTables do
         end
       end)
     end
+  end
+
+  @doc """
+  Raising variant of `fix_table/3`. Raises `ProsemirrorEx.Transform.TransformError`
+  on failure.
+  """
+  @spec fix_table!(tr_input(), Node.t(), non_neg_integer()) :: tr_input()
+  def fix_table!(tr, %Node{} = table, table_pos) do
+    Util.unwrap_or_raise!(fix_table(tr, table, table_pos))
   end
 
   # ── Private Implementation ───────────────────────────────────────────

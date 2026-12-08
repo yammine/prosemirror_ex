@@ -11,7 +11,7 @@ defmodule ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub do
 
   - `:pubsub` (required) - PubSub server name or pid
   - `:topic` (required) - non-empty binary topic string
-  - `:event` (or `:tag`, optional) - atom tuple tag (default `:authority_update`)
+  - `:event` (optional) - atom tuple tag (default `:authority_update`)
   """
 
   @behaviour ProsemirrorEx.Authority.Broadcaster
@@ -21,9 +21,10 @@ defmodule ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub do
   def init(opts) when is_list(opts) do
     with {:module, mod} <- ensure_pubsub_loaded(),
          true <- Keyword.keyword?(opts) || {:error, :invalid_broadcaster_opts},
-         {:ok, pubsub} <- validate_pubsub(Keyword.get(opts, :pubsub)),
-         {:ok, topic} <- validate_topic(Keyword.get(opts, :topic)),
-         {:ok, event} <- validate_event(opts) do
+         {:ok, validated} <- validate_known_opts(opts),
+         {:ok, pubsub} <- validate_pubsub(Keyword.get(validated, :pubsub)),
+         {:ok, topic} <- validate_topic(Keyword.get(validated, :topic)),
+         {:ok, event} <- validate_event(validated) do
       {:ok, %{pubsub: pubsub, topic: topic, event: event, pubsub_mod: mod}}
     else
       {:error, _reason} = err -> err
@@ -65,6 +66,13 @@ defmodule ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub do
     end
   end
 
+  defp validate_known_opts(opts) do
+    case Keyword.validate(opts, [:pubsub, :topic, :event]) do
+      {:ok, validated} -> {:ok, validated}
+      {:error, _unknown} -> {:error, :invalid_broadcaster_opts}
+    end
+  end
+
   defp validate_pubsub(nil), do: {:error, :missing_pubsub}
   defp validate_pubsub(pubsub), do: {:ok, pubsub}
 
@@ -73,7 +81,7 @@ defmodule ProsemirrorEx.Authority.Broadcaster.PhoenixPubSub do
   defp validate_topic(_topic), do: {:error, :invalid_topic}
 
   defp validate_event(opts) do
-    event = Keyword.get(opts, :event, Keyword.get(opts, :tag, :authority_update))
+    event = Keyword.get(opts, :event, :authority_update)
 
     if is_atom(event) and not is_nil(event) do
       {:ok, event}

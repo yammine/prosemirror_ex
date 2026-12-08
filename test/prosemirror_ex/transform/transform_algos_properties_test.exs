@@ -1,10 +1,11 @@
-defmodule ProsemirrorEx.Transform.TransformAlgosPropertiesTest do
+defmodule ProsemirrorEx.TransformAlgosPropertiesTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
   alias ProsemirrorEx.Model.{Fragment, MarkType, Node, Schema, Slice, Utf16}
   alias ProsemirrorEx.Schema.{Basic, List}
-  alias ProsemirrorEx.Transform.{Step, Structure, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Step, Structure}
 
   defp full_schema do
     Schema.new(%{

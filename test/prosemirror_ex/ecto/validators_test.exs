@@ -111,6 +111,13 @@ if Code.ensure_loaded?(Ecto.Changeset) do
 
         assert cs_ok.valid?
 
+        cs_pm_schema_ok =
+          %RawMapArticle{}
+          |> Changeset.cast(%{"content" => Node.to_json(doc)}, [:content])
+          |> Validators.validate_document(:content, pm_schema: schema)
+
+        assert cs_pm_schema_ok.valid?
+
         cs_bad =
           %RawMapArticle{}
           |> Changeset.cast(%{"content" => %{"type" => "unknown_node"}}, [:content])
@@ -575,6 +582,18 @@ if Code.ensure_loaded?(Ecto.Changeset) do
 
         assert_raise ArgumentError, ~r/unknown keys/, fn ->
           Validators.validate_document(cs, :content, not_empty: true)
+        end
+
+        assert_raise ArgumentError, ~r/unknown keys/, fn ->
+          Validators.validate_document(cs, :content, document_schema: schema)
+        end
+
+        assert_raise ArgumentError, ~r/unknown keys/, fn ->
+          Validators.validate_document(cs, :content, prosemirror_schema: schema)
+        end
+
+        assert_raise ArgumentError, ~r/unknown keys/, fn ->
+          Validators.validate_document(cs, :content, allow_empty: false)
         end
 
         assert_raise ArgumentError, ~r/unknown keys/, fn ->

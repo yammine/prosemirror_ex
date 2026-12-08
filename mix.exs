@@ -81,7 +81,6 @@ defmodule ProsemirrorEx.MixProject do
         ],
         "Document Transforms": [
           ProsemirrorEx.Transform,
-          ProsemirrorEx.Transform.Transform,
           ProsemirrorEx.Transform.Step,
           ProsemirrorEx.Transform.StepResult,
           ProsemirrorEx.Transform.StepMap,

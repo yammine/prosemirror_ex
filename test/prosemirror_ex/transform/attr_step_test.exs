@@ -7,14 +7,8 @@ defmodule ProsemirrorEx.Transform.AttrStepTest do
   alias ProsemirrorEx.Model.{Fragment, Node, Schema}
   alias ProsemirrorEx.Schema.{Basic, List}
 
-  alias ProsemirrorEx.Transform.{
-    AttrStep,
-    DocAttrStep,
-    Step,
-    StepMap,
-    Transform,
-    TransformError
-  }
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{AttrStep, DocAttrStep, Step, StepMap, TransformError}
 
   # Helper to test step JSON round-trip
   defp test_step_json(doc_node, step_module, step) do
@@ -332,12 +326,12 @@ defmodule ProsemirrorEx.Transform.AttrStepTest do
 
       {:ok, server} = Server.start_link(schema: schema, doc: heading_doc)
 
-      assert {:error, :step_failed, _} =
+      assert {:error, {:step_failed, _}} =
                Server.receive_steps(server, "c1", 0, [
                  AttrStep.to_json(AttrStep.new(0, "level", "2"))
                ])
 
-      assert {:error, :step_failed, _} =
+      assert {:error, {:step_failed, _}} =
                Server.receive_steps(server, "c1", 0, [
                  AttrStep.to_json(AttrStep.new(0, "unknown", 1))
                ])
@@ -412,7 +406,7 @@ defmodule ProsemirrorEx.Transform.AttrStepTest do
 
       {:ok, server} = Server.start_link(schema: schema, doc: doc_node)
 
-      assert {:error, :step_failed, "title too long or not string"} =
+      assert {:error, {:step_failed, "title too long or not string"}} =
                Server.receive_steps(server, "c1", 0, [
                  DocAttrStep.to_json(DocAttrStep.new("title", "way too long"))
                ])

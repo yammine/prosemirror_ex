@@ -6,7 +6,8 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
   """
 
   alias ProsemirrorEx.Model.{Fragment, Mark, Node, ResolvedPos, Schema, Slice, Utf16}
-  alias ProsemirrorEx.Transform.{Mappable, Mapping, MapResult, ReplaceStep, Step, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mappable, Mapping, MapResult, ReplaceStep, Step}
 
   defstruct [:pos, :anchor, marks: nil, assoc: 1, deleted: false, status: :active]
 
@@ -70,12 +71,6 @@ defmodule ProsemirrorEx.Changeset.StreamCursor do
       status: :active
     }
   end
-
-  @doc """
-  Alias for `new/3`.
-  """
-  @spec create(Node.t(), non_neg_integer(), keyword()) :: t()
-  def create(%Node{} = doc, pos, opts \\ []), do: new(doc, pos, opts)
 
   @doc """
   Insert a UTF-8 `chunk` at the cursor's current position in `doc`.

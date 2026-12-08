@@ -7,8 +7,8 @@ defmodule ProsemirrorEx.Authority.Broadcaster.Process do
 
   ## Options
 
-  - `:target` (or `:pid`) - required PID or registered atom name
-  - `:event` (or `:tag`, optional) - atom message tag (default `:authority_update`)
+  - `:target` - required PID or registered atom name
+  - `:event` (optional) - atom message tag (default `:authority_update`)
   """
 
   @behaviour ProsemirrorEx.Authority.Broadcaster
@@ -21,9 +21,15 @@ defmodule ProsemirrorEx.Authority.Broadcaster.Process do
 
   def init(opts) when is_list(opts) do
     if Keyword.keyword?(opts) do
-      target = Keyword.get(opts, :target) || Keyword.get(opts, :pid)
-      event = Keyword.get(opts, :event, Keyword.get(opts, :tag, :authority_update))
-      validate_opts(target, event)
+      case Keyword.validate(opts, [:target, :event]) do
+        {:ok, validated} ->
+          target = Keyword.get(validated, :target)
+          event = Keyword.get(validated, :event, :authority_update)
+          validate_opts(target, event)
+
+        {:error, _unknown} ->
+          {:error, :invalid_broadcaster_opts}
+      end
     else
       {:error, :invalid_broadcaster_opts}
     end

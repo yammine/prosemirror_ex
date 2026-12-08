@@ -21,7 +21,7 @@ defmodule ProsemirrorEx.Tables do
   alias ProsemirrorEx.Model.{Node, NodeType}
   alias ProsemirrorEx.Model.Schema, as: ModelSchema
   alias ProsemirrorEx.Tables.{Cells, FixTables, RowCol, Schema, Util}
-  alias ProsemirrorEx.Transform.Transform
+  alias ProsemirrorEx.Transform
 
   @type schema_entry :: Schema.schema_entry()
   @type options :: Schema.options()
@@ -71,6 +71,9 @@ defmodule ProsemirrorEx.Tables do
 
   @spec fix_table(tr_input(), Node.t(), non_neg_integer()) :: transform_result()
   defdelegate fix_table(tr, table, table_pos), to: FixTables
+
+  @spec fix_table!(tr_input(), Node.t(), non_neg_integer()) :: tr_input()
+  defdelegate fix_table!(tr, table, table_pos), to: FixTables
 
   @spec add_row_before(tr_input(), pos_or_range()) :: transform_result()
   defdelegate add_row_before(tr, pos_or_range), to: RowCol

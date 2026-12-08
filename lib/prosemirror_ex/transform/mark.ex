@@ -18,21 +18,15 @@ defmodule ProsemirrorEx.Transform.Mark do
     Utf16
   }
 
+  alias ProsemirrorEx.Transform
+
   alias ProsemirrorEx.Transform.{
     AddMarkStep,
-    Mapping,
     RemoveMarkStep,
-    ReplaceStep,
-    Transform
+    ReplaceStep
   }
 
-  @type transform_map :: %{
-          required(:doc) => Node.t(),
-          required(:steps) => [term()],
-          required(:docs) => [Node.t()],
-          required(:mapping) => Mapping.t(),
-          optional(atom()) => term()
-        }
+  @type transform_map :: Transform.transform_like()
 
   @doc """
   Add the given mark to inline content between `from` and `to`.
@@ -66,14 +60,14 @@ defmodule ProsemirrorEx.Transform.Mark do
         doc,
         from,
         to,
+        {[], []},
         fn node, pos, parent, _index, acc ->
           if Node.is_inline(node) do
             add_mark_for_inline_node(node, pos, parent, {from, to, mark}, acc)
           else
             acc
           end
-        end,
-        {[], []}
+        end
       )
 
     {Enum.reverse(removed_rev), Enum.reverse(added_rev)}
@@ -155,14 +149,14 @@ defmodule ProsemirrorEx.Transform.Mark do
         doc,
         from,
         to,
+        {[], [], 0},
         fn node, pos, _parent, _index, acc ->
           if Node.is_inline(node) do
             remove_marks_for_inline_node(node, pos, {from, to, mark}, acc)
           else
             acc
           end
-        end,
-        {[], [], 0}
+        end
       )
 
     Enum.sort_by(active ++ finished, & &1.seq)

@@ -7,7 +7,8 @@ defmodule ProsemirrorEx.E2E.Tier1AuthorityProdTest do
   alias ProsemirrorEx.Authority.Server
   alias ProsemirrorEx.E2EHelper
   alias ProsemirrorEx.Model.{Fragment, Node, Schema, Slice}
-  alias ProsemirrorEx.Transform.{AddMarkStep, Mapping, ReplaceStep, Step, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{AddMarkStep, Mapping, ReplaceStep, Step}
 
   @moduletag :e2e
   @moduletag :tier1

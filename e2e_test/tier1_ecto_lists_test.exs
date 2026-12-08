@@ -6,7 +6,7 @@ defmodule ProsemirrorEx.E2E.Tier1EctoListsTest do
   alias ProsemirrorEx.E2EHelper
   alias ProsemirrorEx.Model.{Node, ResolvedPos, Schema}
   alias ProsemirrorEx.Schema.List, as: SchemaList
-  alias ProsemirrorEx.Transform.Transform
+  alias ProsemirrorEx.Transform
 
   @moduletag :e2e
   @moduletag :tier1

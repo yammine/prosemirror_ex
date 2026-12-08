@@ -734,7 +734,7 @@ defmodule ProsemirrorEx.Model.SliceTest do
         "slice" => %{"content" => [%{"type" => "blockquote"}]}
       }
 
-      assert {:error, :invalid_step, _} =
+      assert {:error, {:invalid_step, _}} =
                ProsemirrorEx.Authority.Server.receive_steps(pid, "c1", 0, [bad_slice_step])
 
       bad_marks_step = %{
@@ -752,7 +752,7 @@ defmodule ProsemirrorEx.Model.SliceTest do
         }
       }
 
-      assert {:error, :invalid_step, _} =
+      assert {:error, {:invalid_step, _}} =
                ProsemirrorEx.Authority.Server.receive_steps(pid, "c1", 0, [bad_marks_step])
 
       assert {doc_json, 0} = ProsemirrorEx.Authority.Server.get_doc(pid)

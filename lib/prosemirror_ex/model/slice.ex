@@ -137,6 +137,12 @@ defmodule ProsemirrorEx.Model.Slice do
 
   def decode(_schema, _json, _opts), do: {:error, "Invalid schema"}
 
+  @doc """
+  Bang variant of `decode/3` (alias for `from_json/3`). Raises on invalid input.
+  """
+  @spec decode!(Schema.t(), term(), keyword()) :: t()
+  def decode!(schema, json, opts \\ []), do: from_json(schema, json, opts)
+
   defp parse_open_depth(json, key) do
     case Map.get(json, key) do
       nil -> 0

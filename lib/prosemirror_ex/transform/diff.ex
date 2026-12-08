@@ -1,6 +1,6 @@
 defmodule ProsemirrorEx.Transform.Diff do
   @moduledoc """
-  Computes a minimal, valid, invertible `ProsemirrorEx.Transform.Transform`
+  Computes a minimal, valid, invertible `ProsemirrorEx.Transform`
   that transforms one ProseMirror document into another within the same schema.
 
   Uses hierarchical block alignment, attribute/node-mark synchronization,
@@ -24,6 +24,8 @@ defmodule ProsemirrorEx.Transform.Diff do
     Utf16
   }
 
+  alias ProsemirrorEx.Transform
+
   alias ProsemirrorEx.Transform.{
     AddMarkStep,
     AddNodeMarkStep,
@@ -32,20 +34,38 @@ defmodule ProsemirrorEx.Transform.Diff do
     RemoveMarkStep,
     RemoveNodeMarkStep,
     ReplaceStep,
-    Transform,
     TransformError
   }
 
   @max_dp_cells 4096
 
   @doc """
-  Compute a `Transform` from `doc_a` to `doc_b`.
+  Compute a minimal, valid, invertible `ProsemirrorEx.Transform` from `doc_a`
+  to `doc_b` within the same schema.
+
+  Returns `{:ok, %ProsemirrorEx.Transform{}}` or `{:error, reason}`.
+  """
+  @spec diff(term(), term(), keyword()) :: {:ok, Transform.t()} | {:error, String.t()}
+  def diff(doc_a, doc_b, opts \\ []) do
+    {:ok, diff!(doc_a, doc_b, opts)}
+  rescue
+    e in [ArgumentError, TransformError] -> {:error, Exception.message(e)}
+  end
+
+  @doc """
+  Compute a `ProsemirrorEx.Transform` from `doc_a` to `doc_b`.
 
   Raises `ArgumentError` if either argument is not a `%Node{}`, if schemas are
-  missing or incompatible, or if root node types differ.
+  missing or incompatible, if root node types differ, or if `opts` contains
+  unknown keys.
   """
-  @spec diff(Node.t(), Node.t(), keyword()) :: Transform.t()
-  def diff(doc_a, doc_b, _opts \\ []) do
+  @spec diff!(Node.t(), Node.t(), keyword()) :: Transform.t()
+  def diff!(doc_a, doc_b, opts \\ []) do
+    unless Keyword.keyword?(opts) do
+      raise ArgumentError, "Transform.diff!/3 expects a keyword list of options"
+    end
+
+    Keyword.validate!(opts, [])
     doc_b = validate_and_rebind_docs!(doc_a, doc_b)
 
     if Node.eq(doc_a, doc_b) do
@@ -62,16 +82,6 @@ defmodule ProsemirrorEx.Transform.Diff do
         fallback_doc_replace(doc_a, doc_b)
       end
     end
-  end
-
-  @doc """
-  Safe tuple variant of `diff/3` returning `{:ok, %Transform{}}` or `{:error, reason}`.
-  """
-  @spec diff_result(term(), term(), keyword()) :: {:ok, Transform.t()} | {:error, String.t()}
-  def diff_result(doc_a, doc_b, opts \\ []) do
-    {:ok, diff(doc_a, doc_b, opts)}
-  rescue
-    e in [ArgumentError, TransformError] -> {:error, Exception.message(e)}
   end
 
   # ── Validation ──────────────────────────────────────────────────────

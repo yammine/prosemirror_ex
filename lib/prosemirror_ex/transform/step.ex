@@ -42,9 +42,7 @@ defmodule ProsemirrorEx.Transform.Step do
   )
 
   @type step :: struct()
-  @type from_json_opt ::
-          {:custom_steps, %{optional(String.t()) => module()}}
-          | {:step_types, %{optional(String.t()) => module()}}
+  @type from_json_opt :: {:custom_steps, %{optional(String.t()) => module()}}
 
   @doc "Applies this step to the given document, returning a StepResult."
   @callback apply(step :: step(), doc :: Node.t()) :: StepResult.t()
@@ -147,11 +145,27 @@ defmodule ProsemirrorEx.Transform.Step do
   end
 
   @doc """
+  Unregister a previously registered custom step JSON ID from the node-local ETS
+  registry. Returns `:ok` even if the ID was not registered.
+  """
+  @spec unregister_json_id(String.t()) :: :ok
+  def unregister_json_id(id) when is_binary(id) do
+    case :ets.whereis(@registry_table) do
+      :undefined ->
+        :ok
+
+      table ->
+        :ets.delete(table, id)
+        :ok
+    end
+  end
+
+  @doc """
   Deserialize a step from its JSON representation.
 
   Dispatches built-in step types directly and resolves custom step types first from
-  the optional `:custom_steps` (or `:step_types`) map in `opts`, then from the
-  node-local `json_id/2` registry.
+  the optional `:custom_steps` map in `opts`, then from the node-local
+  `json_id/2` registry.
 
   ## Options
 
@@ -227,6 +241,13 @@ defmodule ProsemirrorEx.Transform.Step do
 
   def decode(_schema, _json, _opts), do: {:error, "Invalid schema"}
 
+  @doc """
+  Bang variant of `decode/3` (alias for `from_json/3`). Raises `ArgumentError` on
+  invalid input.
+  """
+  @spec decode!(Schema.t() | nil, term(), [from_json_opt()]) :: step()
+  def decode!(schema, json, opts \\ []), do: from_json(schema, json, opts)
+
   # ── Shared JSON validation helpers for step implementations ────────────
 
   @doc false
@@ -301,13 +322,8 @@ defmodule ProsemirrorEx.Transform.Step do
       raise ArgumentError, "Invalid options for Step.from_json"
     end
 
-    opts = Keyword.validate!(opts, [:custom_steps, :step_types])
-
-    custom =
-      case Keyword.fetch(opts, :custom_steps) do
-        {:ok, val} -> val
-        :error -> Keyword.get(opts, :step_types)
-      end
+    opts = Keyword.validate!(opts, [:custom_steps])
+    custom = Keyword.get(opts, :custom_steps)
 
     cond do
       is_nil(custom) ->

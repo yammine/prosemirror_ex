@@ -1,10 +1,12 @@
-defmodule ProsemirrorEx.Transform.TransformCorePropertiesTest do
+defmodule ProsemirrorEx.TransformCorePropertiesTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
   import ProsemirrorEx.TestHelpers
 
   alias ProsemirrorEx.Model.{Fragment, MarkType, Node, NodeType, Schema, Slice}
+
+  alias ProsemirrorEx.Transform
 
   alias ProsemirrorEx.Transform.{
     AddMarkStep,
@@ -18,8 +20,7 @@ defmodule ProsemirrorEx.Transform.TransformCorePropertiesTest do
     RemoveNodeMarkStep,
     ReplaceStep,
     Step,
-    StepMap,
-    Transform
+    StepMap
   }
 
   # ── Generators ────────────────────────────────────────────────────────

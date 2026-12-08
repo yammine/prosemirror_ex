@@ -680,14 +680,14 @@ defmodule ProsemirrorEx.Model.FragmentTest do
           frag,
           0,
           frag.size,
+          [],
           fn node, _pos, _parent, _idx, acc ->
             if node.type.name == "paragraph" do
               {:skip, [node.type.name | acc]}
             else
               [node.text | acc]
             end
-          end,
-          []
+          end
         )
 
       assert Enum.reverse(seen) == ["paragraph", "paragraph"]
@@ -698,14 +698,14 @@ defmodule ProsemirrorEx.Model.FragmentTest do
           frag,
           0,
           frag.size,
+          nil,
           fn node, _pos, _parent, _idx, acc ->
             if PmNode.is_text(node) do
               {:halt, node.text}
             else
               acc
             end
-          end,
-          nil
+          end
         )
 
       assert halted == "ab"

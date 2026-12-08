@@ -423,9 +423,9 @@ defmodule ProsemirrorEx.Model.Fragment do
           t(),
           integer(),
           integer(),
+          acc,
           (PmNode.t(), non_neg_integer(), PmNode.t() | nil, non_neg_integer(), acc ->
              acc | {:skip, acc} | {:halt, acc}),
-          acc,
           non_neg_integer(),
           PmNode.t() | nil
         ) :: acc
@@ -434,8 +434,8 @@ defmodule ProsemirrorEx.Model.Fragment do
         %__MODULE__{content: content},
         from,
         to,
-        f,
         acc,
+        f,
         node_start \\ 0,
         parent \\ nil
       ) do
@@ -510,6 +510,7 @@ defmodule ProsemirrorEx.Model.Fragment do
           frag,
           from,
           to,
+          {[], true},
           fn node, pos, _parent, _index, {acc, first?} ->
             node_text = extract_node_text(node, pos, from, to, leaf_text)
 
@@ -535,8 +536,7 @@ defmodule ProsemirrorEx.Model.Fragment do
 
             acc = if node_text != "", do: [node_text | acc], else: acc
             {acc, first?}
-          end,
-          {[], true}
+          end
         )
 
       chunks |> Enum.reverse() |> IO.iodata_to_binary()
@@ -602,6 +602,12 @@ defmodule ProsemirrorEx.Model.Fragment do
   end
 
   def decode(_schema, _json), do: {:error, "Invalid schema"}
+
+  @doc """
+  Bang variant of `decode/2` (alias for `from_json/2`). Raises on invalid input.
+  """
+  @spec decode!(Schema.t(), term()) :: t()
+  def decode!(schema, json), do: from_json(schema, json)
 
   @doc false
   @spec from_json_in_slice(term(), [map()] | nil) :: t()

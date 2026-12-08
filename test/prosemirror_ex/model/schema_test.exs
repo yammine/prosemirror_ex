@@ -579,23 +579,23 @@ defmodule ProsemirrorEx.Model.SchemaTest do
       assert hd(result).type.name == "strong"
     end
 
-    test "is_in_set finds mark" do
+    test "find_in_set finds mark" do
       schema = test_schema()
       em = schema.marks["em"]
       em_mark = MarkType.create(em)
       set = [em_mark]
 
-      assert MarkType.is_in_set(em, set) == em_mark
+      assert MarkType.find_in_set(em, set) == em_mark
     end
 
-    test "is_in_set returns nil when not found" do
+    test "find_in_set returns nil when not found" do
       schema = test_schema()
       em = schema.marks["em"]
       strong = schema.marks["strong"]
       strong_mark = MarkType.create(strong)
       set = [strong_mark]
 
-      assert MarkType.is_in_set(em, set) == nil
+      assert MarkType.find_in_set(em, set) == nil
     end
   end
 

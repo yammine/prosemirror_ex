@@ -5,7 +5,8 @@ defmodule ProsemirrorEx.Schema.ListTransformsTest do
   alias ProsemirrorEx.Builder
   alias ProsemirrorEx.Model.{Node, ResolvedPos, Schema, Utf16}
   alias ProsemirrorEx.Schema.{Basic, List, Tiptap}
-  alias ProsemirrorEx.Transform.{Mapping, Step, Transform, TransformError}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, Step, TransformError}
 
   defp list_schema do
     Schema.new(%{
@@ -65,7 +66,7 @@ defmodule ProsemirrorEx.Schema.ListTransformsTest do
     {:found, pos} -> pos
   end
 
-  describe "wrap_in_list/3-5, wrap_in_list!/3-5, and wrap_range_in_list/3-4" do
+  describe "wrap_in_list/3-5 and wrap_in_list!/3-5" do
     test "wraps single and multiple paragraphs into bullet_list and ordered_list" do
       schema = list_schema()
       bullet = Schema.node_type(schema, "bullet_list")
@@ -90,13 +91,13 @@ defmodule ProsemirrorEx.Schema.ListTransformsTest do
       assert Node.child(tr2.doc, 1).type.name == "paragraph"
     end
 
-    test "wrap_range_in_list/4 wraps an explicit NodeRange" do
+    test "wrap_in_list/4 wraps an explicit NodeRange" do
       schema = list_schema()
       bullet = Schema.node_type(schema, "bullet_list")
       doc0 = doc(schema, [p(schema, "range")])
       range = ResolvedPos.block_range(Node.resolve(doc0, 2), Node.resolve(doc0, 4))
 
-      assert {:ok, tr} = List.wrap_range_in_list(Transform.new(doc0), range, bullet)
+      assert {:ok, tr} = List.wrap_in_list(Transform.new(doc0), range, bullet)
       assert :ok == Node.check(tr.doc)
       assert Node.child(tr.doc, 0).type.name == "bullet_list"
     end

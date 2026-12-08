@@ -156,18 +156,6 @@ defmodule ProsemirrorEx.HTML do
   end
 
   @doc """
-  Alias for `parse/3`.
-  """
-  @spec from_html(Schema.t(), String.t(), keyword()) :: {:ok, Node.t()} | {:error, term()}
-  def from_html(schema, html, opts \\ []), do: parse(schema, html, opts)
-
-  @doc """
-  Alias for `parse!/3`.
-  """
-  @spec from_html!(Schema.t(), String.t(), keyword()) :: Node.t()
-  def from_html!(schema, html, opts \\ []), do: parse!(schema, html, opts)
-
-  @doc """
   Sanitizes a URL against the safe scheme allowlist, returning the cleaned URL
   or `nil` if rejected (including protocol-relative `//...` and
   backslash-prefixed `\\...`, `/\\...`, `\\/...` URLs).

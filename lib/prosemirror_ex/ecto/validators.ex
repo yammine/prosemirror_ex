@@ -17,9 +17,6 @@ if Code.ensure_loaded?(Ecto.Changeset) do
     @validate_document_opts [
       :schema,
       :pm_schema,
-      :document_schema,
-      :prosemirror_schema,
-      :allow_empty,
       :non_empty,
       :require_top_node,
       :max_bytes,
@@ -37,12 +34,11 @@ if Code.ensure_loaded?(Ecto.Changeset) do
 
     ## Options
 
-    - `:schema` / `:pm_schema` / `:document_schema` / `:prosemirror_schema` —
-      `%ProsemirrorEx.Model.Schema{}`, `{mod, fun, args}`, or 0-arity function.
-      Inferred automatically when the field uses `ProsemirrorEx.Ecto.Type` or
-      holds a `%ProsemirrorEx.Model.Node{}` with an attached schema.
-    - `:allow_empty` — boolean (default `true`).
-    - `:non_empty` — boolean (default `false`); shorthand for `allow_empty: false`.
+    - `:schema` / `:pm_schema` — `%ProsemirrorEx.Model.Schema{}`,
+      `{mod, fun, args}`, or 0-arity function. Inferred automatically when the
+      field uses `ProsemirrorEx.Ecto.Type` or holds a `%ProsemirrorEx.Model.Node{}`
+      with an attached schema.
+    - `:non_empty` — boolean (default `false`); rejects whitespace-only documents.
     - `:require_top_node` — boolean (default `true`).
     - `:max_bytes` — positive integer maximum encoded JSON byte length.
     - `:max_depth` — positive integer maximum tree depth.
@@ -227,8 +223,6 @@ if Code.ensure_loaded?(Ecto.Changeset) do
       ref =
         Keyword.get(opts, :schema) ||
           Keyword.get(opts, :pm_schema) ||
-          Keyword.get(opts, :document_schema) ||
-          Keyword.get(opts, :prosemirror_schema) ||
           schema_from_changeset_type(changeset, field) ||
           schema_from_node(value)
 

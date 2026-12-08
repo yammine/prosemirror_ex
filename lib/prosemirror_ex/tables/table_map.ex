@@ -57,14 +57,6 @@ defmodule ProsemirrorEx.Tables.TableMap do
   """
   @spec get(Node.t()) :: t()
   def get(%Node{} = table) do
-    compute(table)
-  end
-
-  @doc """
-  Compute the `TableMap` for a `table` node.
-  """
-  @spec compute(Node.t()) :: t()
-  def compute(%Node{} = table) do
     height = Node.child_count(table)
 
     if height == 0 do

@@ -16,8 +16,8 @@ defmodule ProsemirrorEx.Text do
 
   @text_opts [:block_separator, :hard_break_text, :leaf_text]
   @word_count_opts [:mode | @text_opts]
-  @char_count_opts [:unit, :mode, :include_whitespace | @text_opts]
-  @reading_time_opts [:wpm, :unit, :reading_unit, :mode | @text_opts]
+  @char_count_opts [:unit, :include_whitespace | @text_opts]
+  @reading_time_opts [:wpm, :unit, :mode | @text_opts]
   @stats_opts [:wpm, :mode | @text_opts]
 
   @type leaf_text_resolver ::
@@ -35,20 +35,17 @@ defmodule ProsemirrorEx.Text do
 
   @type count_option ::
           text_option()
-          | {:mode, :whitespace | :alphanumeric | char_unit()}
-          | {:unit, char_unit()}
+          | {:mode, :whitespace | :alphanumeric}
+          | {:unit, char_unit() | :minutes | :seconds}
           | {:include_whitespace, boolean()}
           | {:wpm, number()}
-          | {:reading_unit, :minutes | :seconds}
 
   @type stats_map :: %{
           words: non_neg_integer(),
           chars: non_neg_integer(),
           codepoints: non_neg_integer(),
-          graphemes: non_neg_integer(),
           utf16_chars: non_neg_integer(),
           non_whitespace_chars: non_neg_integer(),
-          reading_time: non_neg_integer(),
           reading_time_minutes: non_neg_integer(),
           reading_time_seconds: non_neg_integer()
         }
@@ -104,27 +101,15 @@ defmodule ProsemirrorEx.Text do
   end
 
   @doc """
-  Alias for `to_text/2`.
-  """
-  @spec plain_text(Node.t(), [text_option()]) :: String.t()
-  def plain_text(node, opts \\ []), do: to_text(node, opts)
-
-  @doc """
   Extracts plain text between UTF-16 positions `from` and `to` in `node`.
 
-  Supports both keyword options (`block_separator: "\\n", leaf_text: ...`) and
-  positional arguments (`text_between(node, from, to, block_sep, leaf_text)`).
+  Accepts the same keyword options as `to_text/2` (`:block_separator`,
+  `:hard_break_text`, `:leaf_text`).
   """
-  @spec text_between(
-          Node.t(),
-          integer(),
-          integer(),
-          [text_option()] | String.t() | nil,
-          leaf_text_resolver()
-        ) :: String.t()
-  def text_between(node, from, to, opts_or_block_sep \\ [], leaf_text \\ nil)
+  @spec text_between(Node.t(), integer(), integer(), [text_option()]) :: String.t()
+  def text_between(node, from, to, opts \\ [])
 
-  def text_between(%Node{} = node, from, to, opts, _leaf_text)
+  def text_between(%Node{} = node, from, to, opts)
       when is_integer(from) and is_integer(to) and is_list(opts) do
     Keyword.validate!(opts, @text_opts)
 
@@ -138,15 +123,9 @@ defmodule ProsemirrorEx.Text do
     do_text_between(node, from, to, block_sep, leaf_text_opt, hard_break_text)
   end
 
-  def text_between(%Node{} = node, from, to, block_sep, leaf_text)
-      when is_integer(from) and is_integer(to) and (is_binary(block_sep) or is_nil(block_sep)) do
-    validated_leaf_text = validate_leaf_text!(leaf_text)
-    do_text_between(node, from, to, block_sep, validated_leaf_text, @default_hard_break_text)
-  end
-
-  def text_between(other, _from, _to, _opts_or_block_sep, _leaf_text) do
+  def text_between(other, _from, _to, _opts) do
     raise ArgumentError,
-          "Invalid arguments for text_between: expected (%Node{}, integer, integer, ...), got: #{inspect(other)}"
+          "Invalid arguments for text_between: expected (%Node{}, integer, integer, keyword), got: #{inspect(other)}"
   end
 
   defp do_text_between(_node, from, to, _block_sep, _leaf_text_opt, _hard_break_text)
@@ -205,7 +184,7 @@ defmodule ProsemirrorEx.Text do
   Counts characters in `doc` using `to_text(doc, opts)`.
 
   ## Options
-  - `:unit` (or `:mode`) — `:graphemes` (default), `:codepoints`, `:utf16`,
+  - `:unit` — `:graphemes` (default), `:codepoints`, `:utf16`,
     `:bytes`, or `:non_whitespace` (alias for `include_whitespace: false`).
   - `:include_whitespace` — whether whitespace characters are counted (default: `true`).
   """
@@ -215,7 +194,7 @@ defmodule ProsemirrorEx.Text do
   def char_count(%Node{} = doc, opts) when is_list(opts) do
     Keyword.validate!(opts, @char_count_opts)
     text = do_to_text(doc, opts)
-    raw_unit = Keyword.get(opts, :unit) || Keyword.get(opts, :mode) || :graphemes
+    raw_unit = Keyword.get(opts, :unit, :graphemes)
     include_ws? = Keyword.get(opts, :include_whitespace, true)
 
     {unit, include_ws?} =
@@ -241,7 +220,7 @@ defmodule ProsemirrorEx.Text do
 
   ## Options
   - `:wpm` — reading speed in words per minute (default: `200`; must be `> 0`).
-  - `:unit` (or `:reading_unit`) — `:minutes` (default) or `:seconds`.
+  - `:unit` — `:minutes` (default) or `:seconds`.
   """
   @spec reading_time(Node.t(), [count_option()]) :: non_neg_integer()
   def reading_time(doc, opts \\ [])
@@ -249,7 +228,7 @@ defmodule ProsemirrorEx.Text do
   def reading_time(%Node{} = doc, opts) when is_list(opts) do
     Keyword.validate!(opts, @reading_time_opts)
     wpm = validate_wpm!(Keyword.get(opts, :wpm, @default_wpm))
-    unit = Keyword.get(opts, :unit) || Keyword.get(opts, :reading_unit) || :minutes
+    unit = Keyword.get(opts, :unit, :minutes)
     words = do_word_count(doc, opts)
     compute_reading_time(words, wpm, unit)
   end
@@ -275,7 +254,7 @@ defmodule ProsemirrorEx.Text do
     text = do_to_text(doc, opts)
 
     words = count_words_in_text(text, word_mode)
-    graphemes = String.length(text)
+    chars = String.length(text)
     codepoints = count_codepoints(text, 0)
     utf16_chars = Utf16.length(text)
     non_ws_chars = text |> strip_whitespace() |> String.length()
@@ -284,12 +263,10 @@ defmodule ProsemirrorEx.Text do
 
     %{
       words: words,
-      chars: graphemes,
+      chars: chars,
       codepoints: codepoints,
-      graphemes: graphemes,
       utf16_chars: utf16_chars,
       non_whitespace_chars: non_ws_chars,
-      reading_time: minutes,
       reading_time_minutes: minutes,
       reading_time_seconds: seconds
     }

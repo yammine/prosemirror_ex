@@ -48,7 +48,7 @@ defmodule ProsemirrorEx.TextTest do
     })
   end
 
-  describe "to_text/1,2 and plain_text/1,2" do
+  describe "to_text/1,2" do
     test "extracts plain text with block separation across Basic + List nodes" do
       schema = basic_list_schema()
 
@@ -77,7 +77,6 @@ defmodule ProsemirrorEx.TextTest do
 
       expected = "Title\nLine 1\nLine 2\nQuoted\nItem 1\nItem 2\na + b"
       assert Text.to_text(doc) == expected
-      assert Text.plain_text(doc) == expected
     end
 
     test "works with Schema.Tiptap including hardBreak and codeBlock" do
@@ -191,7 +190,7 @@ defmodule ProsemirrorEx.TextTest do
 
     test "raises ArgumentError on non-Node input or invalid :leaf_text option" do
       assert_raise ArgumentError, fn -> Text.to_text("not a node") end
-      assert_raise ArgumentError, fn -> Text.plain_text(nil) end
+      assert_raise ArgumentError, fn -> Text.to_text(nil) end
 
       schema = custom_leaf_schema()
 
@@ -217,7 +216,7 @@ defmodule ProsemirrorEx.TextTest do
       assert_raise ArgumentError, fn -> Text.to_text(no_leaf_doc, hard_break_text: nil) end
       assert_raise ArgumentError, fn -> Text.to_text(no_leaf_doc, hard_break_text: :br) end
 
-      assert_raise ArgumentError, fn -> Text.plain_text(no_leaf_doc, leaf_text: :invalid) end
+      assert_raise ArgumentError, fn -> Text.to_text(no_leaf_doc, leaf_text: :invalid) end
       assert_raise ArgumentError, fn -> Text.word_count(no_leaf_doc, leaf_text: 123) end
       assert_raise ArgumentError, fn -> Text.char_count(no_leaf_doc, hard_break_text: 99) end
       assert_raise ArgumentError, fn -> Text.stats(no_leaf_doc, block_separator: :sep) end
@@ -239,13 +238,13 @@ defmodule ProsemirrorEx.TextTest do
       end
 
       assert_raise ArgumentError, fn ->
-        Text.text_between(no_leaf_doc, 1, 5, "\n", 123)
+        Text.text_between(no_leaf_doc, 1, 5, :not_a_list)
       end
     end
   end
 
-  describe "text_between/3,4,5" do
-    test "supports keyword opts and positional args with UTF-16 positions" do
+  describe "text_between/3,4" do
+    test "supports keyword opts with UTF-16 positions" do
       schema = custom_leaf_schema()
 
       # <0><p><1>a(1) 😀(2) b(1) <hb>(1) c(1)</7></8>
@@ -263,8 +262,11 @@ defmodule ProsemirrorEx.TextTest do
       assert Text.text_between(doc, 1, 11) == "a😀b\nc\nde"
       assert Text.text_between(doc, 2, 6, hard_break_text: "|") == "😀b|"
       assert Text.text_between(doc, 1, 11, block_separator: " :: ") == "a😀b\nc :: de"
-      assert Text.text_between(doc, 1, 11, " / ", "*") == "a😀b*c / de"
-      assert Text.text_between(doc, 1, 11, nil) == "a😀b\ncde"
+
+      assert Text.text_between(doc, 1, 11, block_separator: " / ", leaf_text: "*") ==
+               "a😀b*c / de"
+
+      assert Text.text_between(doc, 1, 11, block_separator: nil) == "a😀b\ncde"
 
       assert Text.text_between(doc, 5, 5) == ""
       assert Text.text_between(doc, 7, 3) == ""
@@ -354,7 +356,6 @@ defmodule ProsemirrorEx.TextTest do
       assert Text.char_count(doc, unit: :bytes) == 8
       assert Text.char_count(doc, include_whitespace: false) == 2
       assert Text.char_count(doc, unit: :non_whitespace) == 2
-      assert Text.char_count(doc, mode: :non_whitespace) == 2
       assert Text.char_count(doc, unit: :utf16, include_whitespace: false) == 4
     end
 
@@ -377,10 +378,8 @@ defmodule ProsemirrorEx.TextTest do
                words: 0,
                chars: 0,
                codepoints: 0,
-               graphemes: 0,
                utf16_chars: 0,
                non_whitespace_chars: 0,
-               reading_time: 0,
                reading_time_minutes: 0,
                reading_time_seconds: 0
              }
@@ -395,17 +394,14 @@ defmodule ProsemirrorEx.TextTest do
       assert Text.reading_time(doc) == 2
       assert Text.reading_time(doc, wpm: 201) == 1
       assert Text.reading_time(doc, wpm: 100, unit: :seconds) == 121
-      assert Text.reading_time(doc, wpm: 100, reading_unit: :seconds) == 121
 
       st = Text.stats(doc, wpm: 200)
       assert st.words == Text.word_count(doc)
       assert st.chars == Text.char_count(doc)
-      assert st.graphemes == Text.char_count(doc, unit: :graphemes)
       assert st.codepoints == Text.char_count(doc, unit: :codepoints)
       assert st.utf16_chars == Text.char_count(doc, unit: :utf16)
       assert st.non_whitespace_chars == Text.char_count(doc, include_whitespace: false)
-      assert st.reading_time == Text.reading_time(doc, wpm: 200)
-      assert st.reading_time_minutes == st.reading_time
+      assert st.reading_time_minutes == Text.reading_time(doc, wpm: 200)
       assert st.reading_time_seconds == Text.reading_time(doc, wpm: 200, unit: :seconds)
     end
 
@@ -433,7 +429,7 @@ defmodule ProsemirrorEx.TextTest do
       end
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
-        Text.plain_text(doc, hard_break: "\n")
+        Text.to_text(doc, hard_break: "\n")
       end
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
@@ -445,7 +441,15 @@ defmodule ProsemirrorEx.TextTest do
       end
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Text.char_count(doc, mode: :non_whitespace)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
         Text.char_count(doc, reading_unit: :seconds)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Text.reading_time(doc, reading_unit: :seconds)
       end
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->

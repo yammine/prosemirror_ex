@@ -4,7 +4,7 @@ defmodule ProsemirrorEx.Model.UnboundedSchemaTest do
   alias ProsemirrorEx.Authority
   alias ProsemirrorEx.Model.{ContentMatch, Fragment, Node, NodeType, Schema}
   alias ProsemirrorEx.Schema.{Basic, List, Tiptap}
-  alias ProsemirrorEx.Transform.Transform
+  alias ProsemirrorEx.Transform
 
   defp list_schema do
     Schema.new(%{

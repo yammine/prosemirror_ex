@@ -10,7 +10,7 @@
 #   2. Representative large-document operations (~100 blocks of rich prose):
 #      - JSON round-trip (Node.to_json/1 + Node.from_json/2)
 #      - HTML.to_html/1 and HTML.parse/2
-#      - Markdown.serialize/2 and Markdown.parse/2
+#      - Markdown.to_markdown/2 and Markdown.parse/2
 #      - Transform.diff/2
 #
 # Usage:
@@ -24,7 +24,8 @@
 alias ProsemirrorEx.{Authority, HTML, Markdown}
 alias ProsemirrorEx.Model.{Fragment, Node, Schema, Slice}
 alias ProsemirrorEx.Schema.{Basic, List}
-alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step, StepMap, Transform}
+alias ProsemirrorEx.Transform
+alias ProsemirrorEx.Transform.{Mapping, ReplaceStep, Step, StepMap}
 
 defmodule ProsemirrorEx.Bench.Fixtures do
   @moduledoc false
@@ -175,7 +176,7 @@ defmodule ProsemirrorEx.Bench.Fixtures do
 
           idx == mid + 4 ->
             Schema.node(schema, "code_block", nil, [
-              Schema.text(schema, "tr = Transform.diff(doc_a, doc_b)")
+              Schema.text(schema, "{:ok, tr} = Transform.diff(doc_a, doc_b)")
             ])
 
           true ->
@@ -262,7 +263,7 @@ ProsemirrorEx.Bench.Fixtures.print_scaling_ratios(scaling_suite)
 large_doc = ProsemirrorEx.Bench.Fixtures.large_doc(schema, 20)
 large_doc_v2 = ProsemirrorEx.Bench.Fixtures.modified_large_doc(schema, large_doc)
 large_html = HTML.to_html(large_doc)
-large_markdown = Markdown.serialize(large_doc, schema)
+large_markdown = Markdown.to_markdown(large_doc, schema: schema)
 
 IO.puts(
   "Running Suite 2: Large-Document Operations " <>
@@ -284,14 +285,14 @@ Benchee.run(
     "HTML.parse" => fn ->
       {:ok, _doc} = HTML.parse(schema, large_html)
     end,
-    "Markdown.serialize" => fn ->
-      Markdown.serialize(large_doc, schema)
+    "Markdown.to_markdown" => fn ->
+      Markdown.to_markdown(large_doc, schema: schema)
     end,
     "Markdown.parse" => fn ->
       {:ok, _doc} = Markdown.parse(schema, large_markdown)
     end,
     "Transform.diff" => fn ->
-      Transform.diff(large_doc, large_doc_v2)
+      {:ok, _tr} = Transform.diff(large_doc, large_doc_v2)
     end
   },
   warmup: warmup,

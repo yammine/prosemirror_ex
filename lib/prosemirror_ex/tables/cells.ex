@@ -9,7 +9,8 @@ defmodule ProsemirrorEx.Tables.Cells do
   alias ProsemirrorEx.Model.{Fragment, Node, NodeType, ResolvedPos, Schema, Slice}
   alias ProsemirrorEx.Tables.Schema, as: TablesSchema
   alias ProsemirrorEx.Tables.{TableMap, Util}
-  alias ProsemirrorEx.Transform.{Mapping, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.Mapping
 
   @type pos_or_range :: integer() | {integer(), integer()}
   @type tr_input :: Transform.t() | Transform.transform_like()

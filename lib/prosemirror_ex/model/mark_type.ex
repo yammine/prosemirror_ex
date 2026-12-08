@@ -63,9 +63,9 @@ defmodule ProsemirrorEx.Model.MarkType do
     Enum.reject(set, fn mark -> mark.type.name == type.name end)
   end
 
-  @doc "Tests whether there is a mark of this type in the given set. Returns the Mark or nil."
-  @spec is_in_set(t(), [Mark.t()]) :: Mark.t() | nil
-  def is_in_set(%__MODULE__{} = type, set) when is_list(set) do
+  @doc "Find a mark of this type in the given set. Returns the matching `Mark` or `nil`."
+  @spec find_in_set(t(), [Mark.t()]) :: Mark.t() | nil
+  def find_in_set(%__MODULE__{} = type, set) when is_list(set) do
     Enum.find(set, fn mark -> mark.type.name == type.name end)
   end
 

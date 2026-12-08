@@ -8,7 +8,8 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
   alias ProsemirrorEx.Model.{Fragment, Node, NodeRange, ResolvedPos, Schema, Slice, Utf16}
   alias ProsemirrorEx.Schema.Basic
   alias ProsemirrorEx.Schema.List, as: SchemaList
-  alias ProsemirrorEx.Transform.{AddMarkStep, Mapping, ReplaceStep, Step, Structure, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{AddMarkStep, Mapping, ReplaceStep, Step, Structure}
 
   @moduletag :e2e
   @moduletag :tier3
@@ -158,18 +159,12 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
       attrs in [nil, %{}] and function_exported?(@builder, :node, 3) ->
         apply(@builder, :node, [schema, type_name, children])
 
-      function_exported?(@builder, :for_schema, 1) ->
-        dsl = apply(@builder, :for_schema, [schema])
-        invoke_dsl_node!(dsl, type_name, attrs, children)
-
       function_exported?(@builder, :builders, 1) ->
         dsl = apply(@builder, :builders, [schema])
         invoke_dsl_node!(dsl, type_name, attrs, children)
 
       true ->
-        flunk(
-          "Expected #{inspect(@builder)} to export node/4, node/3, for_schema/1, or builders/1"
-        )
+        flunk("Expected #{inspect(@builder)} to export node/4, node/3, or builders/1")
     end
   end
 
@@ -183,18 +178,12 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
       attrs in [nil, %{}] and function_exported?(@builder, :mark, 3) ->
         apply(@builder, :mark, [schema, mark_name, children])
 
-      function_exported?(@builder, :for_schema, 1) ->
-        dsl = apply(@builder, :for_schema, [schema])
-        invoke_dsl_mark!(dsl, mark_name, attrs, children)
-
       function_exported?(@builder, :builders, 1) ->
         dsl = apply(@builder, :builders, [schema])
         invoke_dsl_mark!(dsl, mark_name, attrs, children)
 
       true ->
-        flunk(
-          "Expected #{inspect(@builder)} to export mark/4, mark/3, for_schema/1, or builders/1"
-        )
+        flunk("Expected #{inspect(@builder)} to export mark/4, mark/3, or builders/1")
     end
   end
 
@@ -220,7 +209,7 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
     end
   end
 
-  defp t_node!(built), do: E2EHelper.call_or_fail!(@testing, :node, [built])
+  defp t_node!(built), do: E2EHelper.call_or_fail!(@testing, :unwrap, [built])
   defp t_tag!(built, name), do: E2EHelper.call_or_fail!(@testing, :tag, [built, name])
   defp t_eq!(a, b), do: E2EHelper.call_or_fail!(@testing, :eq, [a, b])
 
@@ -290,12 +279,7 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
   # ── F6: Text, Extract, HTML, Markdown ────────────────────────────────
 
   defp text_plain!(doc) do
-    call_first!(@text_mod, [
-      {:to_text, [doc]},
-      {:plain_text, [doc]},
-      {:text, [doc]},
-      {:extract, [doc]}
-    ])
+    E2EHelper.call_or_fail!(@text_mod, :to_text, [doc])
   end
 
   defp text_char_count!(doc) do
@@ -335,7 +319,10 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
   end
 
   defp md_serialize!(doc, schema) do
-    call_first!(@markdown_mod, [{:serialize, [doc]}, {:serialize, [doc, schema]}])
+    call_first!(@markdown_mod, [
+      {:to_markdown, [doc, [schema: schema]]},
+      {:to_markdown, [doc]}
+    ])
     |> unwrap_binary!()
   end
 
@@ -455,7 +442,7 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
   end
 
   defp get_table_map!(table_node) do
-    call_first!(@table_map_mod, [{:get, [table_node]}, {:compute, [table_node]}])
+    E2EHelper.call_or_fail!(@table_map_mod, :get, [table_node])
   end
 
   defp call_table_op!(fun, args) do
@@ -488,7 +475,10 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
   end
 
   defp run_search!(doc, query, opts) do
-    call_first!(@search_mod, [{:find, [doc, query, opts]}, {:search, [doc, query, opts]}])
+    case E2EHelper.call_or_fail!(@search_mod, :find, [doc, query, opts]) do
+      {:ok, matches} when is_list(matches) -> matches
+      other -> flunk("Expected {:ok, matches} from Search.find/3, got: #{inspect(other)}")
+    end
   end
 
   defp run_replace_all!(tr, query, replacement, opts) do
@@ -499,24 +489,12 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
   # ── F9: Changeset, Transform.diff, StreamCursor, Migration ───────────
 
   defp call_transform_diff!(doc_a, doc_b) do
-    res =
-      cond do
-        Code.ensure_loaded?(ProsemirrorEx.Transform) and
-            function_exported?(ProsemirrorEx.Transform, :diff, 2) ->
-          apply(ProsemirrorEx.Transform, :diff, [doc_a, doc_b])
-
-        function_exported?(Transform, :diff, 2) ->
-          apply(Transform, :diff, [doc_a, doc_b])
-
-        true ->
-          flunk("Expected Transform.diff/2 to be exported")
-      end
-
-    normalize_tr!(res)
+    E2EHelper.call_or_fail!(Transform, :diff, [doc_a, doc_b])
+    |> normalize_tr!()
   end
 
   defp create_changeset!(doc) do
-    call_first!(@changeset_mod, [{:create, [doc]}, {:create, [doc, nil]}, {:new, [doc]}])
+    call_first!(@changeset_mod, [{:create, [doc]}, {:create, [doc, nil]}])
   end
 
   defp add_changeset_steps!(cs, %Transform{} = tr, data) do
@@ -530,27 +508,15 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
   end
 
   defp simplify_changeset!(cs) do
-    call_first!(@changeset_mod, [
-      {:simplify_changes, [cs.changes, cs.doc]},
-      {:simplify_changes, [cs]},
-      {:simplify, [cs]}
-    ])
+    E2EHelper.call_or_fail!(@changeset_mod, :simplify, [cs])
   end
 
   defp stream_cursor_mod! do
-    candidates = [
-      ProsemirrorEx.Changeset.StreamCursor,
-      ProsemirrorEx.Transform.StreamCursor,
-      ProsemirrorEx.StreamCursor,
-      ProsemirrorEx.Changeset.AICursor
-    ]
-
-    Enum.find(candidates, &Code.ensure_loaded?/1) ||
-      flunk("Expected streaming AI cursor module (#{inspect(candidates)}) to be loaded")
+    E2EHelper.require_module!(ProsemirrorEx.Changeset.StreamCursor)
   end
 
   defp cursor_new!(doc, pos) do
-    call_first!(stream_cursor_mod!(), [{:new, [doc, pos]}, {:create, [doc, pos]}])
+    E2EHelper.call_or_fail!(stream_cursor_mod!(), :new, [doc, pos])
   end
 
   defp cursor_insert!(cursor, doc, chunk) do
@@ -884,12 +850,12 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
       }
     }
 
-    assert {:error, reason1, _} = Server.receive_steps(server, "allowed", 0, [dup_mark_step])
+    assert {:error, {reason1, _}} = Server.receive_steps(server, "allowed", 0, [dup_mark_step])
     assert reason1 in [:invalid_step, :step_failed]
 
     # Invalid AttrStep type rejected ("level" expects number)
     bad_attr_step = %{"stepType" => "attr", "pos" => 0, "attr" => "level", "value" => "two"}
-    assert {:error, reason2, _} = Server.receive_steps(server, "allowed", 0, [bad_attr_step])
+    assert {:error, {reason2, _}} = Server.receive_steps(server, "allowed", 0, [bad_attr_step])
     assert reason2 in [:invalid_step, :step_failed]
 
     assert Server.get_version(server) == 0
@@ -1031,7 +997,7 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
     assert length(links0) == 1
     [safe_link0] = links0
     assert get_field(safe_link0, [:href, "href"]) == "https://example.com/ok"
-    link0_from = get_field(safe_link0, [:from, :pos, "from", "pos"])
+    link0_from = get_field(safe_link0, [:from, "from"])
     link0_to = get_field(safe_link0, [:to, "to"])
     assert Node.text_between(doc0, link0_from, link0_to) == "safe"
 
@@ -1046,7 +1012,7 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
     E2EHelper.assert_valid_doc!(tr.doc)
 
     [safe_link1] = extract_links!(tr.doc)
-    link1_from = get_field(safe_link1, [:from, :pos, "from", "pos"])
+    link1_from = get_field(safe_link1, [:from, "from"])
     link1_to = get_field(safe_link1, [:to, "to"])
 
     assert link1_from == Mapping.map(tr.mapping, link0_from)
@@ -1521,7 +1487,7 @@ defmodule ProsemirrorEx.E2E.Tier3PairwiseTest do
       }
     }
 
-    assert {:error, reason, _} = Server.receive_steps(server, "alice", 2, [bad_slice_step])
+    assert {:error, {reason, _}} = Server.receive_steps(server, "alice", 2, [bad_slice_step])
     assert reason in [:invalid_step, :step_failed]
 
     {final_json, 2} = Server.get_doc(server)

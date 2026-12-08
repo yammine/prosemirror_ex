@@ -70,7 +70,7 @@ defmodule ProsemirrorEx.Authority do
           | {:error, :version_mismatch}
           | {:error, :batch_too_large}
           | {:error, :idempotency_conflict}
-          | {:error, :step_failed, String.t()}
+          | {:error, {:step_failed, String.t()}}
 
   @doc """
   Create a new Authority with the given schema and optional initial document.
@@ -237,7 +237,7 @@ defmodule ProsemirrorEx.Authority do
     still works after accept — needed for broadcast/catch-up)
   - `{:error, :idempotency_conflict}` if `:idempotency_key` was already recorded
     for a different `client_id`, `client_version`, or step payload
-  - `{:error, :step_failed, message}` if `steps` is not a list or a step fails to apply
+  - `{:error, {:step_failed, message}}` if `steps` is not a list or a step fails to apply
   """
   @spec receive_steps(t(), term(), integer(), [struct()], keyword()) ::
           {:ok, t()} | receive_error()
@@ -292,7 +292,7 @@ defmodule ProsemirrorEx.Authority do
     if proper_list?(steps) do
       apply_validated_steps(auth, client_id, client_version, steps, idempotency_key)
     else
-      {:error, :step_failed, "steps must be a list"}
+      {:error, {:step_failed, "steps must be a list"}}
     end
   end
 
@@ -333,10 +333,10 @@ defmodule ProsemirrorEx.Authority do
         {:ok, new_auth} ->
           %{client_id: client_id, version: new_auth.version, status: :ok}
 
-        {:error, reason} ->
+        {:error, {reason, _msg}} ->
           %{client_id: client_id, version: auth.version, status: :error, reason: reason}
 
-        {:error, reason, _msg} ->
+        {:error, reason} ->
           %{client_id: client_id, version: auth.version, status: :error, reason: reason}
       end
 
@@ -383,7 +383,7 @@ defmodule ProsemirrorEx.Authority do
          )}
 
       {:error, message} ->
-        {:error, :step_failed, message}
+        {:error, {:step_failed, message}}
     end
   end
 
@@ -528,6 +528,10 @@ defmodule ProsemirrorEx.Authority do
     {:ok, _steps, retained_ids} = steps_since(auth, first_version(auth))
     retained_ids
   end
+
+  @doc "Return the schema for this authority."
+  @spec schema(t()) :: Schema.t()
+  def schema(%__MODULE__{schema: schema}), do: schema
 
   @doc "Return the current document."
   @spec doc(t()) :: Node.t()

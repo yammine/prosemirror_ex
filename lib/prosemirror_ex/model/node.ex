@@ -245,14 +245,14 @@ defmodule ProsemirrorEx.Model.Node do
           t(),
           integer(),
           integer(),
+          acc,
           (t(), non_neg_integer(), t() | nil, non_neg_integer(), acc ->
              acc | {:skip, acc} | {:halt, acc}),
-          acc,
           non_neg_integer()
         ) :: acc
         when acc: var
-  def fold_nodes_between(%__MODULE__{} = node, from, to, f, acc, start_pos \\ 0) do
-    Fragment.fold_nodes_between(node_content(node), from, to, f, acc, start_pos, node)
+  def fold_nodes_between(%__MODULE__{} = node, from, to, acc, f, start_pos \\ 0) do
+    Fragment.fold_nodes_between(node_content(node), from, to, acc, f, start_pos, node)
   end
 
   @doc "Call the given function for all descendant nodes."
@@ -279,7 +279,7 @@ defmodule ProsemirrorEx.Model.Node do
         when acc: var
   def fold_descendants(%__MODULE__{} = node, acc, f) do
     content = node_content(node)
-    Fragment.fold_nodes_between(content, 0, content.size, f, acc, 0, node)
+    Fragment.fold_nodes_between(content, 0, content.size, acc, f, 0, node)
   end
 
   # ── Text content ─────────────────────────────────────────────────────
@@ -424,7 +424,7 @@ defmodule ProsemirrorEx.Model.Node do
   end
 
   defp mark_in_set?(%Mark{} = mark, marks), do: Mark.is_in_set(mark, marks)
-  defp mark_in_set?(%MarkType{} = type, marks), do: MarkType.is_in_set(type, marks) != nil
+  defp mark_in_set?(%MarkType{} = type, marks), do: MarkType.find_in_set(type, marks) != nil
 
   defp mark_in_set?(%{name: name}, marks),
     do: Enum.any?(marks, fn m -> m.type.name == name end)
@@ -788,6 +788,12 @@ defmodule ProsemirrorEx.Model.Node do
   end
 
   def decode(_schema, _json), do: {:error, "Invalid schema"}
+
+  @doc """
+  Bang variant of `decode/2` (alias for `from_json/2`). Raises on invalid input.
+  """
+  @spec decode!(Schema.t(), term()) :: t()
+  def decode!(schema, json), do: from_json(schema, json)
 
   @doc """
   Safely validate a node structure, attributes, marks, and content.

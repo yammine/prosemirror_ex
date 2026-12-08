@@ -12,9 +12,9 @@ defmodule ProsemirrorEx.Search do
   - Literal string, `%Regex{}`, `case_sensitive`, `whole_word`, and
     ReDoS-bounded `:re.run` execution (`ProsemirrorEx.Search.Query`).
   - Mark-preserving `replace/4`, `replace_next/4`, and `replace_all/4`
-    producing `ProsemirrorEx.Transform.Transform` steps (with `$&`/`$1`/`$$`
+    producing `ProsemirrorEx.Transform` steps (with `$&`/`$1`/`$$`
     capture interpolation and 1-arity replacement functions).
-  - Position tracking across edits via `map_matches/3` / `map_results/3` using
+  - Position tracking across edits via `map_results/3` using
     `ProsemirrorEx.Transform.Mapping`.
   """
 
@@ -30,6 +30,7 @@ defmodule ProsemirrorEx.Search do
   }
 
   alias ProsemirrorEx.Search.{Query, Result}
+  alias ProsemirrorEx.Transform
 
   alias ProsemirrorEx.Transform.{
     Mappable,
@@ -37,7 +38,6 @@ defmodule ProsemirrorEx.Search do
     MapResult,
     Replace,
     StepMap,
-    Transform,
     TransformError
   }
 
@@ -75,9 +75,9 @@ defmodule ProsemirrorEx.Search do
   @doc """
   Find all matches of `query` in `doc` within the optional `[from, to]` range.
 
-  Returns a list of `%ProsemirrorEx.Search.Result{}` structs in ascending
-  document order, `[]` for empty or non-matching queries, or `{:error, reason}`
-  if regex compilation or execution fails.
+  Returns `{:ok, [%ProsemirrorEx.Search.Result{}]}` in ascending document order
+  (`{:ok, []}` for empty or non-matching queries), or `{:error, reason}` if
+  regex compilation, execution, or range validation fails.
 
   ## Options
 
@@ -89,10 +89,22 @@ defmodule ProsemirrorEx.Search do
   - `:filter` — `(Node.t(), non_neg_integer() -> boolean())` predicate to skip nodes
   - `:match_limit` / `:match_limit_recursion` — PCRE ReDoS guard limits
   """
-  @spec find(Node.t(), Query.raw_query(), keyword()) :: [Result.t()] | {:error, String.t()}
+  @spec find(Node.t(), Query.raw_query(), keyword()) :: {:ok, [Result.t()]} | {:error, String.t()}
   def find(%Node{} = doc, query, opts \\ []) when is_list(opts) do
     Keyword.validate!(opts, @find_opts)
     do_find(doc, query, opts)
+  end
+
+  @doc """
+  Bang variant of `find/3`, returning the list of `%ProsemirrorEx.Search.Result{}`
+  structs or raising `ArgumentError` on error.
+  """
+  @spec find!(Node.t(), Query.raw_query(), keyword()) :: [Result.t()]
+  def find!(%Node{} = doc, query, opts \\ []) when is_list(opts) do
+    case find(doc, query, opts) do
+      {:ok, results} -> results
+      {:error, reason} -> raise ArgumentError, to_string(reason)
+    end
   end
 
   defp do_find(%Node{} = doc, query, opts) do
@@ -103,23 +115,9 @@ defmodule ProsemirrorEx.Search do
   end
 
   @doc """
-  Alias for `find/3`.
-  """
-  @spec search(Node.t(), Query.raw_query(), keyword()) :: [Result.t()] | {:error, String.t()}
-  def search(%Node{} = doc, query, opts \\ []) when is_list(opts) do
-    find(doc, query, opts)
-  end
-
-  @doc """
-  Alias for `find/3`.
-  """
-  @spec find_all(Node.t(), Query.raw_query(), keyword()) :: [Result.t()] | {:error, String.t()}
-  def find_all(%Node{} = doc, query, opts \\ []) when is_list(opts) do
-    find(doc, query, opts)
-  end
-
-  @doc """
   Find the first match starting at or after `from`.
+
+  Returns `{:ok, %ProsemirrorEx.Search.Result{} | nil}` or `{:error, reason}`.
 
   Accepts either `find_next(doc, query, from, opts)` or
   `find_next(doc, query, opts)` when the 3rd argument is a keyword list.
@@ -127,7 +125,7 @@ defmodule ProsemirrorEx.Search do
   no match is found after `from`.
   """
   @spec find_next(Node.t(), Query.raw_query(), non_neg_integer() | keyword(), keyword()) ::
-          Result.t() | nil | {:error, String.t()}
+          {:ok, Result.t() | nil} | {:error, String.t()}
   def find_next(doc, query, from_or_opts \\ 0, opts \\ [])
 
   def find_next(%Node{} = doc, query, opts, []) when is_list(opts) do
@@ -143,6 +141,19 @@ defmodule ProsemirrorEx.Search do
 
   def find_next(%Node{}, _query, bad_from, _opts) do
     {:error, "Invalid search start position: #{inspect(bad_from)}"}
+  end
+
+  @doc """
+  Bang variant of `find_next/4`, returning `%ProsemirrorEx.Search.Result{} | nil`
+  or raising `ArgumentError` on error.
+  """
+  @spec find_next!(Node.t(), Query.raw_query(), non_neg_integer() | keyword(), keyword()) ::
+          Result.t() | nil
+  def find_next!(doc, query, from_or_opts \\ 0, opts \\ []) do
+    case find_next(doc, query, from_or_opts, opts) do
+      {:ok, result} -> result
+      {:error, reason} -> raise ArgumentError, to_string(reason)
+    end
   end
 
   defp do_find_next(_doc, _query, from, _opts) when not is_integer(from) do
@@ -163,14 +174,14 @@ defmodule ProsemirrorEx.Search do
         {:error, _} = err ->
           err
 
-        [first | _] ->
-          first
+        {:ok, [first | _]} ->
+          {:ok, first}
 
-        [] ->
+        {:ok, []} ->
           if Keyword.get(opts, :wrap, false) and search_from > range_min do
             wrap_find_first(doc, compiled, Keyword.merge(opts, from: range_min, to: range_max))
           else
-            nil
+            {:ok, nil}
           end
       end
     end
@@ -179,13 +190,15 @@ defmodule ProsemirrorEx.Search do
   defp wrap_find_first(doc, compiled, opts) do
     case do_find(doc, compiled, opts) do
       {:error, _} = err -> err
-      [first | _] -> first
-      [] -> nil
+      {:ok, [first | _]} -> {:ok, first}
+      {:ok, []} -> {:ok, nil}
     end
   end
 
   @doc """
   Find the last match ending at or before `to` (defaults to `doc.content.size`).
+
+  Returns `{:ok, %ProsemirrorEx.Search.Result{} | nil}` or `{:error, reason}`.
 
   Accepts either `find_prev(doc, query, to, opts)` or
   `find_prev(doc, query, opts)` when the 3rd argument is a keyword list.
@@ -193,7 +206,7 @@ defmodule ProsemirrorEx.Search do
   match is found before `to`.
   """
   @spec find_prev(Node.t(), Query.raw_query(), non_neg_integer() | nil | keyword(), keyword()) ::
-          Result.t() | nil | {:error, String.t()}
+          {:ok, Result.t() | nil} | {:error, String.t()}
   def find_prev(doc, query, to_or_opts \\ nil, opts \\ [])
 
   def find_prev(%Node{} = doc, query, opts, []) when is_list(opts) do
@@ -217,6 +230,19 @@ defmodule ProsemirrorEx.Search do
     {:error, "Invalid search end position: #{inspect(bad_to)}"}
   end
 
+  @doc """
+  Bang variant of `find_prev/4`, returning `%ProsemirrorEx.Search.Result{} | nil`
+  or raising `ArgumentError` on error.
+  """
+  @spec find_prev!(Node.t(), Query.raw_query(), non_neg_integer() | nil | keyword(), keyword()) ::
+          Result.t() | nil
+  def find_prev!(doc, query, to_or_opts \\ nil, opts \\ []) do
+    case find_prev(doc, query, to_or_opts, opts) do
+      {:ok, result} -> result
+      {:error, reason} -> raise ArgumentError, to_string(reason)
+    end
+  end
+
   defp do_find_prev(_doc, _query, to, _opts) when not is_integer(to) do
     {:error, "Invalid search end position: #{inspect(to)}"}
   end
@@ -235,14 +261,14 @@ defmodule ProsemirrorEx.Search do
         {:error, _} = err ->
           err
 
-        [_ | _] = matches ->
-          List.last(matches)
+        {:ok, [_ | _] = matches} ->
+          {:ok, List.last(matches)}
 
-        [] ->
+        {:ok, []} ->
           if Keyword.get(opts, :wrap, false) and search_to < range_max do
             wrap_find_last(doc, compiled, Keyword.merge(opts, from: range_min, to: range_max))
           else
-            nil
+            {:ok, nil}
           end
       end
     end
@@ -251,8 +277,8 @@ defmodule ProsemirrorEx.Search do
   defp wrap_find_last(doc, compiled, opts) do
     case do_find(doc, compiled, opts) do
       {:error, _} = err -> err
-      [_ | _] = matches -> List.last(matches)
-      [] -> nil
+      {:ok, [_ | _] = matches} -> {:ok, List.last(matches)}
+      {:ok, []} -> {:ok, nil}
     end
   end
 
@@ -306,10 +332,10 @@ defmodule ProsemirrorEx.Search do
           {:error, _} = err ->
             err
 
-          nil ->
+          {:ok, nil} ->
             {:ok, tr}
 
-          %Result{} = result ->
+          {:ok, %Result{} = result} ->
             do_replace(tr, result, result.from, result.to, replacement, opts, compiled)
         end
       end
@@ -340,11 +366,11 @@ defmodule ProsemirrorEx.Search do
          {:ok, _bounds} <- resolve_search_bounds(tr.doc, opts),
          {:ok, compiled} <- Query.compile(query, opts),
          false <- compiled.empty?,
-         [_ | _] = matches <- do_find(tr.doc, compiled, opts) do
+         {:ok, [_ | _] = matches} <- do_find(tr.doc, compiled, opts) do
       apply_replace_all(tr, matches, replacement, opts, compiled)
     else
       true -> {:ok, unwrap_tr!(tr_or_doc)}
-      [] -> {:ok, unwrap_tr!(tr_or_doc)}
+      {:ok, []} -> {:ok, unwrap_tr!(tr_or_doc)}
       {:error, _} = err -> err
     end
   end
@@ -380,7 +406,8 @@ defmodule ProsemirrorEx.Search do
   fully deleted/replaced matches. Pass `drop_modified: true` to also drop
   matches whose interior or boundaries were partially deleted.
   """
-  @spec map_results([Result.t() | map()], term(), keyword()) :: [Result.t() | map()]
+  @spec map_results([Result.t() | map()], Mappable.t() | Transform.transform_like(), keyword()) ::
+          [Result.t() | map()]
   def map_results(results, mapping_or_tr, opts \\ []) when is_list(results) and is_list(opts) do
     Keyword.validate!(opts, @map_results_opts)
     mapping = extract_mapping(mapping_or_tr)
@@ -398,14 +425,6 @@ defmodule ProsemirrorEx.Search do
         [%{result | from: r_from.pos, to: r_to.pos}]
       end
     end)
-  end
-
-  @doc """
-  Alias for `map_results/3`.
-  """
-  @spec map_matches([Result.t() | map()], term(), keyword()) :: [Result.t() | map()]
-  def map_matches(results, mapping_or_tr, opts \\ []) when is_list(results) and is_list(opts) do
-    map_results(results, mapping_or_tr, opts)
   end
 
   # ── Block-Scoped Scanning & O(N) UTF-16 Cursor Mapping ───────────────
@@ -430,8 +449,8 @@ defmodule ProsemirrorEx.Search do
 
   defp validate_bound_int(val, :to), do: {:error, "Invalid search end position: #{inspect(val)}"}
 
-  defp run_find(_doc, %Query{empty?: true}, _bounds, _filter_fn), do: []
-  defp run_find(_doc, _query, {from, to}, _filter_fn) when from >= to, do: []
+  defp run_find(_doc, %Query{empty?: true}, _bounds, _filter_fn), do: {:ok, []}
+  defp run_find(_doc, _query, {from, to}, _filter_fn) when from >= to, do: {:ok, []}
 
   defp run_find(doc, query, {range_from, range_to}, filter_fn) do
     if Node.is_textblock(doc) do
@@ -443,12 +462,9 @@ defmodule ProsemirrorEx.Search do
 
   defp scan_root_textblock(doc, query, range_from, range_to, filter_fn) do
     if is_function(filter_fn, 2) and not filter_fn.(doc, 0) do
-      []
+      {:ok, []}
     else
-      case scan_textblock(doc, 0, query, range_from, range_to) do
-        {:ok, results} -> results
-        {:error, _} = err -> err
-      end
+      scan_textblock(doc, 0, query, range_from, range_to)
     end
   end
 
@@ -458,14 +474,14 @@ defmodule ProsemirrorEx.Search do
         doc,
         range_from,
         range_to,
+        {:ok, []},
         fn node, pos, _parent, _idx, acc ->
           fold_step(node, pos, query, range_from, range_to, filter_fn, acc)
-        end,
-        {:ok, []}
+        end
       )
 
     case result do
-      {:ok, rev_results} -> Enum.reverse(rev_results)
+      {:ok, rev_results} -> {:ok, Enum.reverse(rev_results)}
       {:error, _} = err -> err
     end
   end

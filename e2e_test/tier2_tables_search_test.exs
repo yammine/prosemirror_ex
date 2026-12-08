@@ -6,7 +6,7 @@ defmodule ProsemirrorEx.E2E.Tier2TablesSearchTest do
   alias ProsemirrorEx.E2EHelper
   alias ProsemirrorEx.Model.{Node, Schema, Utf16}
   alias ProsemirrorEx.Schema.Basic
-  alias ProsemirrorEx.Transform.Transform
+  alias ProsemirrorEx.Transform
 
   @moduletag :e2e
   @moduletag :tier2
@@ -36,12 +36,7 @@ defmodule ProsemirrorEx.E2E.Tier2TablesSearchTest do
 
   defp get_table_map!(table_node) do
     mod = table_map_mod!()
-
-    if function_exported?(mod, :get, 1) do
-      apply(mod, :get, [table_node])
-    else
-      E2EHelper.call_or_fail!(mod, :compute, [table_node])
-    end
+    E2EHelper.call_or_fail!(mod, :get, [table_node])
   end
 
   defp doc_cell_positions(doc) do
@@ -81,21 +76,12 @@ defmodule ProsemirrorEx.E2E.Tier2TablesSearchTest do
   defp run_search!(doc, query, opts \\ []) do
     mod = search_mod!()
 
-    cond do
-      function_exported?(mod, :find, 3) ->
-        apply(mod, :find, [doc, query, opts])
+    case E2EHelper.call_or_fail!(mod, :find, [doc, query, opts]) do
+      {:ok, matches} when is_list(matches) ->
+        matches
 
-      function_exported?(mod, :search, 3) ->
-        apply(mod, :search, [doc, query, opts])
-
-      function_exported?(mod, :find, 2) and opts == [] ->
-        apply(mod, :find, [doc, query])
-
-      function_exported?(mod, :search, 2) and opts == [] ->
-        apply(mod, :search, [doc, query])
-
-      true ->
-        flunk("Expected #{inspect(mod)}.find/2-3 or search/2-3 to be exported")
+      other ->
+        flunk("Expected {:ok, matches} from #{inspect(mod)}.find/3, got: #{inspect(other)}")
     end
   end
 
@@ -369,26 +355,11 @@ defmodule ProsemirrorEx.E2E.Tier2TablesSearchTest do
       [m] = matches
       assert Node.text_between(doc, m.from, m.to) == "a+b (c)."
 
-      # Invalid regex string when regexp: true must fail cleanly (error tuple or ArgumentError/Regex.CompileError), never hang
+      # Invalid regex string when regexp: true must fail cleanly with {:error, _}, never hang
       mod = search_mod!()
 
-      res =
-        try do
-          cond do
-            function_exported?(mod, :find, 3) ->
-              apply(mod, :find, [doc, "[unclosed(", [regexp: true]])
-
-            function_exported?(mod, :search, 3) ->
-              apply(mod, :search, [doc, "[unclosed(", [regexp: true]])
-
-            true ->
-              flunk("Expected Search.find/3 or Search.search/3")
-          end
-        rescue
-          e in [ArgumentError, Regex.CompileError] -> {:error, Exception.message(e)}
-        end
-
-      assert res == [] or match?({:error, _}, res)
+      assert {:error, _} =
+               E2EHelper.call_or_fail!(mod, :find, [doc, "[unclosed(", [regexp: true]])
     end
 
     test "Search and replace preserve exact UTF-16 positions around emoji surrogate pairs and CJK text" do

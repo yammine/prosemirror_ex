@@ -427,7 +427,7 @@ defmodule ProsemirrorEx.HTMLTest do
     end
   end
 
-  describe "HTML parsing (parse, parse!, from_html, from_html!)" do
+  describe "HTML parsing (parse, parse!)" do
     test "parses Tiptap StarterKit including codeBlock language, orderedList start, strike, and style marks" do
       schema = Tiptap.schema()
 
@@ -440,7 +440,7 @@ defmodule ProsemirrorEx.HTMLTest do
           ~s{<ol start="7"><li><p>Item</p></li></ol>} <>
           ~s{<pre><code class="language-elixir">IO.puts(1)\n  IO.puts(2)</code></pre>}
 
-      assert {:ok, doc} = HTML.from_html(schema, html)
+      assert {:ok, doc} = HTML.parse(schema, html)
       assert :ok == Node.check(doc)
 
       code_block = Node.child(doc, 3)
@@ -458,7 +458,7 @@ defmodule ProsemirrorEx.HTMLTest do
                "<pre><code class=\"language-elixir\">IO.puts(1)\n  IO.puts(2)</code></pre>"
 
       assert roundtrip =~ "<ol start=\"7\">"
-      assert Node.eq(doc, HTML.from_html!(schema, roundtrip))
+      assert Node.eq(doc, HTML.parse!(schema, roundtrip))
     end
 
     test "coerces malformed ordered_list start and heading levels safely" do
@@ -569,7 +569,7 @@ defmodule ProsemirrorEx.HTMLTest do
       assert {:error, _} = HTML.parse(schema, "<p>x</p>", :bad_opts)
 
       assert_raise ArgumentError, fn -> HTML.parse!(schema, bad_html) end
-      assert_raise ArgumentError, fn -> HTML.from_html!(bad_schema, "<p>x</p>") end
+      assert_raise ArgumentError, fn -> HTML.parse!(bad_schema, "<p>x</p>") end
     end
 
     test "isolates dangerous subtrees against implicit and mismatched tag closures" do

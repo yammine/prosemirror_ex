@@ -2,10 +2,10 @@ defmodule ProsemirrorEx.Extract do
   @moduledoc """
   Structured content extraction for ProseMirror documents: headings / Table of
   Contents (`headings/2`, `toc/2`), mark spans (`marks/3`), links (`links/2`),
-  mentions (`mentions/2`), and general node queries (`nodes/3`, `nodes_by_type/3`).
+  mentions (`mentions/2`), and general node queries (`nodes/3`).
 
-  All returned positions (`:pos`, `:from`, `:to`) are exact UTF-16 document
-  offsets matching `ProsemirrorEx.Model.Node` and `ProsemirrorEx.Transform.Mapping`.
+  All returned positions (`:from`, `:to`) are exact UTF-16 document offsets
+  matching `ProsemirrorEx.Model.Node` and `ProsemirrorEx.Transform.Mapping`.
   """
 
   alias ProsemirrorEx.Model.{Fragment, Mark, MarkType, Node, NodeType}
@@ -15,7 +15,6 @@ defmodule ProsemirrorEx.Extract do
           required(:level) => integer(),
           required(:text) => String.t(),
           required(:slug) => String.t(),
-          required(:pos) => non_neg_integer(),
           required(:from) => non_neg_integer(),
           required(:to) => non_neg_integer(),
           required(:attrs) => map(),
@@ -28,7 +27,6 @@ defmodule ProsemirrorEx.Extract do
           text: String.t(),
           from: non_neg_integer(),
           to: non_neg_integer(),
-          pos: non_neg_integer(),
           mark: Mark.t()
         }
 
@@ -38,7 +36,6 @@ defmodule ProsemirrorEx.Extract do
           text: String.t(),
           from: non_neg_integer(),
           to: non_neg_integer(),
-          pos: non_neg_integer(),
           attrs: map()
         }
 
@@ -47,7 +44,6 @@ defmodule ProsemirrorEx.Extract do
           label: String.t(),
           href: term(),
           text: String.t(),
-          pos: non_neg_integer(),
           from: non_neg_integer(),
           to: non_neg_integer(),
           attrs: map()
@@ -57,7 +53,6 @@ defmodule ProsemirrorEx.Extract do
           required(:node) => Node.t(),
           required(:type) => String.t(),
           required(:attrs) => map(),
-          required(:pos) => non_neg_integer(),
           required(:from) => non_neg_integer(),
           required(:to) => non_neg_integer(),
           optional(:text) => String.t()
@@ -70,13 +65,11 @@ defmodule ProsemirrorEx.Extract do
 
   @headings_opts [
     :node_names,
-    :node_type,
     :min_level,
     :max_level,
     :levels,
     :unique_slugs,
     :slug_fn,
-    :slugify,
     :include_empty,
     :empty_slug
   ]
@@ -84,7 +77,7 @@ defmodule ProsemirrorEx.Extract do
   @toc_opts [:nested | @headings_opts]
   @marks_opts [:coalesce | @text_opts]
   @links_opts [:mark_name | @marks_opts]
-  @mentions_opts [:node_names, :node_name, :mark_name | @marks_opts]
+  @mentions_opts [:node_names, :mark_name | @marks_opts]
   @nodes_opts [:include_text, :skip_children]
 
   # ── Headings & Table of Contents ─────────────────────────────────────
@@ -93,13 +86,12 @@ defmodule ProsemirrorEx.Extract do
   Extracts heading entries from `doc` in document order.
 
   ## Options
-  - `:node_names` — list of heading node type names (default: `["heading"]`;
-    also accepts `:node_type`).
+  - `:node_names` — list of heading node type names (default: `["heading"]`).
   - `:min_level` — minimum heading level to include (default: `1`).
   - `:max_level` — maximum heading level to include (default: `6`).
   - `:levels` — explicit list of allowed integer levels (overrides `:min_level`/`:max_level`).
   - `:unique_slugs` — deduplicate identical slugs with `"-2"`, `"-3"`, etc. (default: `true`).
-  - `:slug_fn` (or `:slugify`) — custom 1-arity slugifier `(text -> slug)`.
+  - `:slug_fn` — custom 1-arity slugifier `(text -> slug)`.
   - `:include_empty` — include headings with empty/whitespace-only text (default: `true`).
   - `:empty_slug` — fallback slug when slugification yields `""` (default: `"section"`).
   """
@@ -120,13 +112,13 @@ defmodule ProsemirrorEx.Extract do
   end
 
   defp do_headings(doc, opts) do
-    node_names = resolve_node_names_opt(opts, :node_names, :node_type, ["heading"])
+    node_names = resolve_node_names_opt(opts, ["heading"])
     name_set = MapSet.new(node_names)
     min_level = Keyword.get(opts, :min_level, 1)
     max_level = Keyword.get(opts, :max_level, 6)
     levels = Keyword.get(opts, :levels)
     unique_slugs? = Keyword.get(opts, :unique_slugs, true)
-    slug_fn = Keyword.get(opts, :slug_fn) || Keyword.get(opts, :slugify)
+    slug_fn = Keyword.get(opts, :slug_fn)
     include_empty? = Keyword.get(opts, :include_empty, true)
     empty_slug = Keyword.get(opts, :empty_slug, "section")
 
@@ -145,7 +137,6 @@ defmodule ProsemirrorEx.Extract do
                 level: level,
                 text: text,
                 slug: slug,
-                pos: pos,
                 from: pos,
                 to: pos + Node.node_size(node),
                 attrs: node.attrs || %{}
@@ -255,7 +246,6 @@ defmodule ProsemirrorEx.Extract do
         text: entry.text,
         from: entry.from,
         to: entry.to,
-        pos: entry.from,
         attrs: entry.attrs
       }
     end)
@@ -275,8 +265,7 @@ defmodule ProsemirrorEx.Extract do
   Extracts mentions from `doc`, supporting both mention nodes and mention marks.
 
   ## Options
-  - `:node_names` — node type names to treat as mentions (default: `["mention"]`;
-    also accepts `:node_name`).
+  - `:node_names` — node type names to treat as mentions (default: `["mention"]`).
   - `:mark_name` — mark name to treat as a mention (default: `"mention"`).
   """
   @spec mentions(Node.t(), keyword()) :: [mention_entry()]
@@ -284,7 +273,7 @@ defmodule ProsemirrorEx.Extract do
 
   def mentions(%Node{} = doc, opts) when is_list(opts) do
     Keyword.validate!(opts, @mentions_opts)
-    node_names = resolve_node_names_opt(opts, :node_names, :node_name, ["mention"])
+    node_names = resolve_node_names_opt(opts, ["mention"])
     node_name_set = MapSet.new(node_names)
     mark_name = Keyword.get(opts, :mark_name, "mention")
 
@@ -302,7 +291,7 @@ defmodule ProsemirrorEx.Extract do
       end
 
     (node_mentions ++ mark_mentions)
-    |> Enum.sort_by(& &1.pos)
+    |> Enum.sort_by(& &1.from)
   end
 
   def mentions(%Node{}, opts) do
@@ -355,52 +344,13 @@ defmodule ProsemirrorEx.Extract do
     raise ArgumentError, "Expected a %ProsemirrorEx.Model.Node{}, got: #{inspect(other)}"
   end
 
-  @doc """
-  Extracts descendant nodes matching `type_or_types` (node type name string,
-  list of strings, or `%NodeType{}`). Delegates to `nodes/3`.
-  """
-  @spec nodes_by_type(Node.t(), String.t() | [String.t()] | NodeType.t(), keyword()) ::
-          [node_entry()]
-  def nodes_by_type(doc, type_or_types, opts \\ [])
-
-  def nodes_by_type(%Node{} = doc, type_or_types, opts)
-      when is_list(opts) and
-             (is_binary(type_or_types) or is_list(type_or_types) or
-                is_struct(type_or_types, NodeType)) do
-    nodes(doc, type_or_types, opts)
-  end
-
-  def nodes_by_type(%Node{}, type_or_types, opts)
-      when is_binary(type_or_types) or is_list(type_or_types) or
-             is_struct(type_or_types, NodeType) do
-    raise ArgumentError, "Expected keyword options, got: #{inspect(opts)}"
-  end
-
-  def nodes_by_type(%Node{}, type_or_types, _opts) do
-    raise ArgumentError,
-          "Expected a node type name, list of names, or %NodeType{}, got: #{inspect(type_or_types)}"
-  end
-
-  def nodes_by_type(other, _type_or_types, _opts) do
-    raise ArgumentError, "Expected a %ProsemirrorEx.Model.Node{}, got: #{inspect(other)}"
-  end
-
   # ── Heading Helpers ──────────────────────────────────────────────────
 
-  defp resolve_node_names_opt(opts, plural_key, singular_key, default) do
-    case Keyword.fetch(opts, plural_key) do
-      {:ok, names} when is_list(names) ->
-        names
-
-      {:ok, name} when is_binary(name) ->
-        [name]
-
-      :error ->
-        case Keyword.fetch(opts, singular_key) do
-          {:ok, names} when is_list(names) -> names
-          {:ok, name} when is_binary(name) -> [name]
-          :error -> default
-        end
+  defp resolve_node_names_opt(opts, default) do
+    case Keyword.fetch(opts, :node_names) do
+      {:ok, names} when is_list(names) -> names
+      {:ok, name} when is_binary(name) -> [name]
+      :error -> default
     end
   end
 
@@ -506,7 +456,6 @@ defmodule ProsemirrorEx.Extract do
         text: text,
         from: 0,
         to: size,
-        pos: 0,
         mark: mark
       }
     end)
@@ -624,7 +573,6 @@ defmodule ProsemirrorEx.Extract do
       text: text,
       from: from,
       to: to,
-      pos: from,
       mark: mark
     }
   end
@@ -704,7 +652,6 @@ defmodule ProsemirrorEx.Extract do
       label: label,
       href: Map.get(attrs, "href") || Map.get(attrs, :href),
       text: text,
-      pos: pos,
       from: pos,
       to: pos + Node.node_size(node),
       attrs: attrs
@@ -738,7 +685,6 @@ defmodule ProsemirrorEx.Extract do
       label: resolve_mention_label(attrs, entry.text),
       href: Map.get(attrs, "href") || Map.get(attrs, :href),
       text: entry.text,
-      pos: entry.from,
       from: entry.from,
       to: entry.to,
       attrs: attrs
@@ -784,7 +730,6 @@ defmodule ProsemirrorEx.Extract do
       node: node,
       type: Map.get(node.type, :name),
       attrs: node.attrs || %{},
-      pos: pos,
       from: pos,
       to: pos + Node.node_size(node)
     }

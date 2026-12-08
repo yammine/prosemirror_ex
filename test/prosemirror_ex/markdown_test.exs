@@ -98,16 +98,12 @@ defmodule ProsemirrorEx.MarkdownTest do
   end
 
   describe "Public API & argument validation" do
-    test "supports parse/2-3, parse!/2-3, from_markdown/2-3, from_markdown!/2-3" do
+    test "supports parse/2-3 and parse!/2-3" do
       schema = list_schema()
       assert {:ok, %Node{} = d1} = Markdown.parse(schema, "# Hello")
-      assert {:ok, %Node{} = d2} = Markdown.from_markdown(schema, "# Hello")
-      d3 = Markdown.parse!(schema, "# Hello")
-      d4 = Markdown.from_markdown!(schema, "# Hello")
+      d2 = Markdown.parse!(schema, "# Hello")
 
       assert Node.eq(d1, d2)
-      assert Node.eq(d1, d3)
-      assert Node.eq(d1, d4)
       assert :ok == Node.check(d1)
     end
 
@@ -122,29 +118,31 @@ defmodule ProsemirrorEx.MarkdownTest do
       assert {:error, _} = Markdown.parse(schema, "# Hello", bad_opts)
 
       assert_raise ArgumentError, fn -> Markdown.parse!(schema, bad_md) end
-      assert_raise ArgumentError, fn -> Markdown.serialize(bad_schema) end
+      assert_raise ArgumentError, fn -> Markdown.to_markdown(bad_schema) end
 
       assert_raise ArgumentError, fn ->
-        Markdown.serialize(Markdown.parse!(schema, "hi"), bad_opts)
+        Markdown.to_markdown(Markdown.parse!(schema, "hi"), bad_opts)
+      end
+
+      assert_raise ArgumentError, ~r/Expected :schema option/, fn ->
+        Markdown.to_markdown(Markdown.parse!(schema, "hi"), schema: :not_a_schema)
       end
     end
 
-    test "supports serialize/1-3, to_markdown/1-3, and to_iodata/1-3 with Node and Fragment" do
+    test "supports to_markdown/1-2 and to_iodata/1-2 with Node and Fragment" do
       schema = list_schema()
       doc = Markdown.parse!(schema, "# Title\n\nBody *em*")
 
-      assert Markdown.serialize(doc) == "# Title\n\nBody *em*"
-      assert Markdown.serialize(doc, []) == "# Title\n\nBody *em*"
-      assert Markdown.serialize(doc, schema) == "# Title\n\nBody *em*"
-      assert Markdown.serialize(doc, schema, []) == "# Title\n\nBody *em*"
-      assert Markdown.to_markdown(doc) == Markdown.serialize(doc)
+      assert Markdown.to_markdown(doc) == "# Title\n\nBody *em*"
+      assert Markdown.to_markdown(doc, []) == "# Title\n\nBody *em*"
+      assert Markdown.to_markdown(doc, schema: schema) == "# Title\n\nBody *em*"
 
-      iodata = Markdown.to_iodata(doc, schema)
+      iodata = Markdown.to_iodata(doc, schema: schema)
       assert is_list(iodata)
       assert IO.iodata_to_binary(iodata) == "# Title\n\nBody *em*"
 
-      assert Markdown.serialize(doc.content, schema) == "# Title\n\nBody *em*"
-      assert Markdown.serialize(Fragment.empty(), schema) == ""
+      assert Markdown.to_markdown(doc.content, schema: schema) == "# Title\n\nBody *em*"
+      assert Markdown.to_markdown(Fragment.empty(), schema: schema) == ""
     end
   end
 
@@ -172,7 +170,7 @@ defmodule ProsemirrorEx.MarkdownTest do
       paras = collect_nodes(doc, "paragraph")
       assert Enum.map(paras, &Node.text_content/1) == ["####### Seven hashes"]
 
-      reparsed = Markdown.parse!(schema, Markdown.serialize(doc, schema))
+      reparsed = Markdown.parse!(schema, Markdown.to_markdown(doc))
       assert Node.eq(doc, reparsed)
     end
 
@@ -231,7 +229,7 @@ defmodule ProsemirrorEx.MarkdownTest do
       space_doc = Markdown.parse!(schema, "Line A\nLine B", softbreak: :space)
       assert Node.text_content(hd(collect_nodes(space_doc, "paragraph"))) == "Line A Line B"
 
-      reparsed = Markdown.parse!(schema, Markdown.serialize(doc, schema))
+      reparsed = Markdown.parse!(schema, Markdown.to_markdown(doc))
       assert Node.eq(doc, reparsed)
     end
 
@@ -264,7 +262,7 @@ defmodule ProsemirrorEx.MarkdownTest do
       assert Node.text_content(cb2) == "```\nnested fence\n```"
       assert Node.text_content(cb3) == "indented 1\n\nindented 2"
 
-      serialized = Markdown.serialize(doc, schema)
+      serialized = Markdown.to_markdown(doc)
       assert serialized =~ "````\n```\nnested fence\n```\n````"
       reparsed = Markdown.parse!(schema, serialized)
       assert Node.eq(doc, reparsed)
@@ -301,7 +299,7 @@ defmodule ProsemirrorEx.MarkdownTest do
       assert o2.attrs["order"] == 5
       assert o2.attrs["tight"] == true
 
-      reparsed = Markdown.parse!(schema, Markdown.serialize(doc, schema))
+      reparsed = Markdown.parse!(schema, Markdown.to_markdown(doc))
       assert :ok == Node.check(reparsed)
       assert length(collect_nodes(reparsed, "ordered_list")) == 2
     end
@@ -312,7 +310,7 @@ defmodule ProsemirrorEx.MarkdownTest do
       for blank <- ["", "   \n\t\r\n  "] do
         doc = Markdown.parse!(schema, blank)
         assert :ok == Node.check(doc)
-        assert Markdown.serialize(doc, schema) == ""
+        assert Markdown.to_markdown(doc) == ""
       end
 
       doc = Markdown.parse!(schema, "***\r\r---\r\n\r\n___\r\n\r\nhi\x00there")
@@ -379,7 +377,7 @@ defmodule ProsemirrorEx.MarkdownTest do
                &(&1.text == "struck" and Enum.map(&1.marks, fn m -> m.type.name end) == ["strike"])
              )
 
-      reparsed = Markdown.parse!(schema, Markdown.serialize(doc, schema))
+      reparsed = Markdown.parse!(schema, Markdown.to_markdown(doc))
       assert Node.eq(doc, reparsed)
     end
 
@@ -398,7 +396,7 @@ defmodule ProsemirrorEx.MarkdownTest do
       assert code_texts == ["`tick`", "a", "   "]
       assert Node.text_content(doc) =~ "`unclosed"
 
-      reparsed = Markdown.parse!(schema, Markdown.serialize(doc, schema))
+      reparsed = Markdown.parse!(schema, Markdown.to_markdown(doc))
       assert Node.eq(doc, reparsed)
     end
 
@@ -415,7 +413,7 @@ defmodule ProsemirrorEx.MarkdownTest do
 
       assert Node.text_content(doc) =~ "*escaped* & 😀"
 
-      reparsed = Markdown.parse!(schema, Markdown.serialize(doc, schema))
+      reparsed = Markdown.parse!(schema, Markdown.to_markdown(doc))
       assert Node.eq(doc, reparsed)
     end
 
@@ -440,7 +438,7 @@ defmodule ProsemirrorEx.MarkdownTest do
           ])
         ])
 
-      md = Markdown.serialize(doc, schema)
+      md = Markdown.to_markdown(doc)
       assert md =~ "hello **world** !"
       assert md =~ "\\# not a heading"
       assert md =~ "\\> not a quote"
@@ -501,7 +499,7 @@ defmodule ProsemirrorEx.MarkdownTest do
       end
     end
 
-    test "serialize strips dangerous URLs from untrusted Node structs" do
+    test "to_markdown strips dangerous URLs from untrusted Node structs" do
       schema = list_schema()
       bad_link = Schema.mark(schema, "link", %{"href" => "javascript:alert(1)"})
 
@@ -513,7 +511,7 @@ defmodule ProsemirrorEx.MarkdownTest do
           ])
         ])
 
-      md = Markdown.serialize(doc, schema)
+      md = Markdown.to_markdown(doc)
       refute md =~ "javascript:"
       refute md =~ "data:image/svg+xml"
       assert md =~ "click"
@@ -528,7 +526,7 @@ defmodule ProsemirrorEx.MarkdownTest do
       [img] = collect_nodes(doc, "image")
       assert img.attrs["src"] == png
 
-      md = Markdown.serialize(doc, schema, allow_data_images: true)
+      md = Markdown.to_markdown(doc, allow_data_images: true)
       assert md =~ png
     end
   end
@@ -576,7 +574,7 @@ defmodule ProsemirrorEx.MarkdownTest do
       assert :ok == Node.check(degraded)
       assert Node.text_content(degraded) == "See link and alt"
 
-      reparsed = Markdown.parse!(tiptap, Markdown.serialize(doc, tiptap))
+      reparsed = Markdown.parse!(tiptap, Markdown.to_markdown(doc))
       assert Node.eq(doc, reparsed)
     end
 
@@ -634,7 +632,7 @@ defmodule ProsemirrorEx.MarkdownTest do
           ])
         ])
 
-      md = Markdown.serialize(doc, schema)
+      md = Markdown.to_markdown(doc)
       assert md =~ "# 😀 Guide 中文"
       assert md =~ "[**Elixir**](https://elixir-lang.org \"Elixir\")"
       assert md =~ "@bob"
@@ -666,7 +664,7 @@ defmodule ProsemirrorEx.MarkdownTest do
       assert hd(p2.content.content).marks |> Enum.map(& &1.type.name) == ["strong"]
 
       custom_md =
-        Markdown.serialize(doc, schema, marks: %{"strong" => {"<<", ">>"}})
+        Markdown.to_markdown(doc, marks: %{"strong" => {"<<", ">>"}})
 
       assert custom_md =~ "<<em>>"
     end
@@ -785,7 +783,7 @@ defmodule ProsemirrorEx.MarkdownTest do
         doc = Schema.node(schema, "doc", nil, blocks)
         assert :ok == Node.check(doc)
 
-        md = Markdown.serialize(doc, schema)
+        md = Markdown.to_markdown(doc)
         reparsed = Markdown.parse!(schema, md)
         assert :ok == Node.check(reparsed)
         assert Node.eq(doc, reparsed)
@@ -822,13 +820,13 @@ defmodule ProsemirrorEx.MarkdownTest do
                  {" bold", ["bold"]}
                ]
 
-      assert Markdown.serialize(d4, tiptap) == "**bold** `code` **bold**"
+      assert Markdown.to_markdown(d4) == "**bold** `code` **bold**"
 
-      assert Node.text_content(Markdown.parse!(tiptap, Markdown.serialize(d4, tiptap))) ==
+      assert Node.text_content(Markdown.parse!(tiptap, Markdown.to_markdown(d4))) ==
                "bold code bold"
 
       d4_list = Markdown.parse!(l_schema, "**bold `code` bold**")
-      assert Node.eq(d4_list, Markdown.parse!(l_schema, Markdown.serialize(d4_list, l_schema)))
+      assert Node.eq(d4_list, Markdown.parse!(l_schema, Markdown.to_markdown(d4_list)))
 
       d5 = Markdown.parse!(l_schema, "*hello\nworld*")
       assert Node.text_content(d5) == "hello\nworld"
@@ -897,7 +895,7 @@ defmodule ProsemirrorEx.MarkdownTest do
             ])
           ])
 
-        md = Markdown.serialize(doc, schema)
+        md = Markdown.to_markdown(doc)
         assert md == "#{delim}a#{delim}\\\nb"
         refute md =~ "\\#{delim}"
 
@@ -922,7 +920,7 @@ defmodule ProsemirrorEx.MarkdownTest do
           ])
         ])
 
-      bs_hb_md = Markdown.serialize(bs_hb_doc, schema)
+      bs_hb_md = Markdown.to_markdown(bs_hb_doc)
       assert bs_hb_md == "*a\\\\*\\\nb"
       reparsed_bs_hb = Markdown.parse!(schema, bs_hb_md)
       assert length(collect_nodes(reparsed_bs_hb, "hard_break")) == 1
@@ -937,7 +935,7 @@ defmodule ProsemirrorEx.MarkdownTest do
           ])
         ])
 
-      bs_sb_md = Markdown.serialize(bs_sb_doc, schema)
+      bs_sb_md = Markdown.to_markdown(bs_sb_doc)
       assert bs_sb_md == "*a\\\\*\nb"
       reparsed_bs_sb = Markdown.parse!(schema, bs_sb_md)
       assert collect_nodes(reparsed_bs_sb, "hard_break") == []
@@ -952,7 +950,7 @@ defmodule ProsemirrorEx.MarkdownTest do
           ])
         ])
 
-      lead_md = Markdown.serialize(lead_hb_doc, schema)
+      lead_md = Markdown.to_markdown(lead_hb_doc)
       assert lead_md == "a\\\n**b**"
       reparsed_lead = Markdown.parse!(schema, lead_md)
       assert length(collect_nodes(reparsed_lead, "hard_break")) == 1
@@ -969,7 +967,7 @@ defmodule ProsemirrorEx.MarkdownTest do
           ])
         ])
 
-      mid_md = Markdown.serialize(mid_hb_doc, schema)
+      mid_md = Markdown.to_markdown(mid_hb_doc)
       assert mid_md == "**a\\\nb**"
       assert Node.eq(mid_hb_doc, Markdown.parse!(schema, mid_md))
     end
@@ -989,7 +987,7 @@ defmodule ProsemirrorEx.MarkdownTest do
             Schema.node(schema, "paragraph", nil, [Schema.text(schema, text)])
           ])
 
-        md = Markdown.serialize(doc, schema)
+        md = Markdown.to_markdown(doc)
         reparsed = Markdown.parse!(schema, md)
         assert :ok == Node.check(reparsed)
         assert Node.eq(doc, reparsed), "Failed round-trip for #{inspect(text)} via #{inspect(md)}"
@@ -1000,7 +998,7 @@ defmodule ProsemirrorEx.MarkdownTest do
           Schema.node(schema, "heading", %{"level" => 1}, [Schema.text(schema, "foo # ")])
         ])
 
-      reparsed_h = Markdown.parse!(schema, Markdown.serialize(h_hash, schema))
+      reparsed_h = Markdown.parse!(schema, Markdown.to_markdown(h_hash))
       assert Node.eq(h_hash, reparsed_h)
 
       h_hb =
@@ -1012,7 +1010,7 @@ defmodule ProsemirrorEx.MarkdownTest do
           ])
         ])
 
-      h_hb_md = Markdown.serialize(h_hb, schema)
+      h_hb_md = Markdown.to_markdown(h_hb)
       assert h_hb_md == "# foo bar"
       reparsed_hb = Markdown.parse!(schema, h_hb_md)
       assert collect_nodes(reparsed_hb, "paragraph") == []
@@ -1057,7 +1055,7 @@ defmodule ProsemirrorEx.MarkdownTest do
           ])
         ])
 
-      md = Markdown.serialize(doc, schema)
+      md = Markdown.to_markdown(doc)
       reparsed = Markdown.parse!(schema, md)
       assert :ok == Node.check(reparsed)
       assert Node.eq(doc, reparsed)
@@ -1072,7 +1070,7 @@ defmodule ProsemirrorEx.MarkdownTest do
           Schema.node(schema, "paragraph", nil, [Schema.text(schema, "foo\n# bar", [code])])
         ])
 
-      code_md = Markdown.serialize(code_doc, schema)
+      code_md = Markdown.to_markdown(code_doc)
       refute code_md =~ "\\#"
       reparsed_code = Markdown.parse!(schema, code_md)
       assert collect_nodes(reparsed_code, "heading") == []
@@ -1090,7 +1088,7 @@ defmodule ProsemirrorEx.MarkdownTest do
           Schema.node(schema, "paragraph", nil, [Schema.text(schema, "click", [link])])
         ])
 
-      link_md = Markdown.serialize(link_doc, schema)
+      link_md = Markdown.to_markdown(link_doc)
       reparsed_link = Markdown.parse!(schema, link_md)
       assert :ok == Node.check(reparsed_link)
       assert Node.eq(link_doc, reparsed_link)
@@ -1143,13 +1141,13 @@ defmodule ProsemirrorEx.MarkdownTest do
       assert Node.text_content(h2) == "Hello "
     end
 
-    test "to_iodata/3 reports invalid third-argument options clearly" do
+    test "to_iodata/2 reports invalid options clearly" do
       schema = list_schema()
       doc = Markdown.parse!(schema, "hi")
 
       err =
         assert_raise ArgumentError, fn ->
-          Markdown.to_iodata(doc, schema, :bad_opts)
+          Markdown.to_iodata(doc, :bad_opts)
         end
 
       assert err.message == "Expected keyword options, got: :bad_opts"
@@ -1299,7 +1297,7 @@ defmodule ProsemirrorEx.MarkdownTest do
           ])
 
         assert :ok == Node.check(doc)
-        md = Markdown.serialize(doc, any_schema)
+        md = Markdown.to_markdown(doc)
         reparsed = Markdown.parse!(any_schema, md)
         assert :ok == Node.check(reparsed)
         assert Node.eq(doc, reparsed)
@@ -1329,7 +1327,7 @@ defmodule ProsemirrorEx.MarkdownTest do
             Schema.node(schema, "paragraph", nil, [Schema.text(schema, "click", [link])])
           ])
 
-        md = Markdown.serialize(doc, schema)
+        md = Markdown.to_markdown(doc)
         reparsed = Markdown.parse!(schema, md)
         assert :ok == Node.check(reparsed)
 
@@ -1353,7 +1351,7 @@ defmodule ProsemirrorEx.MarkdownTest do
             Schema.node(schema, "paragraph", nil, [Schema.text(schema, "click", [link])])
           ])
 
-        md = Markdown.serialize(doc, schema)
+        md = Markdown.to_markdown(doc)
         reparsed = Markdown.parse!(schema, md)
         assert :ok == Node.check(reparsed)
 
@@ -1369,7 +1367,7 @@ defmodule ProsemirrorEx.MarkdownTest do
             ])
           ])
 
-        md = Markdown.serialize(doc, schema)
+        md = Markdown.to_markdown(doc)
         reparsed = Markdown.parse!(schema, md)
         assert :ok == Node.check(reparsed)
 
@@ -1385,7 +1383,7 @@ defmodule ProsemirrorEx.MarkdownTest do
           ])
         ])
 
-      cb_md = Markdown.serialize(untrusted_cb, schema)
+      cb_md = Markdown.to_markdown(untrusted_cb)
       reparsed_cb = Markdown.parse!(schema, cb_md)
       assert collect_nodes(reparsed_cb, "heading") == []
       assert [%{attrs: %{"params" => "elixir"}}] = collect_nodes(reparsed_cb, "code_block")
@@ -1460,7 +1458,7 @@ defmodule ProsemirrorEx.MarkdownTest do
       assert :binary.referenced_byte_size(tiny_text) < 1_000
     end
 
-    test "to_iodata/3 composes nested iodata without flattening blockquotes, lists, or clean runs" do
+    test "to_iodata/2 composes nested iodata without flattening blockquotes, lists, or clean runs" do
       schema = list_schema()
 
       md =
@@ -1468,9 +1466,9 @@ defmodule ProsemirrorEx.MarkdownTest do
 
       doc = Markdown.parse!(schema, md)
 
-      iodata = Markdown.to_iodata(doc, schema)
+      iodata = Markdown.to_iodata(doc, schema: schema)
       assert is_list(iodata)
-      assert IO.iodata_to_binary(iodata) == Markdown.to_markdown(doc, schema)
+      assert IO.iodata_to_binary(iodata) == Markdown.to_markdown(doc, schema: schema)
     end
 
     test "fails fast with ArgumentError on unknown keyword options" do
@@ -1482,7 +1480,7 @@ defmodule ProsemirrorEx.MarkdownTest do
       end
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
-        Markdown.to_markdown(doc, schema, tight_list: true)
+        Markdown.to_markdown(doc, schema: schema, tight_list: true)
       end
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
@@ -1518,11 +1516,11 @@ defmodule ProsemirrorEx.MarkdownTest do
             Schema.node(schema, "paragraph", nil, [Schema.text(schema, "click", [bad_link])])
           ])
 
-        assert Markdown.serialize(untrusted_doc, schema) == "click"
+        assert Markdown.to_markdown(untrusted_doc) == "click"
       end
     end
 
-    test "1-arity Markdown.serialize/1 works on standalone non-top block nodes" do
+    test "1-arity Markdown.to_markdown/1 works on standalone non-top block nodes" do
       for schema <- [list_schema(), Tiptap.schema()] do
         strong_name = if Map.has_key?(schema.marks, "strong"), do: "strong", else: "bold"
 
@@ -1562,16 +1560,24 @@ defmodule ProsemirrorEx.MarkdownTest do
             ])
           ])
 
-        assert Markdown.serialize(heading) == "## **Title**"
-        assert Markdown.serialize(heading) == Markdown.serialize(heading, schema)
-        assert Markdown.serialize(code_block) == "```\nx = 1\n```"
-        assert Markdown.serialize(code_block) == Markdown.serialize(code_block, schema)
-        assert Markdown.serialize(blockquote) == "> quoted"
-        assert Markdown.serialize(blockquote) == Markdown.serialize(blockquote, schema)
-        assert Markdown.serialize(hr) == "---"
-        assert Markdown.serialize(hr) == Markdown.serialize(hr, schema)
-        assert Markdown.serialize(bullet_list) == "- one"
-        assert Markdown.serialize(bullet_list) == Markdown.serialize(bullet_list, schema)
+        assert Markdown.to_markdown(heading) == "## **Title**"
+        assert Markdown.to_markdown(heading) == Markdown.to_markdown(heading, schema: schema)
+        assert Markdown.to_markdown(code_block) == "```\nx = 1\n```"
+
+        assert Markdown.to_markdown(code_block) ==
+                 Markdown.to_markdown(code_block, schema: schema)
+
+        assert Markdown.to_markdown(blockquote) == "> quoted"
+
+        assert Markdown.to_markdown(blockquote) ==
+                 Markdown.to_markdown(blockquote, schema: schema)
+
+        assert Markdown.to_markdown(hr) == "---"
+        assert Markdown.to_markdown(hr) == Markdown.to_markdown(hr, schema: schema)
+        assert Markdown.to_markdown(bullet_list) == "- one"
+
+        assert Markdown.to_markdown(bullet_list) ==
+                 Markdown.to_markdown(bullet_list, schema: schema)
       end
     end
 

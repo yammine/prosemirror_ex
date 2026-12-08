@@ -1958,7 +1958,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
       p_without_text_schema = %NodeType{basic_p | schema: sub_empty_nodes}
 
       tr =
-        ProsemirrorEx.Transform.Transform.new(doc)
+        ProsemirrorEx.Transform.new(doc)
         |> ProsemirrorEx.Transform.Structure.set_block_type(1, 1, p_without_text_schema)
 
       assert :ok == Node.check(tr.doc)
@@ -1974,7 +1974,7 @@ defmodule ProsemirrorEx.Model.DecodeValidateTest do
 
       assert_raise ArgumentError, ~r/missing 'text'/, fn ->
         ProsemirrorEx.Transform.Mark.clear_incompatible(
-          ProsemirrorEx.Transform.Transform.new(doc_no_text_schema),
+          ProsemirrorEx.Transform.new(doc_no_text_schema),
           0,
           p_without_text_schema
         )

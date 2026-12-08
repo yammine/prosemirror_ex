@@ -6,7 +6,7 @@ defmodule ProsemirrorEx.Transform.DiffTest do
   alias ProsemirrorEx.Schema.Basic
   alias ProsemirrorEx.Schema.List, as: SchemaList
   alias ProsemirrorEx.Tables
-  alias ProsemirrorEx.Transform, as: TransformFacade
+  alias ProsemirrorEx.Transform
 
   alias ProsemirrorEx.Transform.{
     AddNodeMarkStep,
@@ -14,8 +14,7 @@ defmodule ProsemirrorEx.Transform.DiffTest do
     Diff,
     DocAttrStep,
     RemoveNodeMarkStep,
-    Step,
-    Transform
+    Step
   }
 
   defp list_schema do
@@ -67,15 +66,19 @@ defmodule ProsemirrorEx.Transform.DiffTest do
   end
 
   describe "validation and identical documents" do
-    test "exported on both ProsemirrorEx.Transform and ProsemirrorEx.Transform.Transform" do
+    test "exported on Transform and Transform.Diff with {:ok, tr} and bang variants" do
       s = Basic.schema()
       doc = Schema.node(s, "doc", nil, [Schema.node(s, "paragraph", nil, [Schema.text(s, "hi")])])
 
-      tr1 = TransformFacade.diff(doc, doc)
-      tr2 = Transform.diff(doc, doc)
-      assert Transform.steps(tr1) == []
-      assert Transform.steps(tr2) == []
-      assert Transform.doc_changed?(tr1) == false
+      assert {:ok, tr1} = Transform.diff(doc, doc)
+      assert {:ok, tr2} = Diff.diff(doc, doc)
+      tr3 = Transform.diff!(doc, doc)
+      tr4 = Diff.diff!(doc, doc)
+
+      for tr <- [tr1, tr2, tr3, tr4] do
+        assert Transform.steps(tr) == []
+        assert Transform.doc_changed?(tr) == false
+      end
     end
 
     test "rejects non-Node inputs, nil schemas, mismatched root types, and incompatible schemas" do
@@ -86,15 +89,22 @@ defmodule ProsemirrorEx.Transform.DiffTest do
       doc_lists = Schema.node(lists, "doc", nil, [Schema.node(lists, "paragraph", nil, [])])
       p_basic = Schema.node(basic, "paragraph", nil, [])
 
-      assert_raise ArgumentError, fn -> Transform.diff(doc_basic, "not_a_node") end
-      assert_raise ArgumentError, fn -> Transform.diff("not_a_node", doc_basic) end
-      assert_raise ArgumentError, fn -> Transform.diff(doc_basic, doc_lists) end
-      assert_raise ArgumentError, fn -> Transform.diff(doc_basic, p_basic) end
+      assert_raise ArgumentError, fn -> Transform.diff!(doc_basic, "not_a_node") end
+      assert_raise ArgumentError, fn -> Transform.diff!("not_a_node", doc_basic) end
+      assert_raise ArgumentError, fn -> Transform.diff!(doc_basic, doc_lists) end
+      assert_raise ArgumentError, fn -> Transform.diff!(doc_basic, p_basic) end
+      assert_raise ArgumentError, fn -> Transform.diff!(doc_basic, doc_basic, unknown: true) end
 
       nil_schema_node = %{doc_basic | type: %{doc_basic.type | schema: nil}}
-      assert_raise ArgumentError, fn -> Transform.diff(nil_schema_node, doc_basic) end
+      assert_raise ArgumentError, fn -> Transform.diff!(nil_schema_node, doc_basic) end
 
-      assert {:error, _} = Diff.diff_result(doc_basic, doc_lists)
+      assert {:error, _} = Transform.diff(doc_basic, "not_a_node")
+      assert {:error, _} = Transform.diff("not_a_node", doc_basic)
+      assert {:error, _} = Transform.diff(doc_basic, doc_lists)
+      assert {:error, _} = Transform.diff(doc_basic, p_basic)
+      assert {:error, _} = Transform.diff(doc_basic, doc_basic, unknown: true)
+      assert {:error, _} = Transform.diff(nil_schema_node, doc_basic)
+      assert {:error, _} = Diff.diff(doc_basic, doc_lists)
     end
 
     test "rejects schemas differing in content, group, marks, excludes, validate, or topNode while accepting equivalent DOM schemas" do
@@ -173,14 +183,14 @@ defmodule ProsemirrorEx.Transform.DiffTest do
         doc_other =
           Schema.node(other_schema, "doc", nil, [Schema.node(other_schema, "paragraph", nil, [])])
 
-        assert_raise ArgumentError, fn -> Transform.diff(doc_other, target_doc) end
-        assert {:error, _} = Diff.diff_result(doc_other, target_doc)
+        assert_raise ArgumentError, fn -> Transform.diff!(doc_other, target_doc) end
+        assert {:error, _} = Diff.diff(doc_other, target_doc)
       end
 
       doc_top_a = Schema.node(s_top_a, "doc", nil, [Schema.node(s_top_a, "paragraph", nil, [])])
       doc_top_b = Schema.node(s_top_b, "doc", nil, [Schema.node(s_top_b, "paragraph", nil, [])])
-      assert_raise ArgumentError, fn -> Transform.diff(doc_top_a, doc_top_b) end
-      assert {:error, _} = Diff.diff_result(doc_top_a, doc_top_b)
+      assert_raise ArgumentError, fn -> Transform.diff!(doc_top_a, doc_top_b) end
+      assert {:error, _} = Diff.diff(doc_top_a, doc_top_b)
 
       # Equivalent Basic.schema() vs Basic.schema(dom: true) succeeds and rebinds to schema_a
       s_dom = Basic.schema(dom: true)
@@ -193,7 +203,7 @@ defmodule ProsemirrorEx.Transform.DiffTest do
           ])
         ])
 
-      tr = Transform.diff(doc_base_p, doc_dom)
+      assert {:ok, tr} = Transform.diff(doc_base_p, doc_dom)
       expected_in_base = Node.from_json(s_base, Node.to_json(doc_dom))
       assert_valid_invertible_diff!(s_base, doc_base_p, expected_in_base, tr)
       assert Node.child(tr.doc, 0).type.schema == doc_base_p.type.schema
@@ -214,7 +224,7 @@ defmodule ProsemirrorEx.Transform.DiffTest do
           Schema.node(s, "heading", %{"level" => 3}, [Schema.text(s, "Title")])
         ])
 
-      tr = Transform.diff(doc_a, doc_b)
+      tr = Transform.diff!(doc_a, doc_b)
       steps = Transform.steps(tr)
 
       assert Enum.any?(steps, &match?(%DocAttrStep{attr: "title", value: "v2"}, &1))
@@ -245,7 +255,7 @@ defmodule ProsemirrorEx.Transform.DiffTest do
           ])
         ])
 
-      tr = Transform.diff(doc_a, doc_b)
+      tr = Transform.diff!(doc_a, doc_b)
       assert_valid_invertible_diff!(s, doc_a, doc_b, tr)
     end
 
@@ -283,7 +293,7 @@ defmodule ProsemirrorEx.Transform.DiffTest do
           ])
         ])
 
-      tr = Transform.diff(doc_a, doc_b)
+      tr = Transform.diff!(doc_a, doc_b)
       assert_valid_invertible_diff!(s, doc_a, doc_b, tr)
     end
 
@@ -311,10 +321,10 @@ defmodule ProsemirrorEx.Transform.DiffTest do
           Schema.node(s, "paragraph", nil, [Schema.text(s, "outro")])
         ])
 
-      tr_fwd = Transform.diff(doc_simple, doc_nested)
+      tr_fwd = Transform.diff!(doc_simple, doc_nested)
       assert_valid_invertible_diff!(s, doc_simple, doc_nested, tr_fwd)
 
-      tr_bwd = Transform.diff(doc_nested, doc_simple)
+      tr_bwd = Transform.diff!(doc_nested, doc_simple)
       assert_valid_invertible_diff!(s, doc_nested, doc_simple, tr_bwd)
     end
 
@@ -340,7 +350,7 @@ defmodule ProsemirrorEx.Transform.DiffTest do
           Schema.node(s, "paragraph", nil, [Schema.text(s, "keep")], [strong])
         ])
 
-      tr = Transform.diff(doc_a, doc_b)
+      tr = Transform.diff!(doc_a, doc_b)
       steps = Transform.steps(tr)
 
       assert Enum.any?(steps, &match?(%RemoveNodeMarkStep{}, &1))
@@ -361,7 +371,7 @@ defmodule ProsemirrorEx.Transform.DiffTest do
       {:ok, tr_row} = Tables.add_row_after(Transform.new(doc_a), 5)
       doc_b = Transform.insert(tr_row, 4, Schema.text(s, "Updated")) |> Map.fetch!(:doc)
 
-      tr = Transform.diff(doc_a, doc_b)
+      tr = Transform.diff!(doc_a, doc_b)
       assert_valid_invertible_diff!(s, doc_a, doc_b, tr)
     end
 
@@ -394,7 +404,7 @@ defmodule ProsemirrorEx.Transform.DiffTest do
       for {pa, pb} <- pairs do
         doc_a = make_doc.(pa)
         doc_b = make_doc.(pb)
-        tr = Transform.diff(doc_a, doc_b)
+        tr = Transform.diff!(doc_a, doc_b)
         assert_valid_invertible_diff!(s, doc_a, doc_b, tr)
       end
     end
@@ -412,7 +422,7 @@ defmodule ProsemirrorEx.Transform.DiffTest do
         doc_a = Schema.node(s, "doc", nil, blocks_a)
         doc_b = Schema.node(s, "doc", nil, blocks_b)
 
-        tr = Transform.diff(doc_a, doc_b)
+        assert {:ok, tr} = Transform.diff(doc_a, doc_b)
         assert_valid_invertible_diff!(s, doc_a, doc_b, tr)
       end
     end

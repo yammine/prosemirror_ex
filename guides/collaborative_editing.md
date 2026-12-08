@@ -296,5 +296,5 @@ Choose a CRDT like Yjs when:
 Even if you choose Yjs (`y-prosemirror`) for browser-to-browser real-time sync, `ProsemirrorEx` pairs cleanly with it on the Elixir backend:
 
 1. **Snapshot validation & persistence**: Periodically export the materialized ProseMirror JSON from Yjs and validate/store it through `ProsemirrorEx.Model.Node.decode/2` and `ProsemirrorEx.Ecto.Type`.
-2. **Server-side rendering & content pipelines**: Render Yjs-exported ProseMirror JSON directly to XSS-safe HEEx (`ProsemirrorEx.HTML.to_heex/2`), CommonMark (`ProsemirrorEx.Markdown.serialize/2`), full-text search indexes (`ProsemirrorEx.Text.to_text/2`), and TOCs (`ProsemirrorEx.Extract.toc/2`).
+2. **Server-side rendering & content pipelines**: Render Yjs-exported ProseMirror JSON directly to XSS-safe HEEx (`ProsemirrorEx.HTML.to_heex/2`), CommonMark (`ProsemirrorEx.Markdown.to_markdown/2`), full-text search indexes (`ProsemirrorEx.Text.to_text/2`), and TOCs (`ProsemirrorEx.Extract.toc/2`).
 3. **Schema migrations & diffs**: Run `ProsemirrorEx.Migration` upcasters on persisted JSON snapshots and compute semantic diffs with `ProsemirrorEx.Transform.Diff` or `ProsemirrorEx.Changeset` for version history UIs.

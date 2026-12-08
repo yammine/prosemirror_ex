@@ -55,12 +55,7 @@ defmodule ProsemirrorEx.E2E.Tier1TextHtmlMarkdownTest do
   end
 
   defp text_plain!(doc) do
-    call_first!(@text_mod, [
-      {:to_text, [doc]},
-      {:plain_text, [doc]},
-      {:text, [doc]},
-      {:extract, [doc]}
-    ])
+    E2EHelper.call_or_fail!(@text_mod, :to_text, [doc])
   end
 
   defp text_word_count!(doc) do
@@ -128,7 +123,10 @@ defmodule ProsemirrorEx.E2E.Tier1TextHtmlMarkdownTest do
   end
 
   defp md_serialize!(doc, schema) do
-    call_first!(@markdown_mod, [{:serialize, [doc]}, {:serialize, [doc, schema]}])
+    call_first!(@markdown_mod, [
+      {:to_markdown, [doc, [schema: schema]]},
+      {:to_markdown, [doc]}
+    ])
     |> unwrap_binary!()
   end
 
@@ -283,7 +281,7 @@ defmodule ProsemirrorEx.E2E.Tier1TextHtmlMarkdownTest do
     assert Enum.map(toc, &get_field(&1, [:level, "level"])) == [1, 2, 3]
     assert Enum.map(toc, &get_field(&1, [:text, "text"])) == ["Intro Note", "API", "Ref"]
 
-    toc_positions = Enum.map(toc, &get_field(&1, [:pos, :from, "pos", "from"]))
+    toc_positions = Enum.map(toc, &get_field(&1, [:from, "from"]))
     assert toc_positions == Enum.sort(toc_positions)
     assert Enum.uniq(toc_positions) == toc_positions
 
@@ -295,7 +293,7 @@ defmodule ProsemirrorEx.E2E.Tier1TextHtmlMarkdownTest do
     assert get_field(first_link, [:title, "title"]) == "Elixir"
     assert get_field(first_link, [:text, "text"]) == "Elixir"
 
-    l1_from = get_field(first_link, [:from, :pos, "from", "pos"])
+    l1_from = get_field(first_link, [:from, "from"])
     l1_to = get_field(first_link, [:to, "to"])
     assert is_integer(l1_from) and is_integer(l1_to) and l1_to > l1_from
     assert Node.text_between(doc, l1_from, l1_to) == "Elixir"
@@ -310,7 +308,7 @@ defmodule ProsemirrorEx.E2E.Tier1TextHtmlMarkdownTest do
     [mention] = mentions
     assert get_field(mention, [:id, "id"]) == "u1"
     assert get_field(mention, [:label, "label"]) == "@alice"
-    m_pos = get_field(mention, [:pos, :from, "pos", "from"])
+    m_pos = get_field(mention, [:from, "from"])
     assert is_integer(m_pos) and m_pos >= 0
   end
 

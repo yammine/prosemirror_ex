@@ -117,6 +117,18 @@ defmodule ProsemirrorEx.Migration do
 
   def migrate(_json, _upcasters, _schema), do: {:error, "Invalid schema"}
 
+  @doc """
+  Raising variant of `migrate/3`. Raises `ArgumentError` if migration or
+  schema validation fails.
+  """
+  @spec migrate!(term(), upcasters(), Schema.t()) :: PmNode.t()
+  def migrate!(json, upcasters, schema) do
+    case migrate(json, upcasters, schema) do
+      {:ok, doc} -> doc
+      {:error, reason} -> raise ArgumentError, to_string(reason)
+    end
+  end
+
   # ── Recursive Tree Combinators ───────────────────────────────────────
 
   @doc """
@@ -648,9 +660,9 @@ defmodule ProsemirrorEx.Migration do
 
   defp resolve_version_bounds!(edges, opts) when is_list(opts) do
     if Keyword.keyword?(opts) do
-      Keyword.validate!(opts, [:from, :from_version, :to, :to_version])
-      from_opt = fetch_version_opt(opts, :from, :from_version)
-      to_opt = fetch_version_opt(opts, :to, :to_version)
+      Keyword.validate!(opts, [:from, :to])
+      from_opt = Keyword.fetch(opts, :from)
+      to_opt = Keyword.fetch(opts, :to)
       resolve_missing_bounds!(edges, from_opt, to_opt)
     else
       raise ArgumentError, "Expected pipeline options to be a keyword list or {from, to} tuple"
@@ -660,13 +672,6 @@ defmodule ProsemirrorEx.Migration do
   defp resolve_version_bounds!(_edges, other) do
     raise ArgumentError,
           "Expected pipeline options to be a keyword list or {from, to} tuple, got: #{inspect(other)}"
-  end
-
-  defp fetch_version_opt(opts, primary, fallback) do
-    case Keyword.fetch(opts, primary) do
-      {:ok, value} -> {:ok, value}
-      :error -> Keyword.fetch(opts, fallback)
-    end
   end
 
   defp resolve_missing_bounds!(_edges, {:ok, from_v}, {:ok, to_v}), do: {from_v, to_v}

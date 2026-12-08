@@ -5,7 +5,8 @@ defmodule ProsemirrorEx.ExtractTest do
   alias ProsemirrorEx.Extract
   alias ProsemirrorEx.Model.{Node, ResolvedPos, Schema}
   alias ProsemirrorEx.Schema.{Basic, List, Tiptap}
-  alias ProsemirrorEx.Transform.{Mapping, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.Mapping
 
   defp rich_schema do
     Schema.new(%{
@@ -139,14 +140,14 @@ defmodule ProsemirrorEx.ExtractTest do
              ]
 
       for entry <- entries do
-        found = Node.node_at(doc, entry.pos)
+        found = Node.node_at(doc, entry.from)
         assert found.type.name == "heading"
-        assert entry.from == entry.pos
-        assert entry.to == entry.pos + Node.node_size(found)
+        assert entry.to == entry.from + Node.node_size(found)
         assert entry.attrs["level"] == entry.level
+        refute Map.has_key?(entry, :pos)
       end
 
-      positions = Enum.map(entries, & &1.pos)
+      positions = Enum.map(entries, & &1.from)
       assert positions == Enum.sort(positions)
       assert Enum.uniq(positions) == positions
     end
@@ -384,7 +385,7 @@ defmodule ProsemirrorEx.ExtractTest do
       bold = Schema.mark(schema, "bold")
       text_node = Schema.text(schema, "Hi", [bold])
 
-      assert [%{type: "bold", text: "Hi", from: 0, to: 2, pos: 0}] =
+      assert [%{type: "bold", text: "Hi", from: 0, to: 2}] =
                Extract.marks(text_node, "bold")
     end
 
@@ -444,7 +445,7 @@ defmodule ProsemirrorEx.ExtractTest do
                {"u3", "@carol", nil, "@carol"}
              ]
 
-      positions = Enum.map(mentions, & &1.pos)
+      positions = Enum.map(mentions, & &1.from)
       assert positions == Enum.sort(positions)
       assert Enum.uniq(positions) == positions
     end
@@ -478,8 +479,10 @@ defmodule ProsemirrorEx.ExtractTest do
           ])
         ])
 
-      assert [%{id: "99", label: "@zoe", text: "@zoe", pos: 1, from: 1, to: 2}] =
-               Extract.mentions(custom_doc, node_name: "user_tag")
+      assert [%{id: "99", label: "@zoe", text: "@zoe", from: 1, to: 2} = entry] =
+               Extract.mentions(custom_doc, node_names: "user_tag")
+
+      refute Map.has_key?(entry, :pos)
     end
 
     test "falls back to text/id when mention label is empty string and handles adjacent/nested mention ranges" do
@@ -563,7 +566,7 @@ defmodule ProsemirrorEx.ExtractTest do
     end
   end
 
-  describe "nodes/2,3 and nodes_by_type/2,3" do
+  describe "nodes/2,3" do
     test "extracts matching nodes with string, list, NodeType, predicate, include_text, and skip_children" do
       schema =
         Schema.new(%{
@@ -585,12 +588,13 @@ defmodule ProsemirrorEx.ExtractTest do
         ])
 
       images = Extract.nodes(doc, "image")
-      assert [%{type: "image", attrs: %{"src" => "a.png", "alt" => "A"}, pos: p}] = images
+      assert [%{type: "image", attrs: %{"src" => "a.png", "alt" => "A"}, from: p} = img] = images
       assert Node.node_at(doc, p).type.name == "image"
-      refute Map.has_key?(hd(images), :text)
+      refute Map.has_key?(img, :pos)
+      refute Map.has_key?(img, :text)
 
       headings_and_paras =
-        Extract.nodes_by_type(doc, ["heading", "paragraph"], include_text: true)
+        Extract.nodes(doc, ["heading", "paragraph"], include_text: true)
 
       assert Enum.map(headings_and_paras, &{&1.type, &1.text}) == [
                {"heading", "Top"},
@@ -610,7 +614,6 @@ defmodule ProsemirrorEx.ExtractTest do
       doc = Schema.node(schema, "doc", nil, [Schema.node(schema, "paragraph")])
 
       assert_raise ArgumentError, fn -> Extract.nodes(doc, 123) end
-      assert_raise ArgumentError, fn -> Extract.nodes_by_type(doc, fn _ -> true end) end
       assert_raise ArgumentError, fn -> Extract.headings("bad") end
       assert_raise ArgumentError, fn -> Extract.toc("bad") end
       assert_raise ArgumentError, fn -> Extract.marks("bad", "em") end
@@ -639,6 +642,18 @@ defmodule ProsemirrorEx.ExtractTest do
       end
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Extract.headings(doc, node_type: "heading")
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Extract.headings(doc, node_name: "heading")
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
+        Extract.headings(doc, slugify: &String.upcase/1)
+      end
+
+      assert_raise ArgumentError, ~r/unknown keys/, fn ->
         Extract.toc(doc, nest: true)
       end
 
@@ -655,11 +670,11 @@ defmodule ProsemirrorEx.ExtractTest do
       end
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
-        Extract.nodes(doc, "paragraph", include_texts: true)
+        Extract.mentions(doc, node_name: "mention")
       end
 
       assert_raise ArgumentError, ~r/unknown keys/, fn ->
-        Extract.nodes_by_type(doc, "paragraph", skip_child: true)
+        Extract.nodes(doc, "paragraph", include_texts: true)
       end
 
       assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
@@ -684,10 +699,6 @@ defmodule ProsemirrorEx.ExtractTest do
 
       assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
         Extract.nodes(doc, "paragraph", :not_a_list)
-      end
-
-      assert_raise ArgumentError, ~r/Expected keyword options/, fn ->
-        Extract.nodes_by_type(doc, "paragraph", :not_a_list)
       end
 
       # Text options forwarded through marks/links/mentions work alongside mark/mention opts
@@ -748,14 +759,14 @@ defmodule ProsemirrorEx.ExtractTest do
       check all(doc <- doc_gen) do
         toc = Extract.toc(doc)
         slugs = Enum.map(toc, & &1.slug)
-        positions = Enum.map(toc, & &1.pos)
+        positions = Enum.map(toc, & &1.from)
 
         assert Enum.uniq(slugs) == slugs
         assert positions == Enum.sort(positions)
         assert Enum.uniq(positions) == positions
 
         for h <- toc do
-          assert Node.node_at(doc, h.pos).type.name == "heading"
+          assert Node.node_at(doc, h.from).type.name == "heading"
         end
 
         for l <- Extract.links(doc) do

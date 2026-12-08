@@ -26,7 +26,8 @@ defmodule ProsemirrorEx.Authority.Server do
 
   alias ProsemirrorEx.{Authority, Telemetry}
   alias ProsemirrorEx.Model.{Node, Schema}
-  alias ProsemirrorEx.Transform.{Step, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.Step
 
   @default_max_id_bytes 256
 
@@ -176,8 +177,9 @@ defmodule ProsemirrorEx.Authority.Server do
              | :stale_authority
              | {:version_mismatch, map()}
              | {:store_failed, term()}
+             | {:invalid_step, term()}
+             | {:step_failed, term()}
              | term()}
-          | {:error, :invalid_step | :step_failed | atom(), term()}
   def receive_steps(server, client_id, version, steps_json, opts \\ []) when is_list(opts) do
     {timeout, call_opts} = Keyword.pop(opts, :timeout, 5_000)
     GenServer.call(server, {:receive_steps, client_id, version, steps_json, call_opts}, timeout)
@@ -920,10 +922,6 @@ defmodule ProsemirrorEx.Authority.Server do
     {{:reply, err, state}, %{status: :error, reason: normalize_telemetry_reason(reason)}}
   end
 
-  defp reply_receive_error(state, {:error, reason, _msg} = err) do
-    {{:reply, err, state}, %{status: :error, reason: normalize_telemetry_reason(reason)}}
-  end
-
   defp check_server_idempotency(_auth, nil, _client_id, _version, _steps_json), do: :miss
 
   defp check_server_idempotency(auth, key, client_id, version, steps_json) do
@@ -1093,7 +1091,6 @@ defmodule ProsemirrorEx.Authority.Server do
 
   defp normalize_hook_result(:ok), do: :ok
   defp normalize_hook_result({:error, _reason} = err), do: err
-  defp normalize_hook_result({:error, _reason, _msg} = err), do: err
   defp normalize_hook_result(other), do: {:error, {:invalid_before_receive_return, other}}
 
   defp validate_receive_guardrails(state, client_id, version, steps_json, idempotency_key) do
@@ -1118,7 +1115,7 @@ defmodule ProsemirrorEx.Authority.Server do
   defp validate_version_type(_version), do: {:error, :invalid_version}
 
   defp validate_steps_list(steps_json) do
-    if proper_list?(steps_json), do: :ok, else: {:error, :invalid_step, "steps must be a list"}
+    if proper_list?(steps_json), do: :ok, else: {:error, {:invalid_step, "steps must be a list"}}
   end
 
   defp validate_batch_limits(steps_json, state) do
@@ -1153,7 +1150,7 @@ defmodule ProsemirrorEx.Authority.Server do
         if byte_size(:erlang.term_to_binary(step_json)) > max_bytes do
           {:error, :step_too_large}
         else
-          {:error, :invalid_step, "Invalid step JSON"}
+          {:error, {:invalid_step, "Invalid step JSON"}}
         end
     end
   end
@@ -1445,11 +1442,11 @@ defmodule ProsemirrorEx.Authority.Server do
     |> Enum.reduce_while([], fn step_json, acc ->
       case Step.decode(schema, step_json) do
         {:ok, step} -> {:cont, [step | acc]}
-        {:error, msg} -> {:halt, {:error, :invalid_step, msg}}
+        {:error, msg} -> {:halt, {:error, {:invalid_step, msg}}}
       end
     end)
     |> case do
-      {:error, _, _} = err -> err
+      {:error, _} = err -> err
       rev_steps -> {:ok, Enum.reverse(rev_steps)}
     end
   end

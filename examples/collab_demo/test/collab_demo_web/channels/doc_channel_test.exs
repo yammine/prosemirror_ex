@@ -8,7 +8,8 @@ defmodule CollabDemoWeb.DocChannelTest do
   alias CollabDemo.DocServer
   alias CollabDemoWeb.{DocChannel, UserSocket}
   alias ProsemirrorEx.Model.{Node, Schema}
-  alias ProsemirrorEx.Transform.{Mapping, Step, Transform}
+  alias ProsemirrorEx.Transform
+  alias ProsemirrorEx.Transform.{Mapping, Step}
 
   defp setup_isolated_collab(opts \\ []) do
     id = System.unique_integer([:positive])
